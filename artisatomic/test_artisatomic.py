@@ -2528,7 +2528,7 @@ def test_keep_ions_within_limits():
     assert keep_ions_within_limits(ion_handlers, None, None, None) == ion_handlers
 
 
-# The values are the handle of OpenProcess(), the error code after it, the exit code of the process,
+# The values are the handle of OpenProcess(), the error code that it sets, the exit code of the process,
 # and the result of GetExitCodeProcess(). 87 is ERROR_INVALID_PARAMETER, 5 is ERROR_ACCESS_DENIED
 # and 259 is STILL_ACTIVE.
 @pytest.mark.parametrize(
@@ -2537,7 +2537,7 @@ def test_keep_ions_within_limits():
         pytest.param(123456, None, 87, 0, 1, False, id="no process with this id"),
         pytest.param(0, None, 87, 0, 1, True, id="the System Idle Process"),
         pytest.param(123456, None, 5, 0, 1, True, id="access denied"),
-        pytest.param(123456, None, 0, 0, 1, True, id="no handle and no error code"),
+        pytest.param(123456, None, 0, 0, 1, True, id="no handle, and the call sets no error code"),
         pytest.param(123456, 2**40, 0, 259, 1, True, id="still active"),
         pytest.param(123456, 2**40, 0, 0, 1, False, id="exit code 0"),
         pytest.param(123456, 2**40, 0, 3221225786, 1, False, id="exit code of a stop with Ctrl+C"),
@@ -2561,9 +2561,18 @@ def test_process_exists_on_windows(monkeypatch, pid, handle, lasterror, exitcode
         raise AssertionError(msg)
 
     calls: list[tuple[t.Any, ...]] = []
+    # the error code that an earlier call left: ERROR_INVALID_PARAMETER
+    savederror = 87
+
+    def set_last_error(value):
+        nonlocal savederror
+        savederror = value
 
     def open_process(access, inherit, processid):
+        nonlocal savederror
         calls.append(("OpenProcess", access, inherit, processid))
+        if lasterror:
+            savederror = lasterror
         return handle
 
     def get_exit_code_process(processhandle, exitcodepointer):
@@ -2586,7 +2595,8 @@ def test_process_exists_on_windows(monkeypatch, pid, handle, lasterror, exitcode
     monkeypatch.setattr(cli.sys, "platform", "win32")
     monkeypatch.setattr(cli.os, "kill", fail_kill)
     monkeypatch.setattr(ctypes, "WinDLL", load_library, raising=False)
-    monkeypatch.setattr(ctypes, "get_last_error", lambda: lasterror, raising=False)
+    monkeypatch.setattr(ctypes, "set_last_error", set_last_error, raising=False)
+    monkeypatch.setattr(ctypes, "get_last_error", lambda: savederror, raising=False)
     assert cli.process_exists(pid) is expected
     # 0x1000 is PROCESS_QUERY_LIMITED_INFORMATION
     assert calls[0] == ("OpenProcess", 0x1000, False, pid)

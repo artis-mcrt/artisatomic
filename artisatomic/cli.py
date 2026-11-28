@@ -577,6 +577,8 @@ def process_exists(pid: int) -> bool:
         kernel32.GetExitCodeProcess.restype = wintypes.BOOL
         kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
         kernel32.CloseHandle.restype = wintypes.BOOL
+        # the error code after OpenProcess() must not be the code of an earlier call
+        ctypes.set_last_error(0)
         handle = kernel32.OpenProcess(query_limited_information, False, pid)
         if not handle:
             # The system gives this error for an id with no process. It gives the same error for
