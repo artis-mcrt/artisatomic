@@ -2528,16 +2528,85 @@ def test_keep_ions_within_limits():
     assert keep_ions_within_limits(ion_handlers, None, None, None) == ion_handlers
 
 
-def test_process_exists_sends_no_signal_on_windows(monkeypatch):
-    """On Windows, os.kill() does not test a process, so the function must not call it."""
+# The values are the handle of OpenProcess(), the error code after it, the exit code of the process,
+# and the result of GetExitCodeProcess(). 87 is ERROR_INVALID_PARAMETER, 5 is ERROR_ACCESS_DENIED
+# and 259 is STILL_ACTIVE.
+@pytest.mark.parametrize(
+    ("pid", "handle", "lasterror", "exitcode", "exitcodeok", "expected"),
+    [
+        pytest.param(123456, None, 87, 0, 1, False, id="no process with this id"),
+        pytest.param(0, None, 87, 0, 1, True, id="the System Idle Process"),
+        pytest.param(123456, None, 5, 0, 1, True, id="access denied"),
+        pytest.param(123456, None, 0, 0, 1, True, id="no handle and no error code"),
+        pytest.param(123456, 2**40, 0, 259, 1, True, id="still active"),
+        pytest.param(123456, 2**40, 0, 0, 1, False, id="exit code 0"),
+        pytest.param(123456, 2**40, 0, 3221225786, 1, False, id="exit code of a stop with Ctrl+C"),
+        pytest.param(123456, 2**40, 0, 0, 0, True, id="no exit code"),
+    ],
+)
+def test_process_exists_on_windows(monkeypatch, pid, handle, lasterror, exitcode, exitcodeok, expected):
+    """On Windows, os.kill() does not test a process, so the function must not call it.
+
+    The function gives False only for an id with no process and for a process with an exit code.
+    remove_stale_work_folders() removes the work folder of a process that does not exist, so a
+    result that the function cannot read must count as a process that exists.
+    """
+    import ctypes
+    import types
+
     from artisatomic import cli
 
     def fail_kill(_pid, _signum):
         msg = "os.kill() must not run on Windows"
         raise AssertionError(msg)
 
+    calls: list[tuple[t.Any, ...]] = []
+
+    def open_process(access, inherit, processid):
+        calls.append(("OpenProcess", access, inherit, processid))
+        return handle
+
+    def get_exit_code_process(processhandle, exitcodepointer):
+        calls.append(("GetExitCodeProcess", processhandle))
+        exitcodepointer._obj.value = exitcode  # ruff: ignore[private-member-access]
+        return exitcodeok
+
+    def close_handle(processhandle):
+        calls.append(("CloseHandle", processhandle))
+        return 1
+
+    def load_library(name, use_last_error):
+        assert name == "kernel32"
+        assert use_last_error
+        # a Python function takes the argtypes and the restype that process_exists() sets
+        return types.SimpleNamespace(
+            OpenProcess=open_process, GetExitCodeProcess=get_exit_code_process, CloseHandle=close_handle
+        )
+
     monkeypatch.setattr(cli.sys, "platform", "win32")
     monkeypatch.setattr(cli.os, "kill", fail_kill)
+    monkeypatch.setattr(ctypes, "WinDLL", load_library, raising=False)
+    monkeypatch.setattr(ctypes, "get_last_error", lambda: lasterror, raising=False)
+    assert cli.process_exists(pid) is expected
+    # 0x1000 is PROCESS_QUERY_LIMITED_INFORMATION
+    assert calls[0] == ("OpenProcess", 0x1000, False, pid)
+    if handle is None:
+        assert len(calls) == 1
+    else:
+        assert calls[1:] == [("GetExitCodeProcess", handle), ("CloseHandle", handle)]
+
+
+def test_process_exists_on_windows_without_kernel32(monkeypatch):
+    """With no library to ask, the function cannot know that the process stopped."""
+    import ctypes
+
+    from artisatomic import cli
+
+    def load_library(_name, use_last_error):
+        raise OSError(use_last_error)
+
+    monkeypatch.setattr(cli.sys, "platform", "win32")
+    monkeypatch.setattr(ctypes, "WinDLL", load_library, raising=False)
     assert cli.process_exists(123456)
 
 

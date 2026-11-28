@@ -551,12 +551,43 @@ def remove_stale_work_folders(outputfolder: Path) -> None:
 
 
 def process_exists(pid: int) -> bool:
-    """Whether a process with this id exists on this host. On Windows the function always gives True.
+    """Whether a process with this id exists on this host.
 
     On Windows, os.kill() does not test a process: it sends a console event or stops the process.
+    There the function asks the system for a handle of the process. It gives False only if the
+    system knows no process with this id, or if the process has an exit code. For each other
+    result it gives True, because a caller removes the files of a process that does not exist.
     """
     if sys.platform == "win32":
-        return True
+        import ctypes
+        from ctypes import wintypes
+
+        # the values of PROCESS_QUERY_LIMITED_INFORMATION, ERROR_INVALID_PARAMETER and STILL_ACTIVE
+        query_limited_information = 0x1000
+        error_invalid_parameter = 87
+        still_active = 259
+        try:
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        except OSError:
+            return True
+        # a handle has the size of a pointer, which the default result type (int) cuts
+        kernel32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+        kernel32.OpenProcess.restype = wintypes.HANDLE
+        kernel32.GetExitCodeProcess.argtypes = (wintypes.HANDLE, wintypes.LPDWORD)
+        kernel32.GetExitCodeProcess.restype = wintypes.BOOL
+        kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
+        kernel32.CloseHandle.restype = wintypes.BOOL
+        handle = kernel32.OpenProcess(query_limited_information, False, pid)
+        if not handle:
+            # The system gives this error for an id with no process. It gives the same error for
+            # the id 0, which is the System Idle Process.
+            return pid == 0 or ctypes.get_last_error() != error_invalid_parameter
+        exitcode = wintypes.DWORD()
+        try:
+            hasexitcode = bool(kernel32.GetExitCodeProcess(handle, ctypes.byref(exitcode)))
+        finally:
+            kernel32.CloseHandle(handle)
+        return not hasexitcode or exitcode.value == still_active
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
