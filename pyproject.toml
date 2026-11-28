@@ -35,7 +35,8 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# only makeartisrecombratefile imports ChiantiPy, and only for an ion with no Nahar file.
+# only makeartisrecombratefile imports ChiantiPy, and only for an ion with no Nahar file and no
+# CHIANTI .trparams file.
 # chiantipy declares no dependencies but imports matplotlib and scipy at module level.
 chianti = ["chiantipy>=0.15.1", "matplotlib>=3.11.1", "scipy>=1.15.3"]
 # only artisatomic/hdf5_to_parquet.py and its tests import h5py. h5py 3.16 has no wheel for Python

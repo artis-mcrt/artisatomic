@@ -39,7 +39,8 @@ uv sync --frozen
 
 This installs the package in editable mode with the `dev` dependency group. It installs no optional
 extra. The command `uv sync --frozen --extra chianti` adds ChiantiPy, matplotlib and scipy, which
-`makeartisrecombratefile` needs for an ion with no Nahar file. The extra `hdf5` adds h5py, which only
+`makeartisrecombratefile` needs for an ion with no Nahar file and no CHIANTI `.trparams` file.
+The extra `hdf5` adds h5py, which only
 `artisatomic/hdf5_to_parquet.py` and its tests need. h5py has no wheel for Python 3.15, so on
 Python 3.15 uv builds h5py from source, which needs an HDF5 library. With Python 3.14, uv installs
 a wheel: `uv sync --frozen --python 3.14 --extra hdf5`. The type checkers pass without the
