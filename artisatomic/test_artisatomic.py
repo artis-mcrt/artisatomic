@@ -7575,6 +7575,7 @@ def test_recover_install_without_a_lock_acts_only_on_a_process_that_does_not_exi
         {"workfolder": "notes"},
         {"newnames": ["../sentinel.txt"]},
         {"newnames": "adata.txt"},
+        {"newnames": []},
         {"earliernames": [".."]},
         {"earliernames": ["adata.txt\0"]},
         {"pid": 2**64},
@@ -7664,6 +7665,98 @@ def test_process_exists_gives_false_for_an_id_that_is_too_large():
         pytest.skip("the test calls os.kill()")
     assert not cli.process_exists(2**31)
     assert not cli.process_exists(2**64)
+
+
+def test_recover_install_undoes_an_install_whose_record_names_only_the_installed_files(tmp_path):
+    """A work folder that holds a new file shows an install that is not complete, whatever the record names.
+
+    The recovery removes the folder of the earlier files after a complete install, so it must
+    not take such an install for a complete one.
+    """
+    from artisatomic import cli
+
+    outputfolder = tmp_path / "artis_files"
+    write_database(outputfolder, "earlier")
+    write_database(outputfolder / ".artisatomic_run_test", "new")
+    # the stop comes after the record, the six earlier files and two new files
+    assert run_install_child(outputfolder, 9) == 77
+    recordpath = outputfolder / cli.install_record_name
+    record = json.loads(recordpath.read_text(encoding="utf-8"))
+    installednames = record["newnames"][:2]
+    assert database_state(outputfolder) == dict.fromkeys(installednames, "new")
+    recordpath.write_text(json.dumps({**record, "newnames": installednames}), encoding="utf-8")
+
+    cli.recover_install(outputfolder, locked=True)
+
+    assert database_state(outputfolder) == dict.fromkeys(database_names, "earlier")
+    assert not recordpath.exists()
+
+
+def test_install_files_leaves_no_folder_when_the_write_of_the_record_fails(tmp_path, monkeypatch):
+    """No later run removes a folder of earlier files that has no record, so the install must remove it."""
+    from artisatomic import cli
+
+    outputfolder = tmp_path / "artis_files"
+    workfolder = outputfolder / ".artisatomic_run_test"
+    write_database(outputfolder, "earlier")
+    write_database(workfolder, "new")
+
+    def write_install_record(_outputfolder: Path, earlierfolder: Path, _record: dict[str, t.Any]) -> None:
+        (earlierfolder / cli.install_record_name).write_text("{", encoding="utf-8")
+        msg = "the disk is full"
+        raise OSError(msg)
+
+    monkeypatch.setattr(cli, "write_install_record", write_install_record)
+    with pytest.raises(OSError, match="the disk is full"):
+        cli.install_files(workfolder, outputfolder)
+
+    assert sorted(path.name for path in outputfolder.iterdir() if path.name.startswith(".")) == [workfolder.name]
+    assert database_state(outputfolder) == dict.fromkeys(database_names, "earlier")
+    assert database_state(workfolder) == dict.fromkeys(database_names, "new")
+
+
+def test_cli_removes_the_work_folder_of_a_run_that_stopped_during_this_run(tmp_path, monkeypatch, capsys):
+    """The recovery directly before the install puts the files of the other run back into its work folder.
+
+    That folder holds a full database, and this run has no later removal of the stale work folders.
+    """
+    import socket
+
+    from artisatomic import cli
+    from artisatomic.base import log_path
+
+    outputfolder = tmp_path / "artis_files"
+    write_database(outputfolder, "earlier")
+    # the work folder of a process that does not exist, as remove_stale_work_folders() tests it
+    otherworkfolder = outputfolder / f".artisatomic_run_999999999@{socket.gethostname()}@other"
+    recordpath = outputfolder / cli.install_record_name
+
+    def write_files(_ion_handlers, args):
+        for filename in ("adata.txt", "transitiondata.txt"):
+            Path(args.output_folder, filename).write_text("the output of the new run\n", encoding="utf-8")
+        log_path(args.output_folder).write_text("the log of the new run\n", encoding="utf-8")
+        # a second run stops in its install now, after the start of this run
+        write_database(outputfolder / ".artisatomic_run_test", "other")
+        assert run_install_child(outputfolder, 9) == 77
+        (outputfolder / ".artisatomic_run_test").rename(otherworkfolder)
+        record = json.loads(recordpath.read_text(encoding="utf-8"))
+        recordpath.write_text(json.dumps({**record, "workfolder": otherworkfolder.name}), encoding="utf-8")
+
+    monkeypatch.setattr(readadasdata, "rename_old_adas_directory", lambda: None)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(cli, "get_builtin_ion_handlers", lambda **_kwargs: [(26, [(1, "cmfgen")])])
+    monkeypatch.setattr(readhillierdata, "check_data_folder", lambda: None)
+    monkeypatch.setattr(cli, "write_files", write_files)
+    monkeypatch.setattr("sys.argv", ["makeartisatomicfiles", "-output_folder", str(outputfolder)])
+    cli.main()
+
+    assert "An earlier run stopped during its install" in capsys.readouterr().out
+    assert sorted(path.name for path in outputfolder.iterdir() if path.name.startswith(".")) == []
+    state = database_state(outputfolder)
+    assert state["adata.txt"] == "the output of the new run"
+    assert state["transitiondata.txt"] == "the output of the new run"
+    assert state["compositiondata.txt"] == "earlier"
+    assert "other" not in state.values()
 
 
 def test_install_files_writes_its_record_through_no_link_of_another_user(tmp_path):

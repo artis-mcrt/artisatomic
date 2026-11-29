@@ -439,8 +439,10 @@ def main() -> None:
         # last move and the cleanup, no handler could tell a full install from a part install.
         with signals_held(), output_folder_lock(outputfolder) as locked:
             try:
-                # a run that stopped in its install after this run started
-                recover_install(outputfolder, locked=locked)
+                # A run that stopped in its install after this run started. The recovery puts its
+                # new files back into its work folder, which no later step of this run removes.
+                if recover_install(outputfolder, locked=locked):
+                    remove_stale_work_folders(outputfolder)
                 earlierfolder = install_files(workfolder, outputfolder)
             except BaseException:
                 discard_run(workfolder, outputfolder)
@@ -683,6 +685,9 @@ def read_install_record(recordpath: Path) -> tuple[Path, Path, list[str], set[st
     if not isinstance(newnames, list) or not isinstance(earliernames, list):
         msg = "the lists of the file names are not lists"
         raise TypeError(msg)
+    if not newnames:
+        msg = "the record names no new file"
+        raise ValueError(msg)
     badnames = [
         name
         for name in (workfoldername, earlierfoldername, *newnames, *earliernames)
@@ -773,18 +778,23 @@ def install_files(workfolder: Path, outputfolder: Path) -> Path:
     check_no_folder_at_output_paths(outputfolder, [*newnames, "phixsdata_v2.txt"])
     earliernames = [name for name in sorted({*newnames, "phixsdata_v2.txt"}) if (outputfolder / name).exists()]
     earlierfolder = Path(tempfile.mkdtemp(prefix=earlierfolder_prefix, dir=outputfolder))
-    write_install_record(
-        outputfolder,
-        earlierfolder,
-        {
-            "workfolder": workfolder.name,
-            "earlierfolder": earlierfolder.name,
-            "newnames": newnames,
-            "earliernames": earliernames,
-            "pid": os.getpid(),
-            "host": socket.gethostname(),
-        },
-    )
+    try:
+        write_install_record(
+            outputfolder,
+            earlierfolder,
+            {
+                "workfolder": workfolder.name,
+                "earlierfolder": earlierfolder.name,
+                "newnames": newnames,
+                "earliernames": earliernames,
+                "pid": os.getpid(),
+                "host": socket.gethostname(),
+            },
+        )
+    except BaseException:
+        # no file moved, and no later run removes a folder of earlier files that has no record
+        shutil.rmtree(earlierfolder, ignore_errors=True)
+        raise
     try:
         for name in earliernames:
             (outputfolder / name).replace(earlierfolder / name)
@@ -796,14 +806,14 @@ def install_files(workfolder: Path, outputfolder: Path) -> Path:
     return earlierfolder
 
 
-def recover_install(outputfolder: Path, *, locked: bool, ownrecord: bool = False) -> None:
+def recover_install(outputfolder: Path, *, locked: bool, ownrecord: bool = False) -> bool:
     """Finish or undo an install that stopped between the write of its record and the removal of that record.
 
     A process kill gives the run no time to put the files back, so the output folder can hold new
     files beside earlier files. The record of install_files() shows which is which:
 
-    - If each new file is in the output folder, the install was complete. The function removes
-      the folder of the earlier files and then the record.
+    - If each new file is in the output folder, and the work folder holds no entry, the install
+      was complete. The function removes the folder of the earlier files and then the record.
     - Else the function moves each new file back into the work folder, and then puts each
       earlier file back from its folder. The output folder then holds the earlier database. For
       a run that stopped, the log of that run goes to failedlogname, and the work folder goes
@@ -818,10 +828,12 @@ def recover_install(outputfolder: Path, *, locked: bool, ownrecord: bool = False
     the lock, the function acts only if the process of the record is on this host and does not
     exist. For each other record it stops the run, because it cannot know that no run uses the
     record. ownrecord is True if the caller wrote the record.
+
+    The result is True if the function found a record.
     """
     recordpath = outputfolder / install_record_name
     if not recordpath.exists():
-        return
+        return False
     try:
         workfolder, earlierfolder, newnames, earliernames, recordpid, recordhost = read_install_record(recordpath)
     except (OSError, ValueError, KeyError, TypeError) as error:
@@ -842,12 +854,17 @@ def recover_install(outputfolder: Path, *, locked: bool, ownrecord: bool = False
             )
             raise RuntimeError(msg)
 
-    iscomplete = all(not (workfolder / name).exists() and (outputfolder / name).exists() for name in newnames)
+    # An install moves each entry of the work folder. An entry that is still there shows an install
+    # that is not complete, also if the record does not name that entry.
+    isworkfolderempty = not workfolder.is_dir() or not any(workfolder.iterdir())
+    iscomplete = isworkfolderempty and all(
+        not (workfolder / name).exists() and (outputfolder / name).exists() for name in newnames
+    )
     if iscomplete:
         if not ownrecord:
             print(f"An earlier run stopped at the end of its install into {outputfolder}. Its files are complete.")
         remove_install_record(outputfolder, earlierfolder)
-        return
+        return True
 
     if not ownrecord:
         print(
@@ -875,6 +892,7 @@ def recover_install(outputfolder: Path, *, locked: bool, ownrecord: bool = False
         if log_path(workfolder).is_file():
             log_path(workfolder).replace(outputfolder / failedlogname)
     remove_install_record(outputfolder, earlierfolder)
+    return True
 
 
 def write_files(ion_handlers: list[tuple[int, list[tuple[int, str]]]], args: argparse.Namespace) -> None:
