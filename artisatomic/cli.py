@@ -557,6 +557,8 @@ def process_exists(pid: int) -> bool:
     There the function asks the system for a handle of the process. It gives False only if the
     system knows no process with this id, or if the process has an exit code. For each other
     result it gives True, because a caller removes the files of a process that does not exist.
+
+    An id that is too large for the system has no process.
     """
     if sys.platform == "win32":
         import ctypes.wintypes
@@ -592,7 +594,7 @@ def process_exists(pid: int) -> bool:
         return not hasexitcode or exitcode.value == still_active
     try:
         os.kill(pid, 0)
-    except ProcessLookupError:
+    except (ProcessLookupError, OverflowError):
         return False
     except PermissionError:
         return True
@@ -670,7 +672,10 @@ def read_install_record(recordpath: Path) -> tuple[Path, Path, list[str], set[st
     The function raises ValueError for a record that install_files() cannot write. Each name must
     be the name of one entry of the output folder, and each folder name must start as the name
     of such a folder does. The recovery moves and removes what the record names, so a record must
-    not name the output folder, a folder above it, or a file in a different folder.
+    not name the output folder, a folder above it, or a file in a different folder. A link to a
+    folder is such a name also, because the moves would go to the target of the link.
+
+    The process id must be a number that a process can have.
     """
     record = json.loads(recordpath.read_text(encoding="utf-8"))
     workfoldername, earlierfoldername = record["workfolder"], record["earlierfolder"]
@@ -691,14 +696,17 @@ def read_install_record(recordpath: Path) -> tuple[Path, Path, list[str], set[st
         msg = f"{badnames[0]!r} is not a name that an install records"
         raise ValueError(msg)
     outputfolder = recordpath.parent
-    return (
-        outputfolder / workfoldername,
-        outputfolder / earlierfoldername,
-        newnames,
-        set(earliernames),
-        int(record["pid"]),
-        str(record["host"]),
-    )
+    workfolder, earlierfolder = outputfolder / workfoldername, outputfolder / earlierfoldername
+    for folder in (workfolder, earlierfolder):
+        # mkdtemp() makes a folder and no link. A run that stopped can have no folder.
+        if folder.is_symlink() or (folder.exists() and not folder.is_dir()):
+            msg = f"{folder.name} is not a folder"
+            raise ValueError(msg)
+    pid = record["pid"]
+    if not isinstance(pid, int) or isinstance(pid, bool) or not 0 < pid < 2**32:
+        msg = f"{pid!r} is not a process id"
+        raise ValueError(msg)
+    return (workfolder, earlierfolder, newnames, set(earliernames), pid, str(record["host"]))
 
 
 def remove_install_record(outputfolder: Path, earlierfolder: Path) -> None:

@@ -7577,6 +7577,9 @@ def test_recover_install_without_a_lock_acts_only_on_a_process_that_does_not_exi
         {"newnames": "adata.txt"},
         {"earliernames": [".."]},
         {"earliernames": ["adata.txt\0"]},
+        {"pid": 2**64},
+        {"pid": 0},
+        {"pid": "1"},
     ],
 )
 def test_recover_install_refuses_a_record_that_names_a_path_outside_the_install(tmp_path, changes):
@@ -7617,6 +7620,50 @@ def test_recover_install_refuses_a_record_that_names_a_path_outside_the_install(
     cli.recover_install(outputfolder, locked=True)
     assert not recordpath.exists()
     assert database_state(outputfolder) == dict.fromkeys(database_names, "new")
+
+
+@pytest.mark.parametrize("linkedfolder", ["workfolder", "earlierfolder"])
+def test_recover_install_refuses_a_record_whose_folder_is_a_link(tmp_path, linkedfolder):
+    """The recovery moves files into and out of the two folders of the record, so a link must not be one of them."""
+    from artisatomic import cli
+
+    outputfolder = tmp_path / "artis_files"
+    write_database(outputfolder, "earlier")
+    write_database(outputfolder / ".artisatomic_run_test", "new")
+    assert run_install_child(outputfolder, 9) == 77
+    recordpath = outputfolder / cli.install_record_name
+    record = json.loads(recordpath.read_text(encoding="utf-8"))
+    mixedstate = database_state(outputfolder)
+    # a folder of the user that holds files with the names of the output files
+    userfolder = tmp_path / "user"
+    write_database(userfolder, "a file of the user")
+    linkname = ".artisatomic_run_link" if linkedfolder == "workfolder" else ".artisatomic_earlier_link"
+    (outputfolder / linkname).symlink_to(userfolder, target_is_directory=True)
+    recordpath.write_text(json.dumps({**record, linkedfolder: linkname}), encoding="utf-8")
+
+    with pytest.raises(RuntimeError, match="the program cannot read it"):
+        cli.recover_install(outputfolder, locked=True)
+
+    assert database_state(userfolder) == dict.fromkeys(database_names, "a file of the user")
+    assert database_state(outputfolder) == mixedstate
+
+    # with the record of the install, the recovery gives the earlier database
+    (outputfolder / linkname).unlink()
+    recordpath.write_text(json.dumps(record), encoding="utf-8")
+    cli.recover_install(outputfolder, locked=True)
+    assert database_state(outputfolder) == dict.fromkeys(database_names, "earlier")
+
+
+def test_process_exists_gives_false_for_an_id_that_is_too_large():
+    """os.kill() raises OverflowError for such an id, which must not stop the run."""
+    import sys
+
+    from artisatomic import cli
+
+    if sys.platform == "win32":
+        pytest.skip("the test calls os.kill()")
+    assert not cli.process_exists(2**31)
+    assert not cli.process_exists(2**64)
 
 
 def test_install_files_writes_its_record_through_no_link_of_another_user(tmp_path):
