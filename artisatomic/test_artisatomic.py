@@ -8380,7 +8380,7 @@ def test_readtanakajpltdata_corrects_the_level_assignments_of_gd2_and_nd2(atomic
     jvalues = dflevels["j"].to_numpy()
     lower = dftransitions["lowerlevel"].to_numpy()
     upper = dftransitions["upperlevel"].to_numpy()
-    satisfies = (parity[lower] != parity[upper]) & (np.abs(jvalues[lower] - jvalues[upper]) <= 1)
+    satisfies = readtanakajpltdata.satisfies_e1_rules(parity[lower], jvalues[lower], parity[upper], jvalues[upper])
     assert int((~satisfies).sum()) <= nambiguous + nunresolved
     if atomic_number == 64:
         # the row 2884 -> 4 at 136.866 nm connected two odd levels. Level 2883 is even.
