@@ -1097,6 +1097,12 @@ class PhotFileReader:
         self.crosssectiontype = -1
         # whether the current level already has a "!Type of cross-section" line
         self.level_has_type = False
+        # whether the current level already has a "!Number of cross-section points" line
+        self.level_has_count = False
+        # set at a second type line or count line of one level, up to the next level (see ignore_rest_of_level())
+        self.ignoring_rest_of_level = False
+        # the rows of the current fit block after its declared count of numbers
+        self.extra_fit_rows = 0
         self.fitcoefficients: list[t.Any] = []
         # the points of the current tabulated block, in file order
         self.pending_energyryd: list[np.ndarray] = []
@@ -1241,7 +1247,7 @@ class PhotFileReader:
 
         self.take_data_rows(segment_start, len(self.lines))
         self.finish_tabulated_block(validate=False)
-        self.check_fit_is_complete()
+        self.finish_fit_block()
 
         # one summary for the file, and not one line for each level or each row
         if self.levels_without_edge:
@@ -1290,10 +1296,12 @@ class PhotFileReader:
         if not row:
             # a blank line ends the block, and the points read must match the declared count
             self.finish_tabulated_block(validate=True)
-            self.check_fit_is_complete()
+            self.finish_fit_block()
             self.lowerlevelname = ""
             self.crosssectiontype = -1
             self.level_has_type = False
+            self.level_has_count = False
+            self.ignoring_rest_of_level = False
             self.numpointsexpected = 0
             return
 
@@ -1349,7 +1357,7 @@ class PhotFileReader:
                 return
 
             # a file can start the next block with no blank line
-            self.check_fit_is_complete()
+            self.finish_fit_block()
             self.lowerlevelname = row[0]
             # with J splitting the name (with any [J] suffix) maps to exactly one level.
             # Without it, strip the suffix so that the table covers the configuration.
@@ -1359,6 +1367,8 @@ class PhotFileReader:
             self.numpointsexpected = 0
             self.declared_numpoints = 0
             self.level_has_type = False
+            self.level_has_count = False
+            self.ignoring_rest_of_level = False
             # take the first level that matches (without J splitting, several can differ by
             # J). A name with no level that matches gets the index -1, and edge_lambda_angstrom()
             # then gives no edge, so the reader builds no table for it. The phot files can cover
@@ -1395,14 +1405,16 @@ class PhotFileReader:
                 )
 
         if len(row) >= 2 and " ".join(row[1:]) == "!Number of cross-section points":
+            if self.ignoring_rest_of_level:
+                return
+            if self.level_has_count:
+                self.ignore_rest_of_level("!Number of cross-section points")
+                return
             # a new block of points starts, so the reader stores a block that no blank line ended as it is
             self.finish_tabulated_block(validate=False)
-            # A second count line of one level starts a new part. The fit before this line must be
-            # complete, and its numbers must not count for the new part.
-            self.check_fit_is_complete()
-            self.fitcoefficients = []
             self.numpointsexpected = int(row[0])
             self.declared_numpoints = self.numpointsexpected
+            self.level_has_count = bool(self.lowerlevelname)
 
         if len(row) >= 2 and " ".join(row[1:]) == "!Cross-section unit":
             self.in_header = True  # All phot_data_* in 19apr23 have this line
@@ -1411,12 +1423,11 @@ class PhotFileReader:
                 raise ValueError(msg)
 
         if len(row) >= 2 and " ".join(row[1:]) == "!Type of cross-section":
+            if self.ignoring_rest_of_level:
+                return
             if self.level_has_type:
-                # A second type line of one level starts a new part. The check must use the type
-                # of the part before this line, so it runs before the type changes.
-                self.check_fit_is_complete()
-                self.fitcoefficients = []
-                self.declared_numpoints = 0
+                self.ignore_rest_of_level("!Type of cross-section")
+                return
             self.level_has_type = bool(self.lowerlevelname)
             self.crosssectiontype = int(row[0])
             self.phixs_type_levels[self.crosssectiontype].add(self.lowerlevelname)
@@ -1425,18 +1436,58 @@ class PhotFileReader:
             if not self.type_is_known():
                 self.note_unknown_type()
 
+    def finish_fit_block(self) -> None:
+        """End the numbers of the current fit block. Check their count, and log the rows after that count.
+
+        The caller runs this at each end of a block:
+
+        - a blank line;
+        - the next "!Configuration name" line;
+        - a second "!Type of cross-section" or "!Number of cross-section points" line of the level;
+        - the end of the file.
+
+        A block can end at more than one of these lines, so the count of the rows goes back to zero.
+        """
+        self.check_fit_is_complete()
+        if self.extra_fit_rows:
+            log_detail(
+                self.flog,
+                ("phixsdata",),
+                "fit block with more rows than it declares",
+                f"WARNING: {self.lowerlevelname} in {self.photfilename} declares a count of {self.declared_numpoints:d}"
+                f" for cross section type {self.crosssectiontype}. The block has more rows of numbers than that count"
+                f" ({self.extra_fit_rows:d} more). The reader ignores them, as CMFGEN does.",
+            )
+            self.extra_fit_rows = 0
+
+    def ignore_rest_of_level(self, marker: str) -> None:
+        """Keep the first set of type, count and numbers of the level, and ignore the lines up to the next level.
+
+        For each level, CMFGEN reads one type line, the count on the line after it, and that count of
+        numbers. It then searches for the next "Configuration name" line (rdphot_gen_v2.f, lines
+        626-679). It thus ignores a second set of lines in one level. The first set must be complete.
+        """
+        self.finish_tabulated_block(validate=False)
+        self.finish_fit_block()
+        log_detail(
+            self.flog,
+            ("phixsdata",),
+            "level with a second set of type and count",
+            f"WARNING: {self.lowerlevelname} in {self.photfilename} has a second '{marker}' line. The reader keeps"
+            " the first set of the level and ignores the lines up to the next level, as CMFGEN does.",
+        )
+        self.ignoring_rest_of_level = True
+
     def check_fit_is_complete(self) -> None:
         """Stop the run if the block of an analytic fit ends before the count of numbers that it declares.
 
         take_fit_coefficient() and take_vy95_row() make a table only when the count is complete.
         A file that stops in a block, or a block with a missing row, would thus give the level no
-        table and no message. The caller runs this at each end of a part of a block:
+        table and no message. finish_fit_block() runs this at each end of a block.
 
-        - a blank line;
-        - the next "!Configuration name" line;
-        - a second "!Type of cross-section" line of the level, before the type changes;
-        - the next "!Number of cross-section points" line;
-        - the end of the file.
+        CMFGEN reads the numbers of a block with a Fortran list-directed read. That read continues
+        on the next lines up to the declared count. A short block thus stops CMFGEN at the next
+        level name, or it takes a number from a marker line. The reader stops in both cases.
 
         The check uses the count of the "!Number of cross-section points" line, and not the count
         of the fit type. Many files declare one number, a zero, for a type 1 level with no cross
@@ -1601,7 +1652,7 @@ class PhotFileReader:
 
     def take_data_rows(self, start: int, end: int) -> None:
         """Read the data rows start to end - 1 into the current block."""
-        if self.crosssectiontype == -1 or start >= end:
+        if self.crosssectiontype == -1 or start >= end or self.ignoring_rest_of_level:
             return
         seg_ncols = self.ncols[start:end]
         seg_f0 = self.f0[start:end]
@@ -1610,15 +1661,23 @@ class PhotFileReader:
             self.take_tabulated_rows(seg_ncols, seg_f0, self.f1[start:end])
         elif self.crosssectiontype == 9:
             if self.numpointsexpected > 0:
+                if self.declared_numpoints % 8 != 0:
+                    # the same check as rdphot_gen_v2.f, lines 665-669
+                    msg = (
+                        f"{self.lowerlevelname} in {self.photfilename} declares a count of {self.declared_numpoints:d} for"
+                        " cross section type 9, which is not a multiple of 8. CMFGEN stops for such a block."
+                    )
+                    raise ValueError(msg)
                 # tolist(): a list of Python ints, which is what the Series index takes
                 for rowindex in (np.flatnonzero(seg_ncols == 8) + start).tolist():
                     self.take_vy95_row(self.lines[rowindex].split())
         elif not self.type_is_known():
             self.note_unknown_type()
         elif self.numpointsexpected > 0:
-            # the fit types take one float on each row
-            for value in seg_f0[(seg_ncols == 1) & ~np.isnan(seg_f0)]:
-                self.take_fit_coefficient(float(value))
+            # The fit types take one float on each row. A short block takes more numbers from the
+            # lines after its last number (see evaluate_fit()).
+            for rowoffset in np.flatnonzero((seg_ncols == 1) & ~np.isnan(seg_f0)).tolist():
+                self.take_fit_coefficient(float(seg_f0[rowoffset]), start + rowoffset + 1)
 
     def take_tabulated_rows(self, seg_ncols: np.ndarray, seg_f0: np.ndarray, seg_f1: np.ndarray) -> None:
         """Add the two-column rows of a tabulated block (types 20, 21, 22) to the pending points."""
@@ -1667,9 +1726,12 @@ class PhotFileReader:
         self.pending_sigma.append(seg_f1[ispoint])
 
     def take_vy95_row(self, row: list[str]) -> None:
-        """Add one eight-column row of a type 9 (Verner & Yakovlev 1995) block."""
+        """Add one eight-column row of a type 9 (Verner & Yakovlev 1995) block, up to the declared count."""
+        if len(self.fitcoefficients) * 8 >= self.declared_numpoints:
+            self.extra_fit_rows += 1
+            return
         self.fitcoefficients.append(VY95PhixsFitRow(int(row[0]), int(row[1]), *[fortran_float(x) for x in row[2:]]))
-        if len(self.fitcoefficients) * 8 == self.numpointsexpected:
+        if len(self.fitcoefficients) * 8 == self.declared_numpoints:
             fitrows = list(self.fitcoefficients)
             grid_end = self.fit_grid_end
             self.store_fit(lambda lambda_angstrom: get_vy95_phixstable(lambda_angstrom, fitrows, grid_end=grid_end))
@@ -1729,104 +1791,188 @@ class PhotFileReader:
         moved[:, 0] *= level_edge_ryd / edge_ryd
         return moved
 
-    def take_fit_coefficient(self, value: float) -> None:
-        """Add one coefficient of a fit type, and evaluate the fit when the count of the type is complete."""
+    def take_fit_coefficient(self, value: float, next_row: int) -> None:
+        """Add one number of a fit block, and evaluate the fit when the declared count of numbers is complete.
+
+        CMFGEN reads the count of numbers that the block declares, and not the count of the type
+        (rdphot_gen_v2.f, line 679). The rows after that count do not belong to the fit.
+        FLU/II/tst/phot_data_b declares one number for 2s2_2p4_1Se and gives three rows. next_row
+        is the line after the number, where a short block searches for more numbers.
+        """
+        if self.crosssectiontype == 0 and value != 0.0:
+            msg = f"Cross section type 0 of {self.lowerlevelname} has a non-zero number after it"
+            raise ValueError(msg)
+        if len(self.fitcoefficients) >= self.declared_numpoints:
+            self.extra_fit_rows += 1
+            return
+        self.fitcoefficients.append(value)
+        # SUB_PHOT_GEN has no branch for type 0, which thus gives no cross section
+        if len(self.fitcoefficients) == self.declared_numpoints and self.crosssectiontype != 0:
+            self.evaluate_fit(next_row)
+
+    def evaluate_fit(self, next_row: int) -> None:
+        """Evaluate the fit of the current block from its numbers, as SUB_PHOT_GEN does.
+
+        SUB_PHOT_GEN reads the parameters of a fit from the start of the numbers of its block. It
+        does not compare the declared count with the count of the type. A block with more numbers
+        thus gives the first numbers to the fit. CA/XI/19apr23/phot_data_A declares three numbers
+        for type 3 for two levels. A block with fewer numbers takes the other numbers from the next
+        blocks (see _numbers_of_next_blocks()).
+
+        Types 1 and 7 give no cross section if the first number is zero (sub_phot_gen.f, lines
+        390-391 and 479-480). Many blocks give only that zero, and they need no other number.
+        """
+        if self.lowerlevelindex < 0:
+            return
         crosssectiontype = self.crosssectiontype
-        fitcoefficients = self.fitcoefficients
+        count = (
+            phixs_fit_functions[crosssectiontype][0]
+            if crosssectiontype in phixs_fit_functions
+            else hydrogenic_fit_number_counts[crosssectiontype]
+        )
+        numbers = list(self.fitcoefficients[:count])
+        declaration = (
+            f"{self.lowerlevelname} in {self.photfilename} declares a count of {self.declared_numpoints:d} for cross"
+            f" section type {crosssectiontype}, which takes {count} numbers."
+        )
+        if len(self.fitcoefficients) > count:
+            log_detail(
+                self.flog,
+                ("phixsdata",),
+                "fit block with more numbers than its type",
+                f"WARNING: {declaration} The reader uses the first {count} numbers and ignores the others, as CMFGEN"
+                " does.",
+            )
+        elif len(numbers) < count:
+            if crosssectiontype in {1, 7} and numbers[0] == 0.0:
+                return
+            othernumbers = self._numbers_of_next_blocks(next_row, count - len(numbers), declaration)
+            log_detail(
+                self.flog,
+                ("phixsdata",),
+                "fit block with fewer numbers than its type",
+                f"WARNING: {declaration} The reader takes the other numbers"
+                f" ({', '.join(f'{value:g}' for value in othernumbers)}) from the next blocks of the file, as CMFGEN"
+                " does.",
+            )
+            numbers += othernumbers
+        self._store_fit_of_type(numbers)
+
+    def _numbers_of_next_blocks(self, start_row: int, count: int, declaration: str) -> list[float]:
+        """Give the first count numbers of the blocks after the line start_row, in the order that CMFGEN stores them.
+
+        RDPHOT_GEN_V2 puts the numbers of all blocks of an ion into one array, in file order
+        (rdphot_gen_v2.f, lines 689-692 and 751-758). SUB_PHOT_GEN reads the parameters of a fit at
+        the position of its block in that array. A fit block with too few numbers thus takes the
+        other parameters from the next blocks. CARB/II/19apr23/phot_data_B gives 2s_2p(3Po)3p_2Pe
+        one number, 1.0, for type 1. The next two blocks each give 0.0, so the fit is 1.0 Mb x (edge / nu).
+
+        For each block, this function does what RDPHOT_GEN_V2 does (lines 626-679). It finds the
+        next "Configuration name" line and the next "Type of cross-section" line. It reads the
+        count from the line after the type line, and then that count of numbers.
+
+        The function stops the run at a table (type 20 and above). CMFGEN can smooth a table as it
+        reads it, and that changes the numbers. It also stops the run at the end of the file. CMFGEN
+        then takes the numbers from the next file of the ion, which this reader does not read here.
+        """
+        remaining = iter(self.lines.slice(start_row).to_list())
+
+        def next_line() -> str:
+            line = next(remaining, None)
+            if line is None:
+                msg = (
+                    f"{declaration} CMFGEN takes the other numbers from the next blocks, but the file ends before them."
+                )
+                raise ValueError(msg)
+            return line
+
+        numbers: list[float] = []
+        while len(numbers) < count:
+            while "Configuration name" not in next_line():
+                pass
+            while "Type of cross-section" not in (typeline := next_line()):
+                pass
+            blocktype = int(typeline.split()[0])
+            if blocktype >= 20:
+                msg = (
+                    f"{declaration} CMFGEN takes the other numbers from the next blocks, but a number would come from"
+                    f" a table of type {blocktype}, which CMFGEN can smooth."
+                )
+                raise ValueError(msg)
+            # a Fortran list-directed read skips blank lines, and it ignores the rest of the line after its numbers
+            while not (countfields := next_line().split()):
+                pass
+            blockcount = int(countfields[0])
+            blocknumbers: list[float] = []
+            while len(blocknumbers) < blockcount:
+                blocknumbers.extend(fortran_float(field) for field in next_line().split())
+            numbers.extend(blocknumbers[:blockcount])
+        return numbers[:count]
+
+    def _store_fit_of_type(self, numbers: list[float]) -> None:
+        """Evaluate the fit of the current type from its parameters, and store the table."""
+        crosssectiontype = self.crosssectiontype
         flog = self.flog
 
-        if crosssectiontype == 0:
-            fitcoefficients.append(value)
-            if value != 0.0:
-                msg = f"Cross section type 0 of {self.lowerlevelname} has a non-zero number after it"
-                raise ValueError(msg)
-            return
-
         if crosssectiontype in phixs_fit_functions:
-            # types 1, 4, 5, 6 and 7 share one shape: single-float rows fill fitcoefficients
-            # up to the type's count, and one call then builds the table
-            fitcoefficients.append(value)
-            ncoefficients, fitfunc = phixs_fit_functions[crosssectiontype]
-            if len(fitcoefficients) == ncoefficients:
-                coefficients = list(fitcoefficients)
-                grid_end = self.fit_grid_end
-                self.store_fit(lambda lambda_angstrom: fitfunc(lambda_angstrom, *coefficients, grid_end=grid_end))
+            # types 1, 4, 5, 6 and 7 share one shape: the fit function takes the numbers in file order
+            fitfunc = phixs_fit_functions[crosssectiontype][1]
+            grid_end = self.fit_grid_end
+            self.store_fit(lambda lambda_angstrom: fitfunc(lambda_angstrom, *numbers, grid_end=grid_end))
             return
 
-        if crosssectiontype == 2:
-            fitcoefficients.append(int(value))
-            if len(fitcoefficients) == 3:
-                n, l_start, l_end = fitcoefficients
-                if n > max_hyd_l_n:
-                    log_detail(
-                        flog,
-                        ("phixsdata",),
-                        "n above the hydrogenic l tables",
-                        f"WARNING: n = {n} is above the largest n of the hydrogenic l tables ({max_hyd_l_n}), so the reader skips the table.",
+        # the checks below compare n with the largest n of the hydrogenic tables, which this read sets
+        read_hyd_phixsdata()
+
+        if crosssectiontype in {2, 8}:
+            # n, l_start and l_end are integers. The fourth number of type 8 is a float.
+            n, l_start, l_end = (int(value) for value in numbers[:3])
+            if n > max_hyd_l_n:
+                log_detail(
+                    flog,
+                    ("phixsdata",),
+                    "n above the hydrogenic l tables",
+                    f"WARNING: n = {n} is above the largest n of the hydrogenic l tables ({max_hyd_l_n}), so the reader skips the table.",
+                )
+            elif l_end > n - 1:
+                log_detail(
+                    flog,
+                    ("phixsdata",),
+                    "l_end above n - 1",
+                    f"WARNING: l_end = {l_end} is greater than n - 1 = {n - 1}, so the reader skips the table.",
+                )
+            elif crosssectiontype == 2:
+                self.store_fit(lambda lambda_angstrom: get_hydrogenic_nl_phixstable(lambda_angstrom, n, l_start, l_end))
+            else:
+                nu_o = numbers[3]
+                zion = self.zion
+                self.store_fit(
+                    lambda lambda_angstrom: get_hydrogenic_nl_phixstable(
+                        lambda_angstrom, n, l_start, l_end, nu_o=nu_o, zion=zion
                     )
-                elif l_end > n - 1:
-                    log_detail(
-                        flog,
-                        ("phixsdata",),
-                        "l_end above n - 1",
-                        f"WARNING: l_end = {l_end} is greater than n - 1 = {n - 1}, so the reader skips the table.",
-                    )
-                else:
-                    self.store_fit(
-                        lambda lambda_angstrom: get_hydrogenic_nl_phixstable(lambda_angstrom, n, l_start, l_end)
-                    )
+                )
             return
 
-        if crosssectiontype == 3:
-            fitcoefficients.append(value)
-            if len(fitcoefficients) == 2:
-                scale, n = fitcoefficients
-                if n > max_hyd_gaunt_n:
-                    # CMFGEN uses a Gaunt factor of 1 above n = 30 (sub_phot_gen.f)
-                    log_detail(
-                        flog,
-                        ("phixsdata",),
-                        "n above the hydrogenic Gaunt tables",
-                        f"n = {n:g} is above the largest n of the hydrogenic Gaunt tables ({max_hyd_gaunt_n}), so the"
-                        " table has a Gaunt factor of 1, as in CMFGEN.",
-                    )
+        # type 3
+        scale, n = numbers
+        if n > max_hyd_gaunt_n:
+            # CMFGEN uses a Gaunt factor of 1 above n = 30 (sub_phot_gen.f)
+            log_detail(
+                flog,
+                ("phixsdata",),
+                "n above the hydrogenic Gaunt tables",
+                f"n = {n:g} is above the largest n of the hydrogenic Gaunt tables ({max_hyd_gaunt_n}), so the"
+                " table has a Gaunt factor of 1, as in CMFGEN.",
+            )
 
-                def scaled_table(lambda_angstrom: float) -> np.ndarray:
-                    get_table = get_kramers_phixstable if n > max_hyd_gaunt_n else get_hydrogenic_n_phixstable
-                    phixstable = get_table(lambda_angstrom, int(n))
-                    # scale the cross sections but not the energy grid
-                    phixstable[:, 1] *= scale
-                    return phixstable
+        def scaled_table(lambda_angstrom: float) -> np.ndarray:
+            get_table = get_kramers_phixstable if n > max_hyd_gaunt_n else get_hydrogenic_n_phixstable
+            phixstable = get_table(lambda_angstrom, int(n))
+            # scale the cross sections but not the energy grid
+            phixstable[:, 1] *= scale
+            return phixstable
 
-                self.store_fit(scaled_table)
-            return
-
-        if crosssectiontype == 8:
-            # the first three parameters are integers, the fourth is a float
-            fitcoefficients.append(int(value) if len(fitcoefficients) <= 2 else value)
-            if len(fitcoefficients) == 4:
-                n, l_start, l_end, nu_o = fitcoefficients
-                if n > max_hyd_l_n:
-                    log_detail(
-                        flog,
-                        ("phixsdata",),
-                        "n above the hydrogenic l tables",
-                        f"WARNING: n = {n} is above the largest n of the hydrogenic l tables ({max_hyd_l_n}), so the reader skips the table.",
-                    )
-                elif l_end > n - 1:
-                    log_detail(
-                        flog,
-                        ("phixsdata",),
-                        "l_end above n - 1",
-                        f"WARNING: l_end = {l_end} is greater than n - 1 = {n - 1}, so the reader skips the table.",
-                    )
-                else:
-                    zion = self.zion
-                    self.store_fit(
-                        lambda lambda_angstrom: get_hydrogenic_nl_phixstable(
-                            lambda_angstrom, n, l_start, l_end, nu_o=nu_o, zion=zion
-                        )
-                    )
+        self.store_fit(scaled_table)
 
 
 def read_phixs_tables(atomic_number, ion_stage, dfenergy_levels: pl.DataFrame, args, flog) -> PhixsData:
@@ -2370,7 +2516,7 @@ def get_hummer_phixstable(lambda_angstrom, a, b, c, d, e, f, g, h, *, grid_end: 
 
 # the cross section types whose data rows are single floats that the reader collects into
 # fitcoefficients: {crosssectiontype: (coefficient count, fit function)}.
-# PhotFileReader.take_fit_coefficient() dispatches on this.
+# PhotFileReader._store_fit_of_type() dispatches on this.
 phixs_fit_functions = {
     1: (3, get_seaton_phixstable),
     4: (6, get_leibowitz_phixstable),
@@ -2378,6 +2524,10 @@ phixs_fit_functions = {
     6: (8, get_hummer_phixstable),
     7: (4, get_seaton_phixstable),
 }
+
+# the count of numbers that each hydrogenic fit type takes. Type 2 takes n, l_start and l_end.
+# Type 3 takes a scale and n. Type 8 takes the three numbers of type 2 and an offset frequency.
+hydrogenic_fit_number_counts = {2: 3, 3: 2, 8: 4}
 
 
 def get_vy95_phixstable(lambda_angstrom, fitcoefficients, *, grid_end: float = 0.0):
