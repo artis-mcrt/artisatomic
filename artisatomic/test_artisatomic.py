@@ -7237,12 +7237,19 @@ def test_main_rejects_a_phixs_option_that_is_not_positive(tmp_path, monkeypatch,
 
 
 def cli_run_with_stub_writer(
-    tmp_path, monkeypatch, *, fail: bool = False, failmove: str | None = None, extraargs: tuple[str, ...] = ()
+    tmp_path,
+    monkeypatch,
+    *,
+    fail: bool = False,
+    failmove: str | None = None,
+    extraargs: tuple[str, ...] = (),
+    cleanupfails: bool = False,
 ) -> Path:
     """Run main() of the CLI with a stub writer.
 
     The writer writes adata.txt, transitiondata.txt and a log line, and then fails if fail is True.
-    If failmove is a file name, the move of that new file into the output folder fails.
+    If failmove is a file name, the move of that new file into the output folder fails. If
+    cleanupfails is True, the caller makes the cleanup fail, and hidden entries can stay.
     """
     from artisatomic import cli
     from artisatomic.base import log_path
@@ -7287,7 +7294,8 @@ def cli_run_with_stub_writer(
     else:
         cli.main()
     # the work folder is gone in each case
-    assert sorted(path.name for path in outputfolder.iterdir() if path.name.startswith(".")) == []
+    if not cleanupfails:
+        assert sorted(path.name for path in outputfolder.iterdir() if path.name.startswith(".")) == []
     return outputfolder
 
 
@@ -7412,10 +7420,13 @@ def test_recover_install_after_a_process_kill_at_each_move(tmp_path, monkeypatch
         outputfolder = prepare(tmp_path / f"stop{stopafter}")
         status = run_install_child(outputfolder, stopafter)
         if stopafter > nmoves:
-            # the install had no stop: the record is gone, and the caller removes the folder of the earlier files
+            # The install had no stop. The caller removes the folder of the earlier files and then
+            # the record, and the recovery does the same for a caller that stopped.
             assert status == 0
             assert database_state(outputfolder) == newstate
-            assert not (outputfolder / cli.install_record_name).exists()
+            assert (outputfolder / cli.install_record_name).exists()
+            cli.recover_install(outputfolder, locked=True)
+            assert_recovered(outputfolder, newstate)
             continue
         assert status == 77
         assert (outputfolder / cli.install_record_name).exists()
@@ -7549,6 +7560,149 @@ def test_recover_install_without_a_lock_acts_only_on_a_process_that_does_not_exi
     recordpath.write_text("{", encoding="utf-8")
     with pytest.raises(RuntimeError, match="the program cannot read it"):
         cli.recover_install(outputfolder, locked=True)
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"earlierfolder": ".."},
+        {"earlierfolder": "."},
+        {"earlierfolder": ""},
+        {"earlierfolder": "notes"},
+        {"earlierfolder": "../.artisatomic_earlier_x"},
+        {"earlierfolder": 1},
+        {"workfolder": ".."},
+        {"workfolder": "notes"},
+        {"newnames": ["../sentinel.txt"]},
+        {"newnames": "adata.txt"},
+        {"earliernames": [".."]},
+        {"earliernames": ["adata.txt\0"]},
+    ],
+)
+def test_recover_install_refuses_a_record_that_names_a_path_outside_the_install(tmp_path, changes):
+    """The recovery removes the folder that the record names, so the record must name a folder of an install.
+
+    Path("..").name is "..", so the last part of a path can still be the folder above.
+    """
+    from artisatomic import cli
+
+    # the output folder is two levels inside tmp_path, so the folder above it is a folder of this test
+    outputfolder = tmp_path / "parent" / "artis_files"
+    write_database(outputfolder, "new")
+    (outputfolder / "notes").mkdir()
+    (outputfolder / "notes" / "notes.txt").write_text("a file of the user\n", encoding="utf-8")
+    (tmp_path / "parent" / "sentinel.txt").write_text("a file of the user\n", encoding="utf-8")
+    # the record of an install that is complete: the work folder is gone, and each new file is in place
+    record = {
+        "workfolder": ".artisatomic_run_test",
+        "earlierfolder": ".artisatomic_earlier_test",
+        "newnames": list(database_names),
+        "earliernames": list(database_names),
+        "pid": 999999999,
+        "host": "test",
+    }
+    recordpath = outputfolder / cli.install_record_name
+    recordpath.write_text(json.dumps({**record, **changes}), encoding="utf-8")
+
+    with pytest.raises(RuntimeError, match="the program cannot read it"):
+        cli.recover_install(outputfolder, locked=True)
+
+    assert recordpath.exists()
+    assert database_state(outputfolder) == dict.fromkeys(database_names, "new")
+    assert (outputfolder / "notes" / "notes.txt").read_text(encoding="utf-8") == "a file of the user\n"
+    assert (tmp_path / "parent" / "sentinel.txt").read_text(encoding="utf-8") == "a file of the user\n"
+
+    # the same record with no change is the record of a complete install
+    recordpath.write_text(json.dumps(record), encoding="utf-8")
+    cli.recover_install(outputfolder, locked=True)
+    assert not recordpath.exists()
+    assert database_state(outputfolder) == dict.fromkeys(database_names, "new")
+
+
+def test_install_files_writes_its_record_through_no_link_of_another_user(tmp_path):
+    """A link at a path that another user can know must not send the write of the record to its target."""
+    import os
+
+    from artisatomic import cli
+
+    outputfolder = tmp_path / "artis_files"
+    write_database(outputfolder, "earlier")
+    write_database(outputfolder / ".artisatomic_run_test", "new")
+    target = tmp_path / "target.txt"
+    target.write_text("a file of the user\n", encoding="utf-8")
+    for linkname in (f"{cli.install_record_name}.{os.getpid()}.tmp", f"{cli.install_record_name}.tmp"):
+        (outputfolder / linkname).symlink_to(target)
+
+    earlierfolder = cli.install_files(outputfolder / ".artisatomic_run_test", outputfolder)
+
+    assert target.read_text(encoding="utf-8") == "a file of the user\n"
+    record = json.loads((outputfolder / cli.install_record_name).read_text(encoding="utf-8"))
+    assert record["earlierfolder"] == earlierfolder.name
+    assert not (outputfolder / cli.install_record_name).is_symlink()
+    assert sorted(path.name for path in earlierfolder.iterdir()) == sorted(database_names)
+
+
+def test_recover_install_removes_the_record_after_the_folder_of_the_earlier_files(tmp_path, monkeypatch):
+    """A stop between the two removals must leave the record, so the next run still removes the folder.
+
+    No run removes a folder of earlier files that has no record.
+    """
+    from artisatomic import cli
+
+    outputfolder = tmp_path / "artis_files"
+    write_database(outputfolder, "earlier")
+    write_database(outputfolder / ".artisatomic_run_test", "new")
+    earlierfolder = cli.install_files(outputfolder / ".artisatomic_run_test", outputfolder)
+    (outputfolder / ".artisatomic_run_test").rmdir()
+    recordpath = outputfolder / cli.install_record_name
+    original_unlink = Path.unlink
+
+    def stop_at_the_record(self: Path, *args: t.Any, **kwargs: t.Any) -> None:
+        if self == recordpath:
+            raise KeyboardInterrupt
+        original_unlink(self, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "unlink", stop_at_the_record)
+        with pytest.raises(KeyboardInterrupt):
+            cli.recover_install(outputfolder, locked=True)
+    assert recordpath.exists()
+    assert not earlierfolder.exists()
+
+    cli.recover_install(outputfolder, locked=True)
+    assert not recordpath.exists()
+    assert database_state(outputfolder) == dict.fromkeys(database_names, "new")
+
+
+def test_cli_keeps_the_new_output_when_the_removal_of_the_install_record_fails(tmp_path, monkeypatch, capsys):
+    """After the last move the install is complete, so a record that stays must not make the run fail.
+
+    The next run finds the record of a complete install and removes it.
+    """
+    from artisatomic import cli
+
+    original_unlink = Path.unlink
+
+    def fail_at_the_record(self: Path, *args: t.Any, **kwargs: t.Any) -> None:
+        if self.name == cli.install_record_name:
+            msg = "the removal failed"
+            raise OSError(msg)
+        original_unlink(self, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "unlink", fail_at_the_record)
+        outputfolder = cli_run_with_stub_writer(tmp_path, patch, cleanupfails=True)
+    assert (outputfolder / "adata.txt").read_text(encoding="utf-8") == "the output of the new run\n"
+    assert (outputfolder / "transitiondata.txt").read_text(encoding="utf-8") == "the output of the new run\n"
+    assert not (outputfolder / "phixsdata_v2.txt").exists()
+    assert "the cleanup of the output folder failed: the removal failed" in capsys.readouterr().out
+    assert (outputfolder / cli.install_record_name).exists()
+    assert not list(outputfolder.glob(".artisatomic_earlier_*"))
+
+    cli.recover_install(outputfolder, locked=True)
+    assert not (outputfolder / cli.install_record_name).exists()
+    assert (outputfolder / "adata.txt").read_text(encoding="utf-8") == "the output of the new run\n"
+    assert "Its files are complete" in capsys.readouterr().out
 
 
 def test_install_files_moves_nothing_if_a_folder_has_the_name_of_an_output_file(tmp_path):
