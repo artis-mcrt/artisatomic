@@ -7562,6 +7562,74 @@ def test_recover_install_without_a_lock_acts_only_on_a_process_that_does_not_exi
         cli.recover_install(outputfolder, locked=True)
 
 
+def follow_manual_steps(message: str, outputfolder: Path) -> None:
+    """Do the steps that the message of recover_install() gives for a record with no lock, and no other step."""
+    import shutil
+
+    from artisatomic import cli
+
+    steps = message.partition("do these steps in this order. ")[2].partition(" Then run this again.")[0]
+    removed = re.search(rf"Remove these files of that run from {re.escape(str(outputfolder))}: ([^:]*?)\. ", steps)
+    if removed:
+        for name in removed.group(1).split(", "):
+            (outputfolder / name).unlink()
+    moved = re.search(rf"Move these files from (\S+) back into {re.escape(str(outputfolder))}: ([^:]*?)\. ", steps)
+    if moved:
+        for name in moved.group(2).split(", "):
+            (outputfolder / moved.group(1) / name).replace(outputfolder / name)
+    folder = re.search(r"Remove the folder (\S+)\. ", steps)
+    if folder:
+        if moved or removed:
+            # the steps before this one took each file out of the folder
+            (outputfolder / folder.group(1)).rmdir()
+        else:
+            shutil.rmtree(outputfolder / folder.group(1))
+    assert steps.endswith(f"Remove {cli.install_record_name}.")
+    (outputfolder / cli.install_record_name).unlink()
+
+
+@pytest.mark.parametrize(
+    ("earliernames", "stopafter", "expected"),
+    [
+        # the stop comes after the record, the six earlier files and two new files
+        pytest.param(database_names, 9, "earlier", id="some new files"),
+        # the earlier run wrote no phixsdata_v2.txt, and the stop comes after the new one
+        pytest.param([name for name in database_names if name != "phixsdata_v2.txt"], 11, "earlier", id="new phixs"),
+        # the stop comes after the last move
+        pytest.param(database_names, 13, "new", id="complete"),
+    ],
+)
+def test_recover_install_without_a_lock_gives_the_steps_of_the_recovery(tmp_path, earliernames, stopafter, expected):
+    """The steps of the message must give the files of one run, as the recovery does with a lock.
+
+    A new file with no earlier file of the same name must go away. After a complete install,
+    no earlier file must come back.
+    """
+    import os
+
+    from artisatomic import cli
+
+    outputfolder = tmp_path / "artis_files"
+    write_database(outputfolder, "earlier", earliernames)
+    write_database(outputfolder / ".artisatomic_run_test", "new")
+    assert run_install_child(outputfolder, stopafter) == 77
+    recordpath = outputfolder / cli.install_record_name
+    record = json.loads(recordpath.read_text(encoding="utf-8"))
+    # the process of this test exists, so the function cannot know that the run of the record stopped
+    recordpath.write_text(json.dumps({**record, "pid": os.getpid()}), encoding="utf-8")
+    state = "whose cleanup is not complete" if expected == "new" else "that is not complete"
+
+    with pytest.raises(RuntimeError, match=f"is the record of an install {state}") as error:
+        cli.recover_install(outputfolder, locked=False)
+
+    follow_manual_steps(str(error.value), outputfolder)
+    assert database_state(outputfolder) == dict.fromkeys(
+        database_names if expected == "new" else earliernames, expected
+    )
+    assert not recordpath.exists()
+    assert not list(outputfolder.glob(".artisatomic_earlier_*"))
+
+
 @pytest.mark.parametrize(
     "changes",
     [

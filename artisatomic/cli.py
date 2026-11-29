@@ -806,6 +806,25 @@ def install_files(workfolder: Path, outputfolder: Path) -> Path:
     return earlierfolder
 
 
+def manual_recovery_steps(
+    outputfolder: Path, earlierfolder: Path, installednames: list[str], movednames: list[str]
+) -> str:
+    """Give the steps of recover_install() as instructions for the user.
+
+    installednames are the new files that the recovery takes out of the output folder.
+    movednames are the earlier files that it puts back. Both are empty after a complete install.
+    """
+    steps = []
+    if installednames:
+        steps.append(f"Remove these files of that run from {outputfolder}: {', '.join(installednames)}.")
+    if movednames:
+        steps.append(f"Move these files from {earlierfolder.name} back into {outputfolder}: {', '.join(movednames)}.")
+    if earlierfolder.exists():
+        steps.append(f"Remove the folder {earlierfolder.name}.")
+    steps.append(f"Remove {install_record_name}.")
+    return " ".join(steps)
+
+
 def recover_install(outputfolder: Path, *, locked: bool, ownrecord: bool = False) -> bool:
     """Finish or undo an install that stopped between the write of its record and the removal of that record.
 
@@ -827,7 +846,8 @@ def recover_install(outputfolder: Path, *, locked: bool, ownrecord: bool = False
     during its install, so with the lock the record is the record of a run that stopped. Without
     the lock, the function acts only if the process of the record is on this host and does not
     exist. For each other record it stops the run, because it cannot know that no run uses the
-    record. ownrecord is True if the caller wrote the record.
+    record. The message then gives the steps of this recovery for the files that the folders
+    hold, so the user can do them. ownrecord is True if the caller wrote the record.
 
     The result is True if the function found a record.
     """
@@ -843,23 +863,38 @@ def recover_install(outputfolder: Path, *, locked: bool, ownrecord: bool = False
             f" starts with {earlierfolder_prefix} hold the files of the earlier run."
         )
         raise RuntimeError(msg) from error
-    if not locked and not ownrecord:
-        isdead = recordhost == socket.gethostname() and not process_exists(recordpid)
-        if not isdead:
-            msg = (
-                f"{recordpath} is the record of an install that is not complete, and {outputfolder} gives no lock."
-                f" The program cannot know that the run with the process id {recordpid} on {recordhost} stopped."
-                " If no run uses the folder, remove the record and move the files of"
-                f" {earlierfolder.name} back into {outputfolder}. Then run this again."
-            )
-            raise RuntimeError(msg)
-
     # An install moves each entry of the work folder. An entry that is still there shows an install
     # that is not complete, also if the record does not name that entry.
     isworkfolderempty = not workfolder.is_dir() or not any(workfolder.iterdir())
     iscomplete = isworkfolderempty and all(
         not (workfolder / name).exists() and (outputfolder / name).exists() for name in newnames
     )
+    # A new file is in the output folder if it left the work folder. With an earlier file of the
+    # same name, that earlier file is then in its folder, because each earlier file moves before
+    # the first new file.
+    installednames = [
+        name
+        for name in newnames
+        if not iscomplete
+        and not (workfolder / name).exists()
+        and (outputfolder / name).exists()
+        and (name not in earliernames or (earlierfolder / name).exists())
+    ]
+    # with no file in the folder of the earlier files, the earlier file did not move
+    movednames = [name for name in sorted(earliernames) if not iscomplete and (earlierfolder / name).exists()]
+
+    if not locked and not ownrecord:
+        isdead = recordhost == socket.gethostname() and not process_exists(recordpid)
+        if not isdead:
+            steps = manual_recovery_steps(outputfolder, earlierfolder, installednames, movednames)
+            state = "whose cleanup is not complete" if iscomplete else "that is not complete"
+            msg = (
+                f"{recordpath} is the record of an install {state}, and {outputfolder} gives no lock."
+                f" The program cannot know that the run with the process id {recordpid} on {recordhost} stopped."
+                f" If no run uses the folder, do these steps in this order. {steps} Then run this again."
+            )
+            raise RuntimeError(msg)
+
     if iscomplete:
         if not ownrecord:
             print(f"An earlier run stopped at the end of its install into {outputfolder}. Its files are complete.")
@@ -871,20 +906,13 @@ def recover_install(outputfolder: Path, *, locked: bool, ownrecord: bool = False
             f"An earlier run stopped during its install into {outputfolder}. The program puts the files of the run"
             " before it back."
         )
-    for name in newnames:
-        # A new file is in the output folder if it left the work folder. With an earlier file of
-        # the same name, that earlier file is then in its folder, because each earlier file moves
-        # before the first new file.
-        isinstalled = not (workfolder / name).exists() and (outputfolder / name).exists()
-        if isinstalled and (name not in earliernames or (earlierfolder / name).exists()):
-            if workfolder.is_dir():
-                (outputfolder / name).replace(workfolder / name)
-            else:
-                (outputfolder / name).unlink()
-    for name in sorted(earliernames):
-        # with no file in the folder of the earlier files, the earlier file did not move
-        if (earlierfolder / name).exists():
-            (earlierfolder / name).replace(outputfolder / name)
+    for name in installednames:
+        if workfolder.is_dir():
+            (outputfolder / name).replace(workfolder / name)
+        else:
+            (outputfolder / name).unlink()
+    for name in movednames:
+        (earlierfolder / name).replace(outputfolder / name)
     if not ownrecord:
         # the log of the run that stopped, as for a run that failed (discard_run())
         from artisatomic.base import log_path
