@@ -63,7 +63,8 @@ def read_levels_and_transitions(atomic_number, ion_stage, flog):
 
     The function returns the levels and the transitions as DataFrames. The file numbers levels
     from one and quotes g_u * A rather than A. So the reader shifts the ids to the zero-based
-    convention in memory. It also divides the rate by the statistical weight of the upper level.
+    convention in memory. It also divides the rate by the statistical weight of the upper level that
+    the file names.
     Self-transitions (equal upper and lower level) appear in some files. The reader drops them
     with a warning.
     """
@@ -222,6 +223,15 @@ def read_levels_and_transitions(atomic_number, ion_stage, flog):
             raise ValueError(msg)
 
     check_wavelengths_against_levels(dftransitions, dflevels, filename, flog)
+
+    # The file gives g_u*A with the weight of the upper level that it names, also where that level is
+    # wrong. So the reader divides by that weight before correct_level_assignments() changes the level.
+    dftransitions = dftransitions.join(
+        dflevels.select(g_u=pl.col("g"), upperlevel=pl.col("levelid")),
+        on="upperlevel",
+        how="left",
+        maintain_order="left",
+    ).with_columns(A=pl.col("g_u_times_A") / pl.col("g_u"))
     dftransitions = correct_level_assignments(dftransitions, dflevels, flog)
 
     # a row that repeats the levels, the wavelength and g_u*A of an earlier row is the same line two
@@ -238,21 +248,12 @@ def read_levels_and_transitions(atomic_number, ion_stage, flog):
             " repeat, because ARTIS adds the A values of two rows of one level pair.",
         )
 
-    dftransitions = (
-        dftransitions.join(
-            dflevels.select(g_u=pl.col("g"), upperlevel=pl.col("levelid")),
-            on="upperlevel",
-            how="left",
-            maintain_order="left",
-        )
-        .with_columns(A=pl.col("g_u_times_A") / pl.col("g_u"))
-        # the file names the upper level first, but transitiondata.txt has the lower id first. So
-        # this select swaps a pair that the file lists in the reverse order
-        .select(
-            lowerlevel=pl.min_horizontal("lowerlevel", "upperlevel"),
-            upperlevel=pl.max_horizontal("lowerlevel", "upperlevel"),
-            A=pl.col("A"),
-        )
+    # the file names the upper level first, but transitiondata.txt has the lower id first. So this
+    # select swaps a pair that the file lists in the reverse order
+    dftransitions = dftransitions.select(
+        lowerlevel=pl.min_horizontal("lowerlevel", "upperlevel"),
+        upperlevel=pl.max_horizontal("lowerlevel", "upperlevel"),
+        A=pl.col("A"),
     )
     dftransitions_filtered = dftransitions.filter(pl.col("lowerlevel") != pl.col("upperlevel"))
     if dftransitions.height != dftransitions_filtered.height:
@@ -304,8 +305,12 @@ def correct_level_assignments(dftransitions: pl.DataFrame, dflevels: pl.DataFram
     wavelength. It must also be within replacement_level_limit_percm of the level that it
     replaces. If exactly one level does that, the row gets that level. With more than one
     level, the assignment is ambiguous, and with none it is unresolved. Such a row keeps its
-    two levels. The caller divides g_u*A by the weight of the upper level after this step, so a
-    row with a new upper level gets A from the weight of that level.
+    two levels.
+
+    The caller computes A before this step, from the weight of the upper level that the file
+    names. In each row with a new upper level, g_l*f and g_u*A differ by the ratio of the new
+    weight to the named weight. In each row with a new lower level, they agree. So the file
+    multiplied A by the weight of the named upper level, also where that level is wrong.
 
     The wavelengths of a file differ from the level energies by a constant factor (5.5e-6 in
     Gd II and in Nd II). The function takes the factor from the rows that satisfy the rules.

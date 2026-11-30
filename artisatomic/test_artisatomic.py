@@ -8340,8 +8340,8 @@ def test_readtanakajpltdata_corrects_a_unique_level_assignment(tmp_path, monkeyp
         _, dflevels, dftransitions = readtanakajpltdata.read_levels_and_transitions(64, 2, flog)
 
     assert dftransitions.select("lowerlevel", "upperlevel").rows() == [(0, 1), (0, 3), (0, 6), (0, 7)]
-    # the first row has the weight 5 of its new upper level, and not the weight 3 of the named level
-    assert dftransitions["A"].to_list() == pytest.approx([3e6 / 5, 3e6 / 3, 9e6 / 9, 5e6 / 5])
+    # the file gives g_u*A with the weight 3 of the named upper level, and not with the weight 5 of the new level
+    assert dftransitions["A"].to_list() == pytest.approx([3e6 / 3, 3e6 / 3, 9e6 / 9, 5e6 / 5])
     assert dftransitions["forbidden"].to_list() == [False] * 4
     comments = "\n".join(flog.comments["transitiondata"])
     assert (
