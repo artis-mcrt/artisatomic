@@ -8096,8 +8096,13 @@ def test_read_coldata_joins_the_split_values_of_p2():
         assert "the tokens '1' and '0.660' give 10.660." in log
 
 
-def read_small_coldata(tmp_path: Path, monkeypatch, rows: list[str], temperature: float) -> tuple[pl.DataFrame, str]:
-    """Read a collision data file with three temperatures and the levels A, B and C. Give the frame and the log."""
+def read_small_coldata(
+    tmp_path: Path, monkeypatch, rows: list[str], temperature: float, ion: tuple[int, int] = (15, 2)
+) -> tuple[pl.DataFrame, str]:
+    """Read a collision data file with three temperatures and the levels A, B and C. Give the frame and the log.
+
+    The ion selects the rules of read_coldata(). The default is P II, whose file splits a value in two tokens.
+    """
     coldata = (
         f"{len(rows):d}                               !Number of transitions\n"
         "3                               !Number of T values OMEGA tabulated at\n"
@@ -8113,7 +8118,7 @@ def read_small_coldata(tmp_path: Path, monkeypatch, rows: list[str], temperature
     stream = io.StringIO()
     flog = IonLog(stream, {"adata": [], "transitiondata": [], "phixsdata": []})
     with contextlib.redirect_stdout(io.StringIO()):
-        dfupsilon = readhillierdata.read_coldata(15, 2, dflevels, phixs_args(electrontemperature=temperature), flog)
+        dfupsilon = readhillierdata.read_coldata(*ion, dflevels, phixs_args(electrontemperature=temperature), flog)
     return dfupsilon, stream.getvalue()
 
 
@@ -8122,6 +8127,18 @@ def test_read_coldata_keeps_the_tokens_of_a_row_with_the_count_of_the_header(tmp
     for temperature, expected in ((1e3, 1.0), (1e4, 0.5), (1e5, 2.0)):
         dfupsilon, log = read_small_coldata(tmp_path, monkeypatch, ["A-B     1     0.500     2.000"], temperature)
         assert upsilon_dict(dfupsilon) == {(0, 1): pytest.approx(expected)}
+        assert "tens digit" not in log
+
+
+def test_read_coldata_joins_no_tokens_outside_the_split_tens_digit_ions(tmp_path, monkeypatch):
+    """Only the P II file splits a value. In the file of a different ion, a plain digit is a value of its own."""
+    assert (26, 2) not in readhillierdata.coldata_split_tens_digit_ions
+    for temperature, expected in ((1e3, 1.0), (1e4, 0.5), (1e5, 2.0)):
+        dfupsilon, log = read_small_coldata(
+            tmp_path, monkeypatch, ["A-B     1     0.500     2.000     99.000"], temperature, ion=(26, 2)
+        )
+        assert upsilon_dict(dfupsilon) == {(0, 1): pytest.approx(expected)}
+        assert "gives 4 values for A -> B, and its header declares 3" in log
         assert "tens digit" not in log
 
 

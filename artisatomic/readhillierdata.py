@@ -2380,6 +2380,10 @@ def get_level_valence_n(levelname: str) -> int | None:
 # Mg VIII gives log10 of 100 K to 50000 K times 49 (the square of the ion charge).
 coldata_log10_temperature_ions = frozenset({(10, 5), (11, 6), (12, 7), (12, 8), (13, 6), (13, 8)})
 
+# The collision data files that write a value of 10 or more as a tens digit and the rest ('1  1.539').
+# In a different file, a plain digit in a row with extra values is a value of its own.
+coldata_split_tens_digit_ions = frozenset({(15, 2)})
+
 
 def split_coldata_row(row: list[str]) -> tuple[str, str, list[str]]:
     """Split a row of a CMFGEN collision data file into the two level names and the values.
@@ -2387,8 +2391,8 @@ def split_coldata_row(row: list[str]) -> tuple[str, str, list[str]]:
     The names come first and the values after them, as CMFGEN reads a row (gen_omega_rd_v2.f).
     The first value is the first token after the first token that is a number. A row can have more
     values than the header declares: the P II file writes a value of 10 or more as two tokens
-    ('1  1.539'). join_split_tens_digits() joins the two tokens of such a value. For a row with other
-    extra values, the caller takes the first values.
+    ('1  1.539'). For the ions of coldata_split_tens_digit_ions, join_split_tens_digits() joins the two
+    tokens of such a value. For a row with other extra values, the caller takes the first values.
     """
     firstvalue = next((index for index, token in enumerate(row) if index > 0 and isfloat(token)), len(row))
     namefromnameto = "".join(row[:firstvalue])
@@ -2475,6 +2479,7 @@ def read_coldata(atomic_number, ion_stage, dfenergy_levels: pl.DataFrame, args, 
     term recovers the file's value.
     """
     logtemperatures = (atomic_number, ion_stage) in coldata_log10_temperature_ions
+    splittensdigits = (atomic_number, ion_stage) in coldata_split_tens_digit_ions
 
     def temperature_k(label: str) -> float:
         # the header gives T/1e4 K, or log10(T/K) for the files of coldata_log10_temperature_ions
@@ -2630,7 +2635,7 @@ def read_coldata(atomic_number, ion_stage, dfenergy_levels: pl.DataFrame, args, 
             if header_row != []:
                 namefrom, nameto, upsilonvalues = split_coldata_row(row)
                 # a row with the count of the header keeps its tokens. Thus a plain value from 1 to 9 stays a value.
-                if len(upsilonvalues) > num_expected_t_values:
+                if splittensdigits and len(upsilonvalues) > num_expected_t_values:
                     joinedvalues = join_split_tens_digits(upsilonvalues)
                     if len(joinedvalues) != len(upsilonvalues):
                         # not an assert: this validates an input file. A join that does not give the
