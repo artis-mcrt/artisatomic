@@ -283,8 +283,8 @@ def add_level_ids_forbidden(dfenergylevels_ion: pl.DataFrame, dftransitions_ion:
     those. A weak line proves nothing, so the J labels decide it.
 
     A null parity means the level has no definite parity. Either the level merges sub-levels of
-    both parities (CMFGEN's '1___' and '2s2_13w_2W'), or the reader could not read one from the
-    level name. Null is the whole of that convention. polars resolves null == anything to null
+    both parities (CMFGEN's '1___' and '2s2_13w_2W'), or the reader found no clear parity for it.
+    Null is the whole of that convention. polars resolves null == anything to null
     and not to true, so an absent parity cannot match another absent one. Readers need no
     sentinel number to spell it.
 

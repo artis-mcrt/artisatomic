@@ -7121,7 +7121,7 @@ def test_readkuruczdata_keeps_the_parity_of_the_o2_levels(tmp_path, monkeypatch)
 
 
 def test_readkuruczdata_gives_no_parity_to_a_level_with_conflicting_labels(tmp_path, monkeypatch):
-    """A level with an odd label and an even label has no clear parity, so its lines stay permitted."""
+    """A level with an odd label and an even label has no clear parity, so the parity makes none of its lines forbidden."""
     # the level at 40468.4 cm^-1 with a second spelling, on a line from the ground level
     conflict = (
         oii_forbidden_rows[0].replace("26810.700  2.5 2p3 *2D", "    0.000  1.5 2p3 *4S").replace("2p3 *2P", "s2p4 2P")
@@ -7144,7 +7144,7 @@ def test_readkuruczdata_gives_no_parity_to_a_level_with_conflicting_labels(tmp_p
 
 
 def test_kurucz_level_parities_read_the_mark_in_the_term_only():
-    """A "*" in a parent term is not the odd-parity mark of a level, so such a file keeps an odd parity from the orbitals."""
+    """A "*" outside the term is not the odd-parity mark of a level, so such a file keeps an odd parity from the orbitals."""
 
     def parities(labels: list[str]) -> list[int | None]:
         count = len(labels)
@@ -7164,8 +7164,8 @@ def test_kurucz_level_parities_read_the_mark_in_the_term_only():
 
     # "s5p 3P" is 5s 5p, which is odd by its orbitals
     assert readkuruczdata.kurucz_label_parity("s5p 3P") == 1
-    # no label has a mark in its term: the "*" of the second label is in its parent terms
-    assert parities(["s5p 3P", "4f3(4I*)6s6p*(3P*) 5I"])[0] == 1
+    # no label has a mark in its term: the "*" of the Y II label is outside its term
+    assert parities(["s5p 3P", "*(2P)3D 93"])[0] == 1
     # a mark in the term of one label: an odd parity from the orbitals of a label with no mark has no use
     assert parities(["s5p 3P", "5s6p *3P"]) == [None, 1]
 
@@ -7173,15 +7173,14 @@ def test_kurucz_level_parities_read_the_mark_in_the_term_only():
 def test_readkuruczdata_removes_a_parity_that_a_strong_line_contradicts(tmp_path, monkeypatch):
     """A strong line is an electric dipole line. Two levels of the same label parity on such a line lose the parity.
 
-    gfall has some wrong odd-parity marks. For example, Ar II gives the mark to 4p 4P and to 5s 4P,
-    with strong lines between them.
+    gfall has some wrong odd-parity marks. For example, Lu II marks the even 6s 7s as "s7s *3S".
     """
     # the upper level of the permitted rows with an odd-parity mark that is wrong
     rows = [row.replace("5s'  2D", "5s  *2D") for row in oii_permitted_rows] + oii_forbidden_rows
     assert rows[:3] != oii_permitted_rows
     doublet, dflevels, comments = oii_forbidden_flags(tmp_path, monkeypatch, rows)
     parityof = dict(zip(dflevels["energyabovegsinpercm"].to_list(), dflevels["parity"].to_list(), strict=True))
-    # the line from 26810.7 to 278140 cm^-1 has A = 1.7e8 /s
+    # the line from 26810.7 to 278140 cm^-1 has f = 4.1e-3
     assert (parityof[26810.7], parityof[278140.0]) == (None, None)
     assert (parityof[0.0], parityof[26830.5], parityof[40466.9]) == (1, 1, 1)
     # the line from J = 5/2 to J = 1/2 breaks the delta J rule, so it is forbidden with no parity also
@@ -7193,9 +7192,63 @@ def test_readkuruczdata_removes_a_parity_that_a_strong_line_contradicts(tmp_path
     }
     assert (
         "The labels give a parity to 7 of 7 levels. The reader removed the parity of 2 of them. It found 1 line"
-        " with A above 100000 /s between two levels of the same label parity. Such a line changes the parity, so"
+        " with f above 0.0001 between two levels of the same label parity. Such a line changes the parity, so"
         " one of its two labels is wrong." in comments
     )
+
+
+# These rows come from zztar/gf0603.all (C IV). The line from 2s 2S to 3d 2D is an electric quadrupole line
+# with A = 6.3e5 s^-1 and f = 1.8e-5.
+civ_rows = [
+    "   154.8187 -0.423  6.03       0.000  0.5 2s  2S       64591.700  1.5 2p *2P      8.42  0.00  0.00WAR  0 0  0 0.000  0 0.000    0    0              0    0",
+    "    30.7806 -4.443  6.03       0.000  0.5 2s  2S      324879.800  1.5 3d  2D     10.24  0.00  0.00WAR  0 0  0 0.000  0 0.000    0    0              0    0",
+]
+# These rows come from zztar/gf1400.all (Si I), which has no odd-parity mark. "10f 3G" leaves out the 3p
+# core, so its orbitals give odd for the even 3p 10f. The line to it has A = 4.2e4 s^-1 and f = 3.5e-4.
+sii_rows = [
+    "   125.5272 -0.358 14.00       0.000  0.0 3p2 3P       79664.000  1.0 s3p3 3S     9.75 -6.71 -8.10K    199  0 0.000  0 0.000    0    0      3       0    0",
+    "   671.9609 -2.500 14.00   50054.800  4.0 p3d  3F      64932.510  5.0 10f  3G     0.00  0.00  0.00GUES9999  0 0.000  0 0.000    0    0              0    0",
+]
+
+
+def test_readkuruczdata_finds_a_strong_line_by_f(tmp_path, monkeypatch):
+    """The f of a line, and not its A, decides if the line contradicts the parities of its two labels.
+
+    A is proportional to f divided by the square of the wavelength. A short wavelength thus gives a weak
+    line a large A, and a long wavelength gives a strong line a small A.
+    """
+    from artisatomic.base import min_a_asserts_e1
+
+    def parities_and_flags(
+        atomic_number: int, ion_stage: int, rows: list[str]
+    ) -> tuple[dict[float, int | None], dict[tuple[float, float], tuple[bool, float]]]:
+        dflevels, dftransitions = read_gfall_lines(
+            tmp_path, monkeypatch, rows, atomic_number=atomic_number, ion_stage=ion_stage
+        )
+        parityof = dict(zip(dflevels["energyabovegsinpercm"].to_list(), dflevels["parity"].to_list(), strict=True))
+        energyof = dict(zip(dflevels["levelid"].to_list(), dflevels["energyabovegsinpercm"].to_list(), strict=True))
+        flags = {
+            (energyof[lower], energyof[upper]): (forbidden, a)
+            for lower, upper, forbidden, a in add_level_ids_forbidden(dflevels, dftransitions)
+            .select("lowerlevel", "upperlevel", "forbidden", "A")
+            .iter_rows()
+        }
+        return parityof, flags
+
+    # the C IV line is weak, so the two even labels keep their parity, and the line is forbidden
+    parityof, flags = parities_and_flags(6, 4, civ_rows)
+    assert parityof == {0.0: 0, 64591.7: 1, 324879.8: 0}
+    forbidden, a = flags[0.0, 324879.8]
+    assert forbidden
+    assert a > min_a_asserts_e1
+    assert not flags[0.0, 64591.7][0]
+
+    # the Si I line is strong, so the two odd labels lose their parity, and the line is permitted
+    parityof, flags = parities_and_flags(14, 1, sii_rows)
+    assert parityof == {0.0: 0, 50054.8: None, 64932.51: None, 79664.0: 1}
+    forbidden, a = flags[50054.8, 64932.51]
+    assert not forbidden
+    assert a < min_a_asserts_e1
 
 
 # These five rows come from extendedatoms/gf3800z.lines. The terms 5s7i 1I and 5s7i 3I have equal energy and J.
