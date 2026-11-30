@@ -8298,22 +8298,27 @@ def test_readtanakajpltdata_writes_each_transition_as_permitted(tmp_path, monkey
     assert dftransitions["forbidden"].to_list() == [False, False]
     assert add_level_ids_forbidden(dflevels, dftransitions)["forbidden"].to_list() == [False, False]
     assert "WARNING: 2 of 2 transitions break the parity rule or the delta J rule" in flog.getvalue()
+    # no row gets a new level, so the summary gives no distance and no example
+    assert "For 0 of them, exactly one other level gives a pair" in flog.getvalue()
+    assert "at most" not in flog.getvalue()
+    assert "0 rows with more than one such level (ambiguous) and 2 rows with none (unresolved)" in flog.getvalue()
 
 
 def test_readtanakajpltdata_corrects_a_unique_level_assignment(tmp_path, monkeypatch):
     """A row that names a level of almost the same energy as the correct level gets the correct level.
 
-    The file has four rows from levels above the even ground level, which has J = 2:
+    The numbers are file indices. The file has five rows, and the even ground level 1 has J = 2:
     - 3 -> 1 names an even level. Level 2 is odd, 0.08 cm^-1 below it, and fits the wavelength: a unique correction.
     - 4 -> 1 names an even level. The odd levels 5 and 6 both fit the wavelength: ambiguous.
     - 7 -> 1 names an even level with no other level near it: unresolved.
-    - 8 -> 1 is a consistent pair.
+    - 8 -> 1 obeys the rules.
+    - 8 -> 2 names two odd levels. Level 3 is even, 0.08 cm^-1 above level 2, and fits: a new lower level.
     """
     lines = [
         "# Japan-Lithuania Opacity Database for Kilonova (version 2.1)",
         "# Gd II ",
         "# 64 2 ",
-        "# 8 4 ",
+        "# 8 5 ",
         "#  ",
         "# IP = 12.090 ",
         "# Energy levels ",
@@ -8332,6 +8337,7 @@ def test_readtanakajpltdata_corrects_a_unique_level_assignment(tmp_path, monkeyp
         "      4       1       826.560     3.000e+06        -3.000 ",
         "      7       1       413.281     9.000e+06        -3.000 ",
         "      8       1       619.921     5.000e+06        -3.000 ",
+        "      8       2      1239.854     4.000e+06        -3.000 ",
     ]
     (tmp_path / "64_2.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
     monkeypatch.setattr(readtanakajpltdata, "jpltpath", tmp_path)
@@ -8339,24 +8345,89 @@ def test_readtanakajpltdata_corrects_a_unique_level_assignment(tmp_path, monkeyp
     with contextlib.redirect_stdout(io.StringIO()):
         _, dflevels, dftransitions = readtanakajpltdata.read_levels_and_transitions(64, 2, flog)
 
-    assert dftransitions.select("lowerlevel", "upperlevel").rows() == [(0, 1), (0, 3), (0, 6), (0, 7)]
+    assert dftransitions.select("lowerlevel", "upperlevel").rows() == [(0, 1), (0, 3), (0, 6), (0, 7), (2, 7)]
     # the file gives g_u*A with the weight 3 of the named upper level, and not with the weight 5 of the new level
-    assert dftransitions["A"].to_list() == pytest.approx([3e6 / 3, 3e6 / 3, 9e6 / 9, 5e6 / 5])
-    assert dftransitions["forbidden"].to_list() == [False] * 4
+    assert dftransitions["A"].to_list() == pytest.approx([3e6 / 3, 3e6 / 3, 9e6 / 9, 5e6 / 5, 4e6 / 5])
+    assert dftransitions["forbidden"].to_list() == [False] * 5
     comments = "\n".join(flog.comments["transitiondata"])
     assert (
-        "3 of 4 transitions name two levels that break the parity rule or the delta J rule of an electric dipole"
-        " transition. For 1 of them, one other level fits the wavelength and the rules, and the reader takes that"
-        " level. Such a level is at most 0.081 cm^-1 from the named level. The first is the row 3 -> 1 at 1239.842 nm,"
-        " which is now 2 -> 1. 1 have more than one such level (ambiguous), and 1 have none (unresolved)." in comments
+        "4 of 5 transitions name two levels that break the parity rule or the delta J rule of an electric dipole"
+        " transition. For 2 of them, exactly one other level gives a pair that obeys the rules and fits the"
+        " wavelength, and the reader takes that level. Each new level is at most 0.081 cm^-1 from the level that it"
+        " replaces. The first is the row 3 -> 1 at 1239.842 nm, which is now 2 -> 1. 1 row with more than one such"
+        " level (ambiguous) and 1 row with none (unresolved) keep their two levels." in comments
     )
-    assert "WARNING: 2 of 4 transitions break the parity rule or the delta J rule" in comments
+    assert "WARNING: 2 of 5 transitions break the parity rule or the delta J rule" in comments
     assert dflevels.height == 8
+
+
+def test_readtanakajpltdata_corrects_a_level_on_the_other_side_of_its_partner(tmp_path, monkeypatch):
+    """A new level can be on the other side of the partner level, and the misfit count uses the new pair.
+
+    The numbers are file indices. Row 2 -> 3 names two odd levels at 4999.9 and 5000.0 cm^-1. Its
+    wave number of 0.3 cm^-1 fits the even level 4 at 5000.3 cm^-1 with level 3, and level 4 is
+    0.4 cm^-1 from level 2. The 100 rows to the ground level obey the rules and give the factor of
+    the wavelengths.
+    """
+    energies_percm = [0.0, 4999.9, 5000.0, 5000.3] + [10000.0 + 100.0 * k for k in range(100)]
+    parities = ["even", "odd", "odd", "even"] + ["odd"] * 100
+    rows = [(2, 3, 1e7 / 0.3)] + [(num, 1, 1e7 / energies_percm[num - 1]) for num in range(5, 105)]
+    lines = [
+        "# Japan-Lithuania Opacity Database for Kilonova (version 2.1)",
+        "# Gd II ",
+        "# 64 2 ",
+        f"# {len(energies_percm)} {len(rows)} ",
+        "#  ",
+        "# IP = 12.090 ",
+        "# Energy levels ",
+        "# num  weight parity      E(eV)           configuration   LS_term",
+        *(
+            f"{num:7d}{5.0:6.1f}{parity:>6}  {energy * hc_in_ev_cm:.7e}          4f7_5d1_6s1    a"
+            for num, (energy, parity) in enumerate(zip(energies_percm, parities, strict=True), start=1)
+        ),
+        "# Transitions ",
+        "# num_u   num_l   wavelength(nm)     g_u*A      log(g_l*f)",
+        *(f"{upper:7d}{lower:8d}{wavelength:16.3f}     1.000e+06        -3.000 " for upper, lower, wavelength in rows),
+    ]
+    (tmp_path / "64_2.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    monkeypatch.setattr(readtanakajpltdata, "jpltpath", tmp_path)
+    flog = IonLog(io.StringIO(), {"adata": [], "transitiondata": []})
+    with contextlib.redirect_stdout(io.StringIO()):
+        _, _, dftransitions = readtanakajpltdata.read_levels_and_transitions(64, 2, flog)
+
+    assert dftransitions.select("lowerlevel", "upperlevel").row(0) == (2, 3)
+    comments = "\n".join(flog.comments["transitiondata"])
+    assert (
+        "Each new level is at most 0.400 cm^-1 from the level that it replaces. The first is the row 2 -> 3 at"
+        " 33333333.333 nm, which is now 4 -> 3. 0 rows with more than one such level (ambiguous) and 0 rows with none"
+        " (unresolved) keep their two levels." in comments
+    )
+    # the named pair does not fit its wavelength, but the new pair does
+    assert "away from the energy difference" not in comments
+    assert "WARNING" not in comments
+
+
+def test_readtanakajpltdata_stops_at_a_wavelength_of_zero(tmp_path, monkeypatch):
+    """A wavelength of zero gives no wave number, so the reader stops."""
+    rows = ["      3       1         0.000     5.619e+05        -3.037 "]
+    (tmp_path / "34_1.txt").write_text("\n".join(jplt_lines(rows)) + "\n", encoding="utf-8")
+    monkeypatch.setattr(readtanakajpltdata, "jpltpath", tmp_path)
+    with pytest.raises(ValueError, match="a wavelength that is not a positive finite number"):
+        readtanakajpltdata.read_levels_and_transitions(34, 1, io.StringIO())
+
+
+@pytest.mark.parametrize(
+    ("parity_a", "j_a", "parity_b", "j_b", "expected"),
+    [(0, 1.0, 1, 2.0, True), (0, 1.0, 0, 2.0, False), (0, 1.0, 1, 3.0, False), (0, 0.0, 1, 0.0, False)],
+)
+def test_satisfies_e1_rules_takes_python_numbers(parity_a, j_a, parity_b, j_b, expected):
+    """The rule function gives a bool also for Python numbers, for which ~True is -2."""
+    assert readtanakajpltdata.satisfies_e1_rules(parity_a, j_a, parity_b, j_b) is expected
 
 
 @pytest.mark.parametrize(
     ("atomic_number", "counts"),
-    [(64, (54377, 1383763, 53716, 78, 583)), (60, (51964, 2929144, 51671, 83, 210))],
+    [(64, (54377, 1383763, 53716, 78, 583)), (60, (51911, 2927978, 51618, 83, 210))],
 )
 def test_readtanakajpltdata_corrects_the_level_assignments_of_gd2_and_nd2(atomic_number, counts, monkeypatch):
     """The full Gd II and Nd II files: the count of rows that break a rule, and the counts of each result."""
@@ -8370,20 +8441,22 @@ def test_readtanakajpltdata_corrects_the_level_assignments_of_gd2_and_nd2(atomic
         _, dflevels, dftransitions = readtanakajpltdata.read_levels_and_transitions(atomic_number, 2, flog)
     comments = "\n".join(flog.comments["transitiondata"])
     assert f"{nbreaks} of {ntransitions} transitions name two levels that break the parity rule" in comments
-    assert f"For {ncorrected} of them, one other level fits the wavelength and the rules" in comments
+    assert f"For {ncorrected} of them, exactly one other level gives a pair that obeys the rules" in comments
     assert (
-        f"{nambiguous} have more than one such level (ambiguous), and {nunresolved} have none (unresolved)." in comments
+        f"{nambiguous} rows with more than one such level (ambiguous) and {nunresolved} rows with none (unresolved)"
+        in comments
     )
-    assert nbreaks == ncorrected + nambiguous + nunresolved
     # the rows that still break a rule are the ambiguous rows and the unresolved rows
     parity = dflevels["parity"].to_numpy()
     jvalues = dflevels["j"].to_numpy()
     lower = dftransitions["lowerlevel"].to_numpy()
     upper = dftransitions["upperlevel"].to_numpy()
-    satisfies = readtanakajpltdata.satisfies_e1_rules(parity[lower], jvalues[lower], parity[upper], jvalues[upper])
-    assert int((~satisfies).sum()) <= nambiguous + nunresolved
+    obeys = readtanakajpltdata.satisfies_e1_rules(parity[lower], jvalues[lower], parity[upper], jvalues[upper])
+    assert int((~obeys).sum()) == nbreaks - ncorrected == nambiguous + nunresolved
+    assert f"WARNING: {nambiguous + nunresolved} of {ntransitions} transitions break the parity rule" in comments
     if atomic_number == 64:
-        # the row 2884 -> 4 at 136.866 nm connected two odd levels. Level 2883 is even.
+        # The row with the file indices 2884 -> 4 at 136.866 nm connected two odd levels. The level with
+        # the file index 2883 (level id 2882) is even.
         assert "The first is the row 2884 -> 4 at 136.866 nm, which is now 2883 -> 4." in comments
         assert (parity[3], parity[2883], parity[2882]) == (1, 1, 0)
 

@@ -12,6 +12,7 @@ import numpy as np
 import polars as pl
 
 from artisatomic.base import add_handlers_if_not_set
+from artisatomic.base import count_text
 from artisatomic.base import elsymbols
 from artisatomic.base import fixed_width_column
 from artisatomic.base import get_nist_ionization_energies_ev
@@ -65,8 +66,10 @@ def read_levels_and_transitions(atomic_number, ion_stage, flog):
     from one and quotes g_u * A rather than A. So the reader shifts the ids to the zero-based
     convention in memory. It also divides the rate by the statistical weight of the upper level that
     the file names.
-    Self-transitions (equal upper and lower level) appear in some files. The reader drops them
-    with a warning.
+
+    Some rows name two levels that break a selection rule of an electric dipole transition.
+    correct_level_assignments() gives most of them a new level. Some of these rows name one level
+    two times. The reader drops such a row with a warning if it gets no new level.
     """
     # the plain name, also for a compressed file, so the output files do not depend on the compression
     filename = f"{atomic_number}_{ion_stage}.txt"
@@ -184,6 +187,7 @@ def read_levels_and_transitions(atomic_number, ion_stage, flog):
         dflevels.height == levelcount, f"the header declares {levelcount} levels but the file has {dflevels.height}"
     )
     require(dflevels["parity"].null_count() == 0, "a level has a parity that is not 'odd' or 'even'")
+    require(dflevels["energyabovegsinpercm"].is_finite().all(), "a level has an energy that is not a finite number")
 
     dftransitions = (
         dflines.slice(transitionsectionstart)
@@ -206,6 +210,11 @@ def read_levels_and_transitions(atomic_number, ion_stage, flog):
         dftransitions.height == transitioncount,
         f"the header declares {transitioncount} transitions but the file has {dftransitions.height}",
     )
+    wavelengths = dftransitions["wavelength_nm"]
+    require(
+        (wavelengths.is_finite() & (wavelengths > 0)).all(),
+        "a transition has a wavelength that is not a positive finite number",
+    )
 
     # a level number outside the level section would vanish in the inner joins of
     # add_level_ids_forbidden() without a message, while adata.txt still counts the transition.
@@ -222,17 +231,8 @@ def read_levels_and_transitions(atomic_number, ion_stage, flog):
             )
             raise ValueError(msg)
 
-    check_wavelengths_against_levels(dftransitions, dflevels, filename, flog)
-
-    # The file gives g_u*A with the weight of the upper level that it names, also where that level is
-    # wrong. So the reader divides by that weight before correct_level_assignments() changes the level.
-    dftransitions = dftransitions.join(
-        dflevels.select(g_u=pl.col("g"), upperlevel=pl.col("levelid")),
-        on="upperlevel",
-        how="left",
-        maintain_order="left",
-    ).with_columns(A=pl.col("g_u_times_A") / pl.col("g_u"))
-    dftransitions = correct_level_assignments(dftransitions, dflevels, flog)
+    # the numbers of the file: the correction must not hide a transition list with wrong level numbers
+    check_wavelengths_against_levels(dftransitions, dflevels, filename)
 
     # a row that repeats the levels, the wavelength and g_u*A of an earlier row is the same line two
     # times. ARTIS adds the A values of two rows of one level pair, so it would double the line.
@@ -248,13 +248,16 @@ def read_levels_and_transitions(atomic_number, ion_stage, flog):
             " repeat, because ARTIS adds the A values of two rows of one level pair.",
         )
 
-    # the file names the upper level first, but transitiondata.txt has the lower id first. So this
-    # select swaps a pair that the file lists in the reverse order
-    dftransitions = dftransitions.select(
-        lowerlevel=pl.min_horizontal("lowerlevel", "upperlevel"),
-        upperlevel=pl.max_horizontal("lowerlevel", "upperlevel"),
-        A=pl.col("A"),
-    )
+    # The file gives g_u*A with the weight of the upper level that it names, also where that level is
+    # wrong. So the reader divides by that weight before correct_level_assignments() changes the level.
+    dftransitions = dftransitions.join(
+        dflevels.select(g_u=pl.col("g"), upperlevel=pl.col("levelid")),
+        on="upperlevel",
+        how="left",
+        maintain_order="left",
+    ).with_columns(A=pl.col("g_u_times_A") / pl.col("g_u"))
+    dftransitions = correct_level_assignments(dftransitions, dflevels, flog)
+
     dftransitions_filtered = dftransitions.filter(pl.col("lowerlevel") != pl.col("upperlevel"))
     if dftransitions.height != dftransitions_filtered.height:
         log_comment(
@@ -264,6 +267,16 @@ def read_levels_and_transitions(atomic_number, ion_stage, flog):
         )
         dftransitions = dftransitions_filtered
 
+    # the levels of the output, after the correction
+    log_wavelength_misfits(dftransitions, dflevels, flog)
+
+    # the file names the upper level first, but transitiondata.txt has the lower id first. So this
+    # select swaps a pair that the file lists in the reverse order
+    dftransitions = dftransitions.select(
+        lowerlevel=pl.min_horizontal("lowerlevel", "upperlevel"),
+        upperlevel=pl.max_horizontal("lowerlevel", "upperlevel"),
+        A=pl.col("A"),
+    )
     log_rule_breaks(dftransitions, dflevels, flog)
 
     # The file lists electric dipole transitions only (readme_v2.1.txt), so no transition is
@@ -271,49 +284,55 @@ def read_levels_and_transitions(atomic_number, ion_stage, flog):
     return ionization_energy_in_ev, dflevels, dftransitions.with_columns(forbidden=pl.lit(value=False))
 
 
-# The wavelength column has three decimal places in nm. A wavelength fits a pair of levels if
-# the wave number of the pair is within this count of half units of the last place, plus a
-# constant, of the wave number of the wavelength. In Gd II and Nd II, 99.5% and 99.9% of the
-# rows whose levels satisfy the selection rules fit with these two values.
+# The wavelength column has three decimal places in nm. A pair of levels fits a wavelength if the
+# two wave numbers agree within a tolerance. The tolerance is this count of half units of the last
+# place, plus a constant. In Gd II and Nd II, 99.5% and 99.9% of the rows whose levels obey the
+# selection rules fit with these two values.
 wavelength_fit_half_units = 1.2
 wavelength_fit_constant_percm = 0.06
 # the unit of the last place of the wavelength column [nm]
 wavelength_unit_nm = 0.001
-# with fewer rows that satisfy the rules, the scale of the wavelengths stays 1
+# with fewer rows whose levels obey the rules, the factor between the wave numbers and the energies stays 1
 min_rows_for_wavelength_scale = 100
 # A level can replace a named level only if it is this near to it [cm^-1]. In the 14 files with
-# such rows, each replacement but a few of Dy II is less than 0.36 cm^-1 from the named level. A
-# level far from the named level that fits the wavelength is a chance fit.
+# rows that break a rule, each replacement but a few of Dy II is less than 0.36 cm^-1 from the
+# named level. A level far from the named level that fits the wavelength is a chance fit.
 replacement_level_limit_percm = 1.0
 
 
 def satisfies_e1_rules(parity_a, j_a, parity_b, j_b):
-    """Whether two levels can have an electric dipole transition: a change of parity, |delta J| <= 1, and no J = 0 -> 0."""
-    return (parity_a != parity_b) & (abs(j_a - j_b) <= 1) & ~((j_a == 0) & (j_b == 0))
+    """Whether two levels obey the selection rules of an electric dipole transition.
+
+    The rules are a change of the parity, |delta J| <= 1, and no J = 0 -> J = 0.
+    """
+    return (parity_a != parity_b) & (abs(j_a - j_b) <= 1) & ((j_a != 0) | (j_b != 0))
 
 
 def correct_level_assignments(dftransitions: pl.DataFrame, dflevels: pl.DataFrame, flog) -> pl.DataFrame:
-    """Give the correct level to each transition that names a level of almost the same energy as the correct one.
+    """Give a new level to each transition whose two named levels break a rule of an electric dipole transition.
 
     The file lists electric dipole transitions only. 14 GRASP files of the lanthanides have rows
-    whose two levels break a selection rule (1.7% of the transitions of data_v2.1). The parity
-    or the J of one named level is then wrong, because the row names a level that is less than
-    0.4 cm^-1 from the correct level. The wavelength of the row belongs to the correct pair.
+    whose two levels break a selection rule (1.7% of the transitions of data_v2.1). In such a row,
+    one named level is wrong. It is less than 0.4 cm^-1 from the correct level, but its parity or
+    its J is different.
 
     For such a row, the function looks for a level that can replace one of the two named levels.
-    The new pair must satisfy the selection rules, and its energy difference must fit the
-    wavelength. It must also be within replacement_level_limit_percm of the level that it
-    replaces. If exactly one level does that, the row gets that level. With more than one
-    level, the assignment is ambiguous, and with none it is unresolved. Such a row keeps its
-    two levels.
+    The new pair must obey the selection rules, and its energy difference must fit the wavelength.
+    The new level must also be within replacement_level_limit_percm of the level that it replaces.
+    If exactly one level does that, the row gets that level. With more than one level, the
+    assignment is ambiguous, and with none it is unresolved. Such a row keeps its two levels.
+
+    The named level and the correct level are near, so the wavelength often fits the named pair
+    also. The selection rules then decide. The function examines only the rows that break a rule.
 
     The caller computes A before this step, from the weight of the upper level that the file
     names. In each row with a new upper level, g_l*f and g_u*A differ by the ratio of the new
     weight to the named weight. In each row with a new lower level, they agree. So the file
     multiplied A by the weight of the named upper level, also where that level is wrong.
 
-    The wavelengths of a file differ from the level energies by a constant factor (5.5e-6 in
-    Gd II and in Nd II). The function takes the factor from the rows that satisfy the rules.
+    The energy differences of the levels are larger than the wave numbers of the wavelengths by a
+    constant factor. The factor is 1 + 5.5e-6 in Gd II and in Nd II. The function takes the factor
+    from the rows whose levels obey the rules.
     """
     if dftransitions.is_empty():
         return dftransitions
@@ -324,15 +343,15 @@ def correct_level_assignments(dftransitions: pl.DataFrame, dflevels: pl.DataFram
     first = dftransitions["upperlevel"].to_numpy().copy()
     second = dftransitions["lowerlevel"].to_numpy().copy()
     wavelength_nm = dftransitions["wavelength_nm"].to_numpy()
-    satisfies = satisfies_e1_rules(parity[first], jvalues[first], parity[second], jvalues[second])
-    breaks = np.flatnonzero(~satisfies)
+    obeys = satisfies_e1_rules(parity[first], jvalues[first], parity[second], jvalues[second])
+    breaks = np.flatnonzero(~obeys)
     if breaks.size == 0:
         return dftransitions
 
     wavenumber = 1e7 / wavelength_nm
     scale = 1.0
-    if satisfies.sum() >= min_rows_for_wavelength_scale:
-        scale = float(np.median((np.abs(energy[first] - energy[second]) / wavenumber)[satisfies]))
+    if obeys.sum() >= min_rows_for_wavelength_scale:
+        scale = float(np.median((np.abs(energy[first] - energy[second]) / wavenumber)[obeys]))
     wavenumber *= scale
     tolerance = (
         wavelength_fit_half_units * 1e7 * (0.5 * wavelength_unit_nm) / wavelength_nm**2 + wavelength_fit_constant_percm
@@ -341,16 +360,20 @@ def correct_level_assignments(dftransitions: pl.DataFrame, dflevels: pl.DataFram
     order = np.argsort(energy, kind="stable")
     sortedenergy = energy[order]
 
-    def fitting_levels(target: float, tol: float, exclude: int, partner: int) -> list[int]:
-        start, stop = np.searchsorted(sortedenergy, [target - tol, target + tol], side="left")
-        return [
-            int(levelid)
-            for levelid in order[start : stop + 1]
-            if levelid != exclude
-            and abs(energy[levelid] - target) <= tol
-            and abs(energy[levelid] - energy[exclude]) <= replacement_level_limit_percm
-            and satisfies_e1_rules(parity[levelid], jvalues[levelid], parity[partner], jvalues[partner])
-        ]
+    def fitting_levels(partner: int, rowwavenumber: float, tol: float, replaced: int) -> list[int]:
+        found: set[int] = set()
+        for target in (energy[partner] + rowwavenumber, energy[partner] - rowwavenumber):
+            start = np.searchsorted(sortedenergy, target - tol, side="left")
+            stop = np.searchsorted(sortedenergy, target + tol, side="right")
+            found.update(
+                int(level)
+                for level in order[start:stop]
+                if level != replaced
+                and abs(energy[level] - target) <= tol
+                and abs(energy[level] - energy[replaced]) <= replacement_level_limit_percm
+                and satisfies_e1_rules(parity[level], jvalues[level], parity[partner], jvalues[partner])
+            )
+        return sorted(found)
 
     ncorrected = 0
     nambiguous = 0
@@ -358,9 +381,11 @@ def correct_level_assignments(dftransitions: pl.DataFrame, dflevels: pl.DataFram
     firstcorrection = ""
     for row in breaks.tolist():
         levelfirst, levelsecond = int(first[row]), int(second[row])
-        sign = 1.0 if energy[levelfirst] >= energy[levelsecond] else -1.0
-        newfirst = fitting_levels(energy[levelsecond] + sign * wavenumber[row], tolerance[row], levelfirst, levelsecond)
-        newsecond = fitting_levels(energy[levelfirst] - sign * wavenumber[row], tolerance[row], levelsecond, levelfirst)
+        newfirst = fitting_levels(levelsecond, wavenumber[row], tolerance[row], levelfirst)
+        # in a row that names one level two times, the second slot gives the same pairs as the first
+        newsecond: list[int] = []
+        if levelfirst != levelsecond:
+            newsecond = fitting_levels(levelfirst, wavenumber[row], tolerance[row], levelsecond)
         if len(newfirst) + len(newsecond) > 1:
             nambiguous += 1
             continue
@@ -373,23 +398,29 @@ def correct_level_assignments(dftransitions: pl.DataFrame, dflevels: pl.DataFram
         else:
             continue
         if not firstcorrection:
+            newpair = sorted((int(first[row]), int(second[row])), reverse=True)
             firstcorrection = (
-                f" The first is the row {levelfirst + 1} -> {levelsecond + 1} at {wavelength_nm[row]} nm, which is now"
-                f" {int(first[row]) + 1} -> {int(second[row]) + 1}."
+                f" The first is the row {levelfirst + 1} -> {levelsecond + 1} at {wavelength_nm[row]:.3f} nm, which is"
+                f" now {newpair[0] + 1} -> {newpair[1] + 1}."
             )
         ncorrected += 1
         largestdistance = max(largestdistance, float(distance))
 
     nunresolved = breaks.size - ncorrected - nambiguous
-    log_comment(
-        flog,
-        ("transitiondata",),
+    text = (
         f"{breaks.size:d} of {dftransitions.height:d} transitions name two levels that break the parity rule or the"
-        f" delta J rule of an electric dipole transition. For {ncorrected:d} of them, one other level fits the"
-        f" wavelength and the rules, and the reader takes that level. Such a level is at most {largestdistance:.3f} cm^-1"
-        f" from the named level.{firstcorrection} {nambiguous:d} have more than one such level (ambiguous), and"
-        f" {nunresolved:d} have none (unresolved). These keep their two levels.",
+        f" delta J rule of an electric dipole transition. For {ncorrected:d} of them, exactly one other level gives a"
+        " pair that obeys the rules and fits the wavelength, and the reader takes that level."
     )
+    if ncorrected:
+        text += (
+            f" Each new level is at most {largestdistance:.3f} cm^-1 from the level that it replaces.{firstcorrection}"
+        )
+    text += (
+        f" {count_text(nambiguous, 'row')} with more than one such level (ambiguous) and"
+        f" {count_text(nunresolved, 'row')} with none (unresolved) keep their two levels."
+    )
+    log_comment(flog, ("transitiondata",), text)
     return dftransitions.with_columns(upperlevel=pl.Series(first), lowerlevel=pl.Series(second))
 
 
@@ -398,8 +429,8 @@ def log_rule_breaks(dftransitions: pl.DataFrame, dflevels: pl.DataFrame, flog) -
 
     The two rules are a change of the parity, and |delta J| <= 1 with no J = 0 -> J = 0. The
     transitions are electric dipole transitions, so a break shows a wrong level number in the
-    file. correct_level_assignments() gives most of such rows the correct level, and this
-    function counts the rows that remain.
+    file. correct_level_assignments() gives most of such rows a new level, and this function
+    counts the rows that remain.
     """
     if dftransitions.is_empty():
         return
@@ -434,16 +465,8 @@ wavelength_tolerance_ev = 3e-6
 wavelength_misfit_limit_fraction = 0.01
 
 
-def check_wavelengths_against_levels(dftransitions: pl.DataFrame, dflevels: pl.DataFrame, filename: str, flog) -> None:
-    """Compare the wavelength of each transition with the energy difference of the two levels that it names.
-
-    The file gives the wavelength in its own column, so the comparison finds a transition list that
-    does not use the numbers of the level list. The GRASP file of As II (grasp_v2.1/33_2.txt) has
-    such a list: 825 of its 931 rows do not fit. Each other file of data_v2.1 has at most 0.01% of
-    such rows, which are pairs of levels that are nearly at one energy.
-    """
-    if dftransitions.is_empty():
-        return
+def count_wavelength_misfits(dftransitions: pl.DataFrame, dflevels: pl.DataFrame) -> int:
+    """Count the transitions whose wavelength does not fit the energy difference of their two levels."""
     energies = dflevels.select("levelid", energy_ev=pl.col("energyabovegsinpercm") * hc_in_ev_cm)
     deltae = (
         dftransitions.join(energies.rename({"levelid": "upperlevel", "energy_ev": "e_upper"}), on="upperlevel")
@@ -454,9 +477,22 @@ def check_wavelengths_against_levels(dftransitions: pl.DataFrame, dflevels: pl.D
         )
     )
     difference = (pl.col("photon") - pl.col("deltae")).abs()
-    nmisfit = deltae.filter(
+    return deltae.filter(
         (difference > wavelength_tolerance_fraction * pl.col("deltae")) & (difference > wavelength_tolerance_ev)
     ).height
+
+
+def check_wavelengths_against_levels(dftransitions: pl.DataFrame, dflevels: pl.DataFrame, filename: str) -> None:
+    """Compare the wavelength of each transition with the energy difference of the two levels that it names.
+
+    The file gives the wavelength in its own column, so the comparison finds a transition list that
+    does not use the numbers of the level list. The GRASP file of As II (grasp_v2.1/33_2.txt) has
+    such a list: 825 of its 931 rows do not fit. Each other file of data_v2.1 has at most 0.01% of
+    such rows, which are pairs of levels that are nearly at one energy.
+    """
+    if dftransitions.is_empty():
+        return
+    nmisfit = count_wavelength_misfits(dftransitions, dflevels)
     if nmisfit > wavelength_misfit_limit_fraction * dftransitions.height:
         msg = (
             f"{filename}: {nmisfit} of {dftransitions.height} transitions have a wavelength that does not fit the energy"
@@ -465,6 +501,15 @@ def check_wavelengths_against_levels(dftransitions: pl.DataFrame, dflevels: pl.D
             " keeps the data_v2.0 file of that ion: delete data_v2.1/33_2.txt.zst and run the script again."
         )
         raise ValueError(msg)
+
+
+def log_wavelength_misfits(dftransitions: pl.DataFrame, dflevels: pl.DataFrame, flog) -> None:
+    """Report the transitions whose wavelength does not fit the energy difference of their two levels.
+
+    The reader calls this function after correct_level_assignments(), so the count is for the
+    levels of the output.
+    """
+    nmisfit = count_wavelength_misfits(dftransitions, dflevels)
     if nmisfit:
         log_comment(
             flog,
