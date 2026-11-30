@@ -293,9 +293,9 @@ wavelength_fit_constant_percm = 0.06
 wavelength_unit_nm = 0.001
 # with fewer rows whose levels obey the rules, the factor between the wave numbers and the energies stays 1
 min_rows_for_wavelength_scale = 100
-# A level can replace a named level only if it is this near to it [cm^-1]. In the 14 files with
-# rows that break a rule, each replacement but a few of Dy II is less than 0.36 cm^-1 from the
-# named level. A level far from the named level that fits the wavelength is a chance fit.
+# A level can replace a named level only if it is this near to it [cm^-1]. Without the limit, each
+# replacement in the 14 files is less than 0.36 cm^-1 from the named level, except two in Dy II.
+# These two levels are 5741 cm^-1 away and fit the wavelength by chance.
 replacement_level_limit_percm = 1.0
 
 
@@ -376,6 +376,8 @@ def correct_level_assignments(dftransitions: pl.DataFrame, dflevels: pl.DataFram
 
     ncorrected = 0
     nambiguous = 0
+    # the caller drops a row that names one level two times and gets no new level
+    nsamelevel = 0
     largestdistance = 0.0
     firstcorrection = ""
     for row in breaks.tolist():
@@ -385,17 +387,19 @@ def correct_level_assignments(dftransitions: pl.DataFrame, dflevels: pl.DataFram
         newsecond: list[int] = []
         if levelfirst != levelsecond:
             newsecond = fitting_levels(levelfirst, wavenumber[row], tolerance[row], levelsecond)
-        if len(newfirst) + len(newsecond) > 1:
-            nambiguous += 1
+        ncandidates = len(newfirst) + len(newsecond)
+        if ncandidates != 1:
+            if levelfirst == levelsecond:
+                nsamelevel += 1
+            elif ncandidates > 1:
+                nambiguous += 1
             continue
         if newfirst:
             distance = abs(energy[newfirst[0]] - energy[levelfirst])
             first[row] = newfirst[0]
-        elif newsecond:
+        else:
             distance = abs(energy[newsecond[0]] - energy[levelsecond])
             second[row] = newsecond[0]
-        else:
-            continue
         if not firstcorrection:
             newpair = sorted((int(first[row]), int(second[row])), reverse=True)
             firstcorrection = (
@@ -405,7 +409,7 @@ def correct_level_assignments(dftransitions: pl.DataFrame, dflevels: pl.DataFram
         ncorrected += 1
         largestdistance = max(largestdistance, float(distance))
 
-    nunresolved = breaks.size - ncorrected - nambiguous
+    nunresolved = breaks.size - ncorrected - nambiguous - nsamelevel
     text = (
         f"{breaks.size:d} of {dftransitions.height:d} transitions name two levels that break the parity rule or the"
         f" delta J rule of an electric dipole transition. For {ncorrected:d} of them, exactly one other level gives a"
@@ -419,6 +423,11 @@ def correct_level_assignments(dftransitions: pl.DataFrame, dflevels: pl.DataFram
         f" {count_text(nambiguous, 'row')} with more than one such level (ambiguous) and"
         f" {count_text(nunresolved, 'row')} with none (unresolved) keep their two levels."
     )
+    if nsamelevel:
+        text += (
+            f" Of the rows that name one level two times, the reader drops {nsamelevel:d}, because they get no new"
+            " level."
+        )
     log_comment(flog, ("transitiondata",), text)
     return dftransitions.with_columns(upperlevel=pl.Series(first), lowerlevel=pl.Series(second))
 

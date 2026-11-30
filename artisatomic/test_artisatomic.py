@@ -8366,12 +8366,13 @@ def test_readtanakajpltdata_corrects_a_level_on_the_other_side_of_its_partner(tm
 
     The numbers are file indices. Row 2 -> 3 names two odd levels at 4999.9 and 5000.0 cm^-1. Its
     wave number of 0.3 cm^-1 fits the pair of level 3 and the even level 4 at 5000.3 cm^-1. Level 4
-    is 0.4 cm^-1 from level 2. The 100 rows to the ground level obey the rules and give the factor
+    is 0.4 cm^-1 from level 2. Row 1 -> 1 names one level two times, and no level near level 1 fits
+    it, so the reader drops it. The 200 rows to the ground level obey the rules and give the factor
     of the wavelengths.
     """
-    energies_percm = [0.0, 4999.9, 5000.0, 5000.3] + [10000.0 + 100.0 * k for k in range(100)]
-    parities = ["even", "odd", "odd", "even"] + ["odd"] * 100
-    rows = [(2, 3, 1e7 / 0.3)] + [(num, 1, 1e7 / energies_percm[num - 1]) for num in range(5, 105)]
+    energies_percm = [0.0, 4999.9, 5000.0, 5000.3] + [10000.0 + 50.0 * k for k in range(200)]
+    parities = ["even", "odd", "odd", "even"] + ["odd"] * 200
+    rows = [(2, 3, 1e7 / 0.3), (1, 1, 1e7)] + [(num, 1, 1e7 / energies_percm[num - 1]) for num in range(5, 205)]
     lines = [
         "# Japan-Lithuania Opacity Database for Kilonova (version 2.1)",
         "# Gd II ",
@@ -8395,16 +8396,20 @@ def test_readtanakajpltdata_corrects_a_level_on_the_other_side_of_its_partner(tm
     with contextlib.redirect_stdout(io.StringIO()):
         _, _, dftransitions = readtanakajpltdata.read_levels_and_transitions(64, 2, flog)
 
+    assert dftransitions.height == 201
     assert dftransitions.select("lowerlevel", "upperlevel").row(0) == (2, 3)
     comments = "\n".join(flog.comments["transitiondata"])
     assert (
-        "Each new level is at most 0.400 cm^-1 from the level that it replaces. The first is the row 2 -> 3 at"
-        " 33333333.333 nm, which is now 4 -> 3. 0 rows with more than one such level (ambiguous) and 0 rows with none"
-        " (unresolved) keep their two levels." in comments
+        "2 of 202 transitions name two levels that break the parity rule or the delta J rule of an electric dipole"
+        " transition. For 1 of them, exactly one other level gives a pair that obeys the rules and fits the"
+        " wavelength, and the reader takes that level. Each new level is at most 0.400 cm^-1 from the level that it"
+        " replaces. The first is the row 2 -> 3 at 33333333.333 nm, which is now 4 -> 3. 0 rows with more than one"
+        " such level (ambiguous) and 0 rows with none (unresolved) keep their two levels. Of the rows that name one"
+        " level two times, the reader drops 1, because they get no new level." in comments
     )
-    # the named pair does not fit its wavelength, but the new pair does
+    assert "WARNING: The reader dropped the transitions whose upper level and lower level are the same." in comments
     assert "away from the energy difference" not in comments
-    assert "WARNING" not in comments
+    assert "break the parity rule or the delta J rule of an electric dipole transition. The file" not in comments
 
 
 def test_readtanakajpltdata_stops_at_a_wavelength_of_zero(tmp_path, monkeypatch):
@@ -8446,7 +8451,6 @@ def test_readtanakajpltdata_corrects_the_level_assignments_of_gd2_and_nd2(atomic
         f"{nambiguous} rows with more than one such level (ambiguous) and {nunresolved} rows with none (unresolved)"
         in comments
     )
-    # the rows that still break a rule are the ambiguous rows and the unresolved rows
     parity = dflevels["parity"].to_numpy()
     jvalues = dflevels["j"].to_numpy()
     lower = dftransitions["lowerlevel"].to_numpy()
