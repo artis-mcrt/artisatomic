@@ -8365,13 +8365,17 @@ def test_readtanakajpltdata_corrects_a_level_on_the_other_side_of_its_partner(tm
 
     The numbers are file indices. Row 2 -> 3 names two odd levels at 4999.9 and 5000.0 cm^-1. Its
     wave number of 0.3 cm^-1 fits the pair of level 3 and the even level 4 at 5000.3 cm^-1. Level 4
-    is 0.4 cm^-1 from level 2. Row 1 -> 1 names one level two times, and no level near level 1 fits
-    it, so the reader drops it. The 200 rows to the ground level obey the rules and give the factor
+    is 0.4 cm^-1 from level 2. The 300 rows to the ground level obey the rules and give the factor
     of the wavelengths.
+
+    Two rows name one level two times. No level near level 1 fits row 1 -> 1, so the reader drops
+    it. Level 6 fits row 5 -> 5. Level 6 has the weight 7, and A keeps the weight 5 of level 5.
     """
-    energies_percm = [0.0, 4999.9, 5000.0, 5000.3] + [10000.0 + 50.0 * k for k in range(200)]
-    parities = ["even", "odd", "odd", "even"] + ["odd"] * 200
-    rows = [(2, 3, 1e7 / 0.3), (1, 1, 1e7)] + [(num, 1, 1e7 / energies_percm[num - 1]) for num in range(5, 205)]
+    energies_percm = [0.0, 4999.9, 5000.0, 5000.3, 7000.0, 7000.2] + [10000.0 + 30.0 * k for k in range(300)]
+    weights = [5.0] * 5 + [7.0] + [5.0] * 300
+    parities = ["even", "odd", "odd", "even", "odd", "even"] + ["odd"] * 300
+    rows = [(2, 3, 1e7 / 0.3), (1, 1, 1e7), (5, 5, 1e7 / 0.2)]
+    rows += [(num, 1, 1e7 / energies_percm[num - 1]) for num in range(7, 307)]
     lines = [
         "# Japan-Lithuania Opacity Database for Kilonova (version 2.1)",
         "# Gd II ",
@@ -8382,8 +8386,8 @@ def test_readtanakajpltdata_corrects_a_level_on_the_other_side_of_its_partner(tm
         "# Energy levels ",
         "# num  weight parity      E(eV)           configuration   LS_term",
         *(
-            f"{num:7d}{5.0:6.1f}{parity:>6}  {energy * hc_in_ev_cm:.7e}          4f7_5d1_6s1    a"
-            for num, (energy, parity) in enumerate(zip(energies_percm, parities, strict=True), start=1)
+            f"{num:7d}{weight:6.1f}{parity:>6}  {energy * hc_in_ev_cm:.7e}          4f7_5d1_6s1    a"
+            for num, (energy, weight, parity) in enumerate(zip(energies_percm, weights, parities, strict=True), start=1)
         ),
         "# Transitions ",
         "# num_u   num_l   wavelength(nm)     g_u*A      log(g_l*f)",
@@ -8395,12 +8399,13 @@ def test_readtanakajpltdata_corrects_a_level_on_the_other_side_of_its_partner(tm
     with contextlib.redirect_stdout(io.StringIO()):
         _, _, dftransitions = readtanakajpltdata.read_levels_and_transitions(64, 2, flog)
 
-    assert dftransitions.height == 201
-    assert dftransitions.select("lowerlevel", "upperlevel").row(0) == (2, 3)
+    assert dftransitions.height == 302
+    assert dftransitions.select("lowerlevel", "upperlevel").rows()[:2] == [(2, 3), (4, 5)]
+    assert dftransitions["A"][1] == pytest.approx(1e6 / 5)
     comments = "\n".join(flog.comments["transitiondata"])
     assert (
-        "2 of 202 transitions name two levels that break the parity rule or the delta J rule of an electric dipole"
-        " transition. For 1 of them, exactly one other level gives a pair that obeys the rules and fits the"
+        "3 of 303 transitions name two levels that break the parity rule or the delta J rule of an electric dipole"
+        " transition. For 2 of them, exactly one other level gives a pair that obeys the rules and fits the"
         " wavelength, and the reader takes that level. Each new level is at most 0.400 cm^-1 from the level that it"
         " replaces. The first is the row 2 -> 3 at 33333333.333 nm, which is now 4 -> 3. 0 rows with more than one"
         " such level (ambiguous) and 0 rows with none (unresolved) keep their two levels. Of the rows that name one"
