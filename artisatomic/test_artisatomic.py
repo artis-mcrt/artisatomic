@@ -8365,9 +8365,9 @@ def test_readtanakajpltdata_corrects_a_level_on_the_other_side_of_its_partner(tm
     """A new level can be on the other side of the partner level, and the misfit count uses the new pair.
 
     The numbers are file indices. Row 2 -> 3 names two odd levels at 4999.9 and 5000.0 cm^-1. Its
-    wave number of 0.3 cm^-1 fits the even level 4 at 5000.3 cm^-1 with level 3, and level 4 is
-    0.4 cm^-1 from level 2. The 100 rows to the ground level obey the rules and give the factor of
-    the wavelengths.
+    wave number of 0.3 cm^-1 fits the pair of level 3 and the even level 4 at 5000.3 cm^-1. Level 4
+    is 0.4 cm^-1 from level 2. The 100 rows to the ground level obey the rules and give the factor
+    of the wavelengths.
     """
     energies_percm = [0.0, 4999.9, 5000.0, 5000.3] + [10000.0 + 100.0 * k for k in range(100)]
     parities = ["even", "odd", "odd", "even"] + ["odd"] * 100

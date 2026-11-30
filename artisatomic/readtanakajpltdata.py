@@ -267,7 +267,6 @@ def read_levels_and_transitions(atomic_number, ion_stage, flog):
         )
         dftransitions = dftransitions_filtered
 
-    # the levels of the output, after the correction
     log_wavelength_misfits(dftransitions, dflevels, flog)
 
     # the file names the upper level first, but transitiondata.txt has the lower id first. So this
