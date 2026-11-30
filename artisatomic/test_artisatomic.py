@@ -8463,8 +8463,7 @@ def test_readtanakajpltdata_corrects_the_level_assignments_of_gd2_and_nd2(atomic
     assert int((~obeys).sum()) == nbreaks - ncorrected == nambiguous + nunresolved
     assert f"WARNING: {nambiguous + nunresolved} of {ntransitions} transitions break the parity rule" in comments
     if atomic_number == 64:
-        # The row with the file indices 2884 -> 4 at 136.866 nm connected two odd levels. The level with
-        # the file index 2883 (level id 2882) is even.
+        # the comment block gives file indices, and parity takes level ids, which are one less
         assert "The first is the row 2884 -> 4 at 136.866 nm, which is now 2883 -> 4." in comments
         assert (parity[3], parity[2883], parity[2882]) == (1, 1, 0)
 
