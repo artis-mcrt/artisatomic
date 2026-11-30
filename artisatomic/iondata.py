@@ -69,7 +69,8 @@ class IonData:
     comments: dict[str, list[str]] = field(default_factory=empty_comments)
     # The cross sections by target channel, for a reader that gives the quantum numbers of each
     # target and not a level id. resolve_photoion_targetfractions() fills the two fields
-    # photoionization_crosssections and photoionization_targetfractions from them.
+    # photoionization_crosssections and photoionization_targetfractions from them. It then sets
+    # this field to None, so write_output_files() can find an ion that the resolve pass did not fill.
     photoion_channels: PhixsChannels | None = None
 
 
@@ -334,11 +335,15 @@ def read_ion_data(
 
 
 def resolve_photoion_targetfractions(iondatalist: list[IonData], atomic_number: int, logpath: str | Path) -> None:
-    """Fill in the photoionisation target fractions of each ion whose reader supplied none.
+    """Fill in the photoionisation targets of each ion whose reader gave target names or target channels.
 
     An ion's targets are levels of the next ion up. This function can therefore resolve the
-    fractions only after the run has read the whole element. It does not change the top ion (it
+    targets only after the run has read the whole element. It does not change the top ion (it
     has no upper ion to photoionise to), or an ion whose reader already gave per-level fractions.
+
+    An ion with target channels (IonData.photoion_channels) gets its cross sections and its target
+    fractions from phixs.resolve_phixs_channels(). This function then sets photoion_channels to
+    None. An ion with target names gets its fractions from get_photoiontargetfractions().
 
     Call this before write_output_files() unless the user switched cross sections off entirely.
     The writer needs the fractions and does not resolve them itself. The resolve messages go to
@@ -373,6 +378,7 @@ def resolve_photoion_targetfractions(iondatalist: list[IonData], atomic_number: 
                     iondata.photoionization_targetfractions,
                     flog,
                 )
+            iondata.photoion_channels = None
         elif not iondata.photoionization_targetfractions:
             with Path(logpath).open("a", encoding="utf-8") as logstream:
                 # the IonLog records into the comment lists of the read pass

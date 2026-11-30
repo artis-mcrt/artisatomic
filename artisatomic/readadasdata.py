@@ -27,6 +27,7 @@ from artisatomic import readhillierdata
 from artisatomic.base import add_handlers_if_not_set
 from artisatomic.base import check_no_nulls
 from artisatomic.base import compression_extensions
+from artisatomic.base import count_text
 from artisatomic.base import empty_transitions_schema
 from artisatomic.base import find_file_check_extension
 from artisatomic.base import fixed_width_column
@@ -890,7 +891,7 @@ def read_adas_levels_and_transitions(atomic_number, ion_stage, flog, args):
 
 
 def read_photo_input(filepath: Path) -> list[tuple[int, int, int, int]]:
-    """Read the quantum numbers of the target states of the QUB Co II cross section files.
+    """Read the quantum numbers of the target states from the file photo_input of the QUB data of Co II.
 
     The first line of photo_input gives the count of the target states. One line for each target
     follows, with its index, 2S + 1, L, 2J and the parity (0 for even). The function gives
@@ -925,7 +926,7 @@ def read_co2_phixs_channels(atomic_number, ion_stage, args, flog) -> PhixsChanne
         flog,
         ("phixsdata",),
         f"The cross sections come from the files 1 to 8 in {path_in_data_folder(tyndall_co3_path, adasfolder)}."
-        " The file photo_input in that folder gives the quantum numbers of the target states.",
+        " The file photo_input in that folder gives the quantum numbers of the target state of each target channel.",
     )
     quantumnumbers = read_photo_input(tyndall_co3_path / "photo_input")
     ntargets = len(quantumnumbers)
@@ -954,7 +955,8 @@ def read_co2_phixs_channels(atomic_number, ion_stage, args, flog) -> PhixsChanne
             )
             raise ValueError(msg) from exc
         # not an assert: this validates the input files. With more columns than photo_input
-        # declares, the reader would leave the cross sections of the other targets out.
+        # declares, the reader would leave the cross sections of the other targets out. With fewer
+        # columns, some targets of photo_input have no column.
         if table is None:
             msg = (
                 f"{filename} has {columncount - 1} target columns, and photo_input declares {ntargets} target states."
@@ -977,10 +979,16 @@ def read_co2_phixs_channels(atomic_number, ion_stage, args, flog) -> PhixsChanne
         photdata = tableread.result()
         # a missing value means that the columns are not in their expected positions
         check_no_nulls(photdata, str(filename))
-        # a cross section is never negative, so a negative value is an error in the file
-        nnegative = photdata.select(pl.sum_horizontal((pl.col(name) < 0.0).sum() for name in columnnames[1:])).item()
-        if nnegative > 0:
-            msg = f"{filename} has {nnegative} negative cross sections in the columns of the {ntargets} targets."
+        # A cross section is never negative. polars reads "nan" as a number, and a NaN is not below
+        # zero, so the count also finds each value that is not finite.
+        nbad = photdata.select(
+            pl.sum_horizontal(((pl.col(name) < 0.0) | ~pl.col(name).is_finite()).sum() for name in columnnames)
+        ).item()
+        if nbad > 0:
+            msg = (
+                f"{filename} has {count_text(nbad, 'negative or non-finite value')} in the energy column and the"
+                f" {ntargets} target columns."
+            )
             raise ValueError(msg)
         energies = photdata["energy"].to_numpy()
         phixstables = {}
@@ -995,7 +1003,7 @@ def read_co2_phixs_channels(atomic_number, ion_stage, args, flog) -> PhixsChanne
                     f"Level {lowerlevelid + 1} has no positive cross section to the target channel {channel + 1}.",
                 )
                 continue
-            # The first row with a cross section above zero is the threshold of the channel. The
+            # The first row with a cross section above zero is the threshold of the target channel. The
             # downsample reads the first energy of a table as its threshold.
             phixstables[channel] = np.column_stack((energies[ispositive], values[ispositive]))
 

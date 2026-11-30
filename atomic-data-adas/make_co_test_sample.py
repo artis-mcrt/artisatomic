@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
-"""Write the reduced QUB Co II cross section files that the tests/adas checksum test reads.
+"""Write a sample of the cross section files of Co II from QUB, for the tests/adas checksum test.
 
-The full files 1.gz to 8.gz in co_tyndall hold 200000 rows and 41 columns each: the photon energy
-and one cross section for each of the 40 target states of photo_input. They are too large for the
-repository. This script cuts a sample from them. It keeps each row whose index is a multiple of
-ROW_STEP, and the last row. It also keeps the first row of each target column with a cross
-section above zero, which is the threshold of that channel. The order of the rows does not change.
-The script also copies photo_input.
+Each full file 1.gz to 8.gz in co_tyndall holds 200000 rows and 41 columns. The columns are the
+photon energy and one cross section for each of the 40 target states of photo_input. The full
+files are too large for the repository.
+
+This script cuts a sample from them. It keeps each row whose index is a multiple of ROW_STEP, and
+the last row. It also keeps the first row of each target column with a cross section above zero.
+That row is the threshold of the target channel. The order of the rows does not change. The script
+also copies photo_input.
 
 Run it from the atomic-data-adas directory, with the full files present:
 

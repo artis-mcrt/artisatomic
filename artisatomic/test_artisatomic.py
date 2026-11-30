@@ -66,6 +66,7 @@ from artisatomic.output import write_adata
 from artisatomic.output import write_phixs_data
 from artisatomic.output import write_transition_data
 from artisatomic.phixs import combine_phixs_routes
+from artisatomic.phixs import level_quantum_numbers
 from artisatomic.phixs import match_channels_to_levels
 from artisatomic.phixs import match_hydrogenic_phixs
 from artisatomic.phixs import PHIXS_TARGET_FRACTION_CUT
@@ -713,6 +714,38 @@ def test_write_output_files_rejects_unresolved_targetfractions(tmp_path):
 
     with pytest.raises(ValueError, match="call resolve_photoion_targetfractions"):
         write_output_files(26, [lower, make_iondata(2, is_top_ion=True)], tmpargs)
+
+    # An ion with target channels has zero cross sections and an empty target list for each level
+    # until the resolve pass fills them.
+    channelfolder = tmp_path / "channels"
+    channelfolder.mkdir()
+    channelion = make_iondata(1, is_top_ion=False, targetfractions=[[]])
+    channelion.photoionization_crosssections = np.zeros((1, 100))
+    channelion.photoion_channels = PhixsChannels([(4, 3, 9, 0)], {0: {0: np.ones(100)}}, {0: {0: 1.0}})
+    with pytest.raises(
+        ValueError, match="target channels with no target levels: call resolve_photoion_targetfractions"
+    ):
+        write_output_files(
+            26, [channelion, make_iondata(2, is_top_ion=True)], phixs_args(output_folder=str(channelfolder))
+        )
+
+
+def test_resolve_photoion_targetfractions_fills_and_clears_the_target_channels(tmp_path: Path):
+    """The resolve pass fills the cross sections and the targets from the target channels, and then clears them."""
+    from artisatomic.iondata import resolve_photoion_targetfractions
+
+    lower = make_iondata(1, is_top_ion=False, targetfractions=[[]])
+    lower.photoionization_crosssections = np.zeros((1, 3))
+    lower.photoion_channels = PhixsChannels([(4, 3, 9, 0)], {0: {0: np.ones(3)}}, {0: {0: 1.0}})
+    upper = make_iondata(2, is_top_ion=True)
+    upper.dfenergylevels = pl.DataFrame(
+        {"levelid": [0], "energyabovegsinpercm": [0.0], "g": [10.0], "levelname": ["3d7_a4Fe[9/2]"], "j": [4.5]}
+    )
+    with contextlib.redirect_stdout(io.StringIO()):
+        resolve_photoion_targetfractions([lower, upper], 27, tmp_path / "log.txt")
+    assert lower.photoionization_targetfractions == [[(0, 1.0)]]
+    assert lower.photoionization_crosssections.tolist() == [[1.0, 1.0, 1.0]]
+    assert lower.photoion_channels is None
 
 
 def read_phixs_tables_of_one_level(monkeypatch, tables: list[np.ndarray], args) -> tuple[PhixsData, str]:
@@ -6910,7 +6943,7 @@ def write_qub_co2_phixs_files(folder: Path, level3scale: float) -> None:
 
 
 def test_qub_co2_level_with_no_positive_cross_section_gets_no_table(tmp_path, monkeypatch):
-    """A Co II level with zeros in its four target columns gets a warning and no table, and the run continues."""
+    """A Co II level with zeros in each of its 40 target columns gets a warning and no table, and the run continues."""
     from artisatomic.base import IonLog
 
     datapath = tmp_path / "otherdisk"
@@ -6936,8 +6969,8 @@ def test_qub_co2_level_with_no_positive_cross_section_gets_no_table(tmp_path, mo
     ) in flog.comments["phixsdata"]
     assert "The cross sections of level 3 come from atomic-data-adas/co_tyndall/3." in stream.getvalue()
 
-    # each channel of the test files has its threshold at one energy, so each one is the first level
-    # with its J and its parity at that energy. One level of the upper ion then gets one channel.
+    # Each target channel of the test files has its threshold at one energy, with the J and the parity
+    # of the two upper levels. Each upper level gets one target channel, so 38 target channels have no level.
     dfupperlevels = pl.DataFrame(
         {
             "levelname": ["3d7_a4Fe[9/2]", "3d6(5D)4s_b4Fe[9/2]"],
@@ -6950,12 +6983,12 @@ def test_qub_co2_level_with_no_positive_cross_section_gets_no_table(tmp_path, mo
     assert all([target for target, _ in targetfractions[levelid]] == [0, 1] for levelid in range(8) if levelid != 2)
     assert any("level 3 has a zero cross section to each target" in line for line in flog.comments["phixsdata"])
     assert any(
-        line.startswith("WARNING: 38 target channels match no level of the upper ion")
+        line.startswith("WARNING: The upper ion has no level for 38 target channels with a cross section.")
         for line in flog.comments["phixsdata"]
     )
     assert any(
         line.startswith(
-            "The channels with no level of the upper ion hold 95.00% of the reduced cross section of level 1."
+            "The target channels with no level of the upper ion hold 95.00% of the reduced cross section of level 1."
         )
         for line in flog.comments["phixsdata"]
     )
@@ -6974,8 +7007,8 @@ def read_co2_sample_channels(monkeypatch) -> tuple[PhixsChannels, pl.DataFrame]:
 def test_qub_co2_sample_holds_the_40_target_channels(monkeypatch):
     """The reader takes each of the 40 target columns, and the first four hold less than half of the cross section.
 
-    The reader took the first four columns only. In the ground level file, the other 36 columns
-    hold 57.9% of the sum at 2.222 Ryd and 60.5% at 3.222 Ryd.
+    In the ground level file, the last 36 columns hold 57.9% of the sum at 2.222 Ryd and 60.5% at
+    3.222 Ryd.
     """
     channels, dfco3levels = read_co2_sample_channels(monkeypatch)
     assert len(channels.quantumnumbers) == 40
@@ -7015,7 +7048,7 @@ def test_qub_co2_channels_go_to_the_co3_levels_and_the_cut_comes_after(monkeypat
     assert {channel: match.levelid for channel, match in matches.items()} == {channel: channel for channel in range(40)}
     assert max(abs(match.energydifference_percm) for match in matches.values()) < 1.2
     # photo_input gives L = 2 for the target 29, and the level at its energy is 3p63d64s(4P) J = 5/2
-    assert [channel for channel, match in matches.items() if not match.sameterm] == [28]
+    assert [channel for channel, match in matches.items() if match.sameterm is False] == [28]
     assert dfco3levels["levelname"][28] == "3p63d64s(4P)_4Pe[5/2]_id=29"
 
     nphixspoints = phixs_args().nphixspoints
@@ -7052,11 +7085,18 @@ def test_qub_co2_channels_go_to_the_co3_levels_and_the_cut_comes_after(monkeypat
     assert not crosssections[8:].any()
     assert targetfractions[8:] == [[] for _ in range(dfco3levels.height - 8)]
     comments = "\n".join(flog.comments["phixsdata"])
-    assert "40 of the 40 target channels of the cross section files match a level of the upper ion" in comments
-    assert "The source gives 2S + 1 = 4 and L = 2 for the target channel 29." in comments
+    assert "40 of the 40 target channels match a level of the upper ion." in comments
     assert (
-        "Level 1 keeps 8 of 40 targets, with 92.87% of the reduced cross section of its matched channels." in comments
+        "The source gives 2S + 1 = 4 and L = 2 for the target channel 29. The level at its energy, with its J and its"
+        " parity, is the upper level 29, 3p63d64s(4P)_4Pe[5/2]_id=29. The run takes that level as the target."
+    ) in comments
+    assert (
+        "Level 1 keeps 8 of 40 targets, with 92.87% of the reduced cross section of its matched target channels."
+        in comments
     )
+    # each match of the sample is a match by the energy
+    assert all(match.byenergy for match in matches.values())
+    assert "matched by the term" not in comments
 
 
 def test_match_channels_to_levels_of_another_data_set():
@@ -7084,6 +7124,8 @@ def test_match_channels_to_levels_of_another_data_set():
     assert {channel: match.levelid for channel, match in matches.items()} == {0: 0, 1: 2, 2: 1}
     assert matches[1].energydifference_percm == pytest.approx(800.0)
     assert all(match.sameterm for match in matches.values())
+    # the first target channel matches by the energy, and the other two by the term
+    assert [match.byenergy for _, match in sorted(matches.items())] == [True, False, False]
 
     crosssections = np.zeros((2, 3))
     targetfractions: list[list[tuple[int, float]]] = [[], []]
@@ -7096,22 +7138,29 @@ def test_match_channels_to_levels_of_another_data_set():
     ]
     assert crosssections.tolist() == [[3.0, 3.0, 3.0], [1.0, 1.0, 1.0]]
     comments = "\n".join(flog.comments["phixsdata"])
-    assert "3 of the 4 target channels of the cross section files match a level of the upper ion" in comments
+    assert "3 of the 4 target channels match a level of the upper ion." in comments
     assert (
-        "WARNING: 1 target channels match no level of the upper ion, so their cross sections are not in the output."
-        " The first is the channel 4 with 2S + 1 = 2, L = 5, 2J = 11 and the parity 0." in comments
+        "WARNING: The upper ion has no level for 1 target channel with a cross section. The output does not have the"
+        " cross section of each such target channel. The first is the target channel 4, with 2S + 1 = 2, L = 5,"
+        " 2J = 11 and the parity 0." in comments
     )
     assert (
-        "The channels with no level of the upper ion hold 25.00% of the reduced cross section of level 1." in comments
+        "The target channels with no level of the upper ion hold 25.00% of the reduced cross section of level 1."
+        in comments
     )
+    # the comment block gives the energy offset of a match by the term
+    assert (
+        "The target channel 2 goes to the upper level 3, 3d7_a4Pe[5/2], which has the term, J and parity of the target"
+        " channel. The level is +800.0 cm^-1 from the target channel. (the first of 2 such lines in the log file)"
+    ) in flog.comments["phixsdata"]
 
 
 def test_match_channels_keeps_each_valid_match_of_a_term():
     """Two channels of one term keep a level each, where the nearest level of the first channel is the only level of the second.
 
     The channels are at 1000 and 4000 cm^-1, and the levels at 0 and 1100 cm^-1. A match of each
-    channel to its nearest free level gives the level at 1100 cm^-1 to the first channel, and
-    the second channel then has no level within 3000 cm^-1.
+    channel to its nearest free level gives the level at 1100 cm^-1 to the first channel. The
+    second channel then has no level within 3000 cm^-1.
     """
     from artisatomic.phixs import match_in_energy_order
 
@@ -7164,19 +7213,134 @@ def test_channel_excitation_energies_use_each_lower_level():
     assert channel_excitation_energies(PhixsChannels([], {}, {})) == {}
 
 
+def test_match_channels_to_levels_with_jj_coupled_names():
+    """A level with a J and a parity, but with no term in its name, can take the target channel at its energy.
+
+    The jj-coupled names of the JPLT levels give no term, and they give no parity for an odd level.
+    The column parity of the frame gives the parity.
+    """
+    dfupperlevels = pl.DataFrame(
+        {
+            "levelname": ["1,even,{  3d- 4  3d+ 3 }", "2,odd,{  3d- 4  3d+ 2  4p+ 1 }", "3,even,{  3d- 3  3d+ 4 }"],
+            "energyabovegsinpercm": [0.0, 500.0, 1000.0],
+            "j": [4.5, 3.5, 3.5],
+            "parity": [0, 1, 0],
+        }
+    )
+    assert level_quantum_numbers(dfupperlevels) == [(None, None, 9, 0), (None, None, 7, 1), (None, None, 7, 0)]
+    # with no column parity, the odd name gives no parity
+    assert level_quantum_numbers(dfupperlevels.drop("parity"))[1] is None
+
+    table = np.ones(3)
+    percm = hc_in_ev_cm / ryd_to_ev
+    channels = PhixsChannels(
+        [(4, 3, 9, 0), (4, 3, 7, 0)], {0: {0: table, 1: table}}, {0: {0: 1.0, 1: 1.0 + 841.0 * percm}}
+    )
+    matches = match_channels_to_levels(channels, dfupperlevels)
+    # The second target channel is 159 cm^-1 from the level with its J and parity. The second rule
+    # needs the term, so that target channel has no level.
+    assert {channel: (match.levelid, match.byenergy, match.sameterm) for channel, match in matches.items()} == {
+        0: (0, True, None)
+    }
+
+    crosssections = np.zeros((1, 3))
+    targetfractions: list[list[tuple[int, float]]] = [[]]
+    flog = IonLog(io.StringIO())
+    with contextlib.redirect_stdout(io.StringIO()):
+        resolve_phixs_channels(channels, dfupperlevels, crosssections, targetfractions, flog)
+    assert targetfractions == [[(0, 1.0)]]
+    comments = "\n".join(flog.comments["phixsdata"])
+    assert (
+        "The target channel 1 goes to the upper level 1, 1,even,{  3d- 4  3d+ 3 }, at its energy and with its J and"
+        " parity. The name of that level gives no term."
+    ) in comments
+    assert "WARNING: The upper ion has no level for 1 target channel with a cross section." in comments
+    assert "1 of the 2 target channels matches a level of the upper ion." in comments
+    assert "Level 1 keeps 1 of 1 target, with 100.00% of the reduced cross section" in comments
+
+
+def test_resolve_phixs_channels_reports_a_level_with_cross_sections_only_to_unmatched_channels():
+    """A level whose target channels with a cross section all have no level gets a warning of its own, and no table.
+
+    If no level gets a table, the run stops. The ion would then have no comment block to show the loss.
+    """
+    table = np.ones(3)
+    percm = hc_in_ev_cm / ryd_to_ev
+    channels = PhixsChannels(
+        [(4, 3, 9, 0), (2, 5, 11, 0)],
+        {0: {0: table, 1: table}, 1: {1: table}},
+        {0: {0: 1.0, 1: 1.0 + 20000.0 * percm}, 1: {1: 0.9 + 20000.0 * percm}},
+    )
+    dfupperlevels = pl.DataFrame({"levelname": ["3d7_a4Fe[9/2]"], "energyabovegsinpercm": [0.0], "j": [4.5]})
+    crosssections = np.zeros((2, 3))
+    targetfractions: list[list[tuple[int, float]]] = [[], []]
+    flog = IonLog(io.StringIO())
+    with contextlib.redirect_stdout(io.StringIO()):
+        resolve_phixs_channels(channels, dfupperlevels, crosssections, targetfractions, flog)
+    assert targetfractions == [[(0, 1.0)], []]
+    comments = "\n".join(flog.comments["phixsdata"])
+    assert (
+        "WARNING: No target channel of level 2 with a cross section has a level of the upper ion, so the level gets no"
+        " table." in comments
+    )
+    assert "zero cross section" not in comments
+    assert (
+        "The target channels with no level of the upper ion hold 50.00% of the reduced cross section of level 1."
+        in (comments)
+    )
+
+    # the only level of the upper ion is too far from the first target channel, even for the second rule
+    farlevels = dfupperlevels.with_columns(pl.lit(9000.0).alias("energyabovegsinpercm"))
+    with (
+        contextlib.redirect_stdout(io.StringIO()),
+        pytest.raises(ValueError, match="No target channel with a cross section matches a level of the upper ion"),
+    ):
+        resolve_phixs_channels(channels, farlevels, np.zeros((2, 3)), [[], []], IonLog(io.StringIO()))
+
+
 def test_qub_co2_negative_cross_section_stops_the_run(tmp_path, monkeypatch):
     """A cross section is never negative, so a negative value in a target column is an error in the file."""
     write_qub_co2_phixs_files(tmp_path, level3scale=-1.0)
     monkeypatch.setattr(readadasdata, "tyndall_co3_path", tmp_path)
 
     args = build_parser().parse_args([])
-    with pytest.raises(ValueError, match=r"3\.gz has 8000 negative cross sections in the columns of the 40 targets"):
+    with pytest.raises(
+        ValueError, match=r"3\.gz has 8000 negative or non-finite values in the energy column and the 40 target columns"
+    ):
         readadasdata.read_co2_phixs_channels(27, 2, args, io.StringIO())
+
+
+@pytest.mark.parametrize("token", ["nan", "-nan", "NaN", "inf"])
+def test_qub_co2_cross_section_that_is_not_finite_stops_the_run(tmp_path, monkeypatch, token):
+    """Polars reads "nan" and "inf" as numbers, and a NaN is not below zero. The check must still find it.
+
+    The token is on the threshold row of the first target channel. A mask of the positive values
+    would remove that row, and the threshold would then come from the next row.
+    """
+    import gzip
+
+    write_qub_co2_phixs_files(tmp_path, level3scale=1.0)
+    with gzip.open(tmp_path / "1.gz", "rt", encoding="utf-8") as fin:
+        lines = fin.read().splitlines()
+    fields = lines[0].split()
+    fields[1] = token
+    lines[0] = " ".join(fields)
+    with gzip.open(tmp_path / "1.gz", "wt", encoding="utf-8") as fout:
+        fout.write("\n".join(lines) + "\n")
+    monkeypatch.setattr(readadasdata, "tyndall_co3_path", tmp_path)
+    with pytest.raises(
+        ValueError, match=r"1\.gz has 1 negative or non-finite value in the energy column and the 40 target columns"
+    ):
+        readadasdata.read_co2_phixs_channels(27, 2, phixs_args(), io.StringIO())
 
 
 @pytest.mark.parametrize("declared", [39, 41])
 def test_qub_co2_column_count_must_equal_the_targets_of_photo_input(tmp_path, monkeypatch, declared):
-    """A photo_input with fewer targets than the files have columns must not leave the other columns out silently."""
+    """The run stops if photo_input declares fewer targets than the files have columns, or more targets.
+
+    With fewer targets, the reader would leave the other columns out. With more targets, some
+    targets have no column.
+    """
     write_qub_co2_phixs_files(tmp_path, level3scale=1.0)
     targetlines = [f"{index:3d}    4    3   9   0" for index in range(1, declared + 1)]
     (tmp_path / "photo_input").write_text(

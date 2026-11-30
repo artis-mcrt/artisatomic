@@ -160,19 +160,21 @@ class Transition(t.NamedTuple):
 class PhixsChannels(t.NamedTuple):
     """The cross sections of one ion by target channel, for a data source that gives each target its quantum numbers.
 
-    The QUB files of Co II give one column for each target state of Co III, and a separate file
-    gives 2S + 1, L, 2J and the parity of each target. The reader cannot know the level ids of the
-    upper ion, because the run reads that ion later, and with a handler that the user selects.
-    phixs.resolve_phixs_channels() matches the channels to the levels after the run reads the
-    upper ion. The cut of the weak targets is a part of that step.
+    The QUB files of Co II give one column for each target state of Co III. Such a column is a
+    target channel. A separate file gives 2S + 1, L, 2J and the parity of each target state.
+
+    The reader cannot know the level ids of the upper ion, because the run reads that ion later.
+    The user can also select a different handler for that ion. phixs.resolve_phixs_channels()
+    matches the target channels to the levels after the run reads the upper ion. The cut of the
+    weak targets is a part of that step.
     """
 
-    # (2S + 1, L, 2J, parity) of each channel, in the order of the source
+    # (2S + 1, L, 2J, parity) of each target channel, in the order of the source
     quantumnumbers: list[tuple[int, int, int, int]]
-    # level id of the lower ion -> index of the channel -> reduced table. A channel with no
-    # positive cross section has no entry.
+    # level id of the lower ion -> index of the target channel -> reduced table. A target channel
+    # with no positive cross section has no entry.
     reducedtables: dict[int, dict[int, npt.NDArray[np.float64]]]
-    # level id of the lower ion -> index of the channel -> threshold energy in Rydberg. The
+    # level id of the lower ion -> index of the target channel -> threshold energy in Rydberg. The
     # difference of two thresholds of one level is the difference of the two target energies.
     thresholds_ryd: dict[int, dict[int, float]]
 
