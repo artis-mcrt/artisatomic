@@ -34,6 +34,7 @@ from artisatomic.base import converted_parquet_path
 from artisatomic.base import drop_transitions_of_levels
 from artisatomic.base import empty_transitions_schema
 from artisatomic.base import find_file_check_extension_or_raise
+from artisatomic.base import fortran_float
 from artisatomic.base import gf_to_a_coefficient
 from artisatomic.base import h_in_ev_seconds
 from artisatomic.base import h_over_kb_in_K_sec
@@ -8855,6 +8856,165 @@ def test_split_coldata_row_takes_the_names_first_and_then_the_values():
         "2s2_2p3_2Do",
         ["0.5", "0.6"],
     )
+
+    # a first value with no exponent letter is a value, as in SIL/XI/19apr23/col_data
+    assert readhillierdata.split_coldata_row(["2s2_1Se[0]-2p2_3Pe[1]", "6.01-04", "6.76E-04"]) == (
+        "2s2_1Se[0]",
+        "2p2_3Pe[1]",
+        ["6.01-04", "6.76E-04"],
+    )
+
+
+def test_join_split_tens_digits_joins_only_a_digit_before_a_number_below_ten():
+    """The P II file gives a value of 10 or more as a tens digit and the rest (PHOS/II/19apr23/col_data, line 129)."""
+    values = ["8.380", "9.574", "1", "0.660", "1", "4.933", "1", "7.964"]
+    values += ["2", "0.454", "2", "5.422", "3", "0.998", "3", "6.679"]
+    assert readhillierdata.join_split_tens_digits(values) == [
+        "8.380",
+        "9.574",
+        "10.660",
+        "14.933",
+        "17.964",
+        "20.454",
+        "25.422",
+        "30.998",
+        "36.679",
+    ]
+    # an ordinary row stays as it is
+    for ordinary in (
+        ["0.624", "0.626", "7.355"],  # no plain digit
+        ["1.0D0", "1.0D0"],  # an exponent with D
+        ["9.31E-01", "1.01E+00"],  # an exponent with E
+        ["0.5", "1"],  # a digit at the end
+        ["1", "10.5"],  # a digit before a value of 10 or more
+        ["1", "2"],  # a digit before a digit
+        ["0", "1.539"],  # the digit 0
+        ["12", "1.539"],  # two digits
+    ):
+        assert readhillierdata.join_split_tens_digits(ordinary) == ordinary
+
+
+def test_read_coldata_joins_the_split_values_of_p2():
+    """P II gets 11.539 at 1e6 K, and not the tens digit 1. A value after an earlier split stays in its column.
+
+    Line 61 of the file gives '7.355 1  1.539' for 8e5 K and 1e6 K. Line 129 gives its first value in
+    two tokens at 1e5 K. Each split moves the later tokens one position to the right.
+    """
+    cmfgen_corpus_or_skip()
+    with contextlib.redirect_stdout(io.StringIO()):
+        _, dflevels, _ = readhillierdata.read_levels_and_transitions(15, 2, io.StringIO())
+    levelid = {name: index for index, name in enumerate(dflevels["levelname"].to_list())}
+    line61 = (levelid["3s2_3p2_3Pe[0]"], levelid["3s_3p3_3So[1]"])
+    line129 = (levelid["3s2_3p2_3Pe[2]"], levelid["3s2_3p_3d_3Do[3]"])
+
+    for temperature, expected61, expected129 in (
+        (8e4, 0.891, 9.574),
+        (1e5, 0.966, 10.660),
+        (2e5, 1.293, 14.933),
+        (8e5, 7.355, 30.998),
+        (1e6, 11.539, 36.679),
+    ):
+        stream = io.StringIO()
+        flog = IonLog(stream, {"adata": [], "transitiondata": [], "phixsdata": []})
+        with contextlib.redirect_stdout(io.StringIO()):
+            dfupsilon = readhillierdata.read_coldata(15, 2, dflevels, phixs_args(electrontemperature=temperature), flog)
+        upsilons, log = upsilon_dict(dfupsilon), stream.getvalue()
+        assert upsilons[line61] == pytest.approx(expected61)
+        assert upsilons[line129] == pytest.approx(expected129)
+        # the warning of a row with more values than the header
+        assert "and its header declares" not in log
+        # the file gives a split value in six rows
+        assert log.count("as a tens digit and the rest of the number") == 6
+        assert (
+            "gives 1 value of 3s2_3p2_3Pe[0] -> 3s_3p3_3So[1] as a tens digit and the rest of the number. For"
+            " example, the tokens '1' and '1.539' give 11.539." in log
+        )
+        assert "the tokens '1' and '0.660' give 10.660." in log
+
+
+def read_small_coldata(
+    tmp_path: Path, monkeypatch, rows: list[str], temperature: float, ion: tuple[int, int] = (15, 2)
+) -> tuple[pl.DataFrame, str]:
+    """Read a collision data file with three temperatures and the levels A, B and C. Give the frame and the log.
+
+    The ion selects the rules of read_coldata(). The default is P II, whose file splits a value in two tokens.
+    """
+    coldata = (
+        f"{len(rows):d}                               !Number of transitions\n"
+        "3                               !Number of T values OMEGA tabulated at\n"
+        "1.0                             !Scaling factor for OMEGA (non-FILE values).\n"
+        "    Transition\\T      0.10D0    1.00D0    10.0D0\n"
+    ) + "".join(f"{row}\n" for row in rows)
+    filepath = tmp_path / "col_data"
+    filepath.write_text(coldata, encoding="utf-8")
+    monkeypatch.setattr(
+        readhillierdata, "xopen_check_extension", lambda _filename, **_kwargs: filepath.open(encoding="utf-8")
+    )
+    dflevels = pl.DataFrame({"levelname": ["A", "B", "C"], "g": [1.0, 3.0, 5.0]})
+    stream = io.StringIO()
+    flog = IonLog(stream, {"adata": [], "transitiondata": [], "phixsdata": []})
+    with contextlib.redirect_stdout(io.StringIO()):
+        dfupsilon = readhillierdata.read_coldata(*ion, dflevels, phixs_args(electrontemperature=temperature), flog)
+    return dfupsilon, stream.getvalue()
+
+
+def test_read_coldata_keeps_the_tokens_of_a_row_with_the_count_of_the_header(tmp_path, monkeypatch):
+    """A plain digit in a row with the count of the header is a value, and not a tens digit."""
+    for temperature, expected in ((1e3, 1.0), (1e4, 0.5), (1e5, 2.0)):
+        dfupsilon, log = read_small_coldata(tmp_path, monkeypatch, ["A-B     1     0.500     2.000"], temperature)
+        assert upsilon_dict(dfupsilon) == {(0, 1): pytest.approx(expected)}
+        assert "tens digit" not in log
+
+
+def test_read_coldata_joins_no_tokens_outside_the_split_tens_digit_ions(tmp_path, monkeypatch):
+    """Only the P II file splits a value. In the file of a different ion, a plain digit is a value of its own."""
+    assert (26, 2) not in readhillierdata.coldata_split_tens_digit_ions
+    for temperature, expected in ((1e3, 1.0), (1e4, 0.5), (1e5, 2.0)):
+        dfupsilon, log = read_small_coldata(
+            tmp_path, monkeypatch, ["A-B     1     0.500     2.000     99.000"], temperature, ion=(26, 2)
+        )
+        assert upsilon_dict(dfupsilon) == {(0, 1): pytest.approx(expected)}
+        assert "gives 4 values for A -> B, and its header declares 3" in log
+        assert "tens digit" not in log
+
+
+def test_read_coldata_rejects_a_row_whose_joined_values_do_not_match_the_header(tmp_path, monkeypatch):
+    """A row that has more values than the header after the join stops the run."""
+    rows = ["A-B     0.624     7.355 1  1.539", "A-C     0.624     7.355 1  1.539     2.000"]
+    with pytest.raises(
+        ValueError, match=r"gives 5 tokens for A -> C\. .* the row has 4 values, but the header declares 3"
+    ):
+        read_small_coldata(tmp_path, monkeypatch, rows, 1e5)
+
+
+def test_read_coldata_rejects_a_row_with_fewer_values_than_the_header(tmp_path, monkeypatch):
+    """A short row stops the run also at a temperature whose column the row gives."""
+    with pytest.raises(ValueError, match=r"gives 2 values for A -> B, but the header declares 3"):
+        read_small_coldata(tmp_path, monkeypatch, ["A-B     0.5     0.6"], 1e3)
+
+
+def test_read_coldata_reads_the_si11_value_with_no_exponent_letter():
+    """Line 18 of SIL/XI/19apr23/col_data gives 6.01-04 at 1e7 K, which Fortran input reads as 6.01E-04."""
+    cmfgen_corpus_or_skip()
+    with contextlib.redirect_stdout(io.StringIO()):
+        _, dflevels, _ = readhillierdata.read_levels_and_transitions(14, 11, io.StringIO())
+    levelid = {name: index for index, name in enumerate(dflevels["levelname"].to_list())}
+    flog = IonLog(io.StringIO(), {"adata": [], "transitiondata": [], "phixsdata": []})
+    with contextlib.redirect_stdout(io.StringIO()):
+        dfupsilon = readhillierdata.read_coldata(14, 11, dflevels, phixs_args(electrontemperature=1e7), flog)
+    assert upsilon_dict(dfupsilon)[levelid["2s2_1Se[0]"], levelid["2p2_3Pe[1]"]] == pytest.approx(6.01e-4)
+
+
+def test_fortran_float_reads_an_exponent_with_no_letter():
+    """Fortran input reads 6.01-04 as 6.01E-04. A text that is not a number still raises."""
+    assert fortran_float("6.01-04") == pytest.approx(6.01e-4)
+    assert fortran_float("6.01+04") == pytest.approx(6.01e4)
+    assert fortran_float("-.5-1") == pytest.approx(-0.05)
+    assert fortran_float("1.5D-3") == pytest.approx(1.5e-3)
+    assert fortran_float("9.31E-01") == pytest.approx(0.931)
+    for text in ("6.01-", "A-B", "1-2-3", "--1", "1.0D"):
+        with pytest.raises(ValueError, match="could not convert"):
+            fortran_float(text)
 
 
 def cmfgen_corpus_or_skip() -> None:
