@@ -8298,7 +8298,6 @@ def test_readtanakajpltdata_writes_each_transition_as_permitted(tmp_path, monkey
     assert dftransitions["forbidden"].to_list() == [False, False]
     assert add_level_ids_forbidden(dflevels, dftransitions)["forbidden"].to_list() == [False, False]
     assert "WARNING: 2 of 2 transitions break the parity rule or the delta J rule" in flog.getvalue()
-    # no row gets a new level, so the summary gives no distance and no example
     assert "For 0 of them, exactly one other level gives a pair" in flog.getvalue()
     assert "at most" not in flog.getvalue()
     assert "0 rows with more than one such level (ambiguous) and 2 rows with none (unresolved)" in flog.getvalue()
