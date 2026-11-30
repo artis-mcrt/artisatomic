@@ -8857,6 +8857,13 @@ def test_split_coldata_row_takes_the_names_first_and_then_the_values():
         ["0.5", "0.6"],
     )
 
+    # a first value with no exponent letter is a value, as in SIL/XI/19apr23/col_data
+    assert readhillierdata.split_coldata_row(["2s2_1Se[0]-2p2_3Pe[1]", "6.01-04", "6.76E-04"]) == (
+        "2s2_1Se[0]",
+        "2p2_3Pe[1]",
+        ["6.01-04", "6.76E-04"],
+    )
+
 
 def test_join_split_tens_digits_joins_only_a_digit_before_a_number_below_ten():
     """The P II file gives a value of 10 or more as a tens digit and the rest (PHOS/II/19apr23/col_data, line 129)."""

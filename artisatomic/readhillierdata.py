@@ -2485,6 +2485,15 @@ coldata_log10_temperature_ions = frozenset({(10, 5), (11, 6), (12, 7), (12, 8), 
 coldata_split_tens_digit_ions = frozenset({(15, 2)})
 
 
+def is_fortran_number(token: str) -> bool:
+    """Whether fortran_float() reads the token, so that a value such as 6.01-04 is a value and not a name."""
+    try:
+        fortran_float(token)
+    except ValueError:
+        return False
+    return True
+
+
 def split_coldata_row(row: list[str]) -> tuple[str, str, list[str]]:
     """Split a row of a CMFGEN collision data file into the two level names and the values.
 
@@ -2494,7 +2503,7 @@ def split_coldata_row(row: list[str]) -> tuple[str, str, list[str]]:
     ('1  1.539'). For the ions of coldata_split_tens_digit_ions, join_split_tens_digits() joins the two
     tokens of such a value. For a row with other extra values, the caller takes the first values.
     """
-    firstvalue = next((index for index, token in enumerate(row) if index > 0 and isfloat(token)), len(row))
+    firstvalue = next((index for index, token in enumerate(row) if index > 0 and is_fortran_number(token)), len(row))
     namefromnameto = "".join(row[:firstvalue])
     if "-" in namefromnameto:
         namefrom, nameto = map(str.strip, namefromnameto.split("-"))
