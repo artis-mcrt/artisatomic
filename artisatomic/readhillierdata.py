@@ -18,6 +18,7 @@ import numpy.typing as npt
 import polars as pl
 
 from artisatomic.base import add_handlers_if_not_set
+from artisatomic.base import count_text
 from artisatomic.base import elsymbols
 from artisatomic.base import find_file_check_extension
 from artisatomic.base import fortran_float
@@ -2386,7 +2387,8 @@ def split_coldata_row(row: list[str]) -> tuple[str, str, list[str]]:
     The names come first and the values after them, as CMFGEN reads a row (gen_omega_rd_v2.f).
     The first value is the first token after the first token that is a number. A row can have more
     values than the header declares: the P II file writes a value of 10 or more as two tokens
-    ('1  1.539'). join_split_tens_digits() puts such a value together again.
+    ('1  1.539'). join_split_tens_digits() joins the two tokens of such a value. For a row with other
+    extra values, the caller takes the first values.
     """
     firstvalue = next((index for index, token in enumerate(row) if index > 0 and isfloat(token)), len(row))
     namefromnameto = "".join(row[:firstvalue])
@@ -2406,7 +2408,7 @@ def join_split_tens_digits(values: list[str]) -> list[str]:
     """Join each value of a collision row that the file gives as a tens digit and the rest of the number.
 
     PHOS/II/19apr23/col_data writes 11.539 as '1  1.539' and 30.998 as '3  0.998'. A split at
-    white space gives two tokens for such a value. A plain token of one digit, with no decimal
+    white space gives two tokens for such a value. A plain token from 1 to 9, with no decimal
     point, before a token of the form d.ddd is the tens digit of that token. The join is a
     join of text, so the digits of the file do not change. Each other token stays as it is.
     """
@@ -2627,26 +2629,42 @@ def read_coldata(atomic_number, ion_stage, dfenergy_levels: pl.DataFrame, args, 
 
             if header_row != []:
                 namefrom, nameto, upsilonvalues = split_coldata_row(row)
-                joinedvalues = join_split_tens_digits(upsilonvalues)
-                if len(joinedvalues) != len(upsilonvalues):
-                    # not an assert: this validates an input file. A join that does not give the
-                    # count of the header shows that the tokens are not a tens digit and its number.
-                    if len(joinedvalues) != num_expected_t_values:
-                        msg = (
-                            f"The collision data file gives {len(upsilonvalues):d} fields for {namefrom} -> {nameto}."
-                            f" With each tens digit joined to its number, the row has {len(joinedvalues):d} values,"
-                            f" but the header declares {num_expected_t_values:d}."
+                # a row with the count of the header keeps its tokens. Thus a plain value from 1 to 9 stays a value.
+                if len(upsilonvalues) > num_expected_t_values:
+                    joinedvalues = join_split_tens_digits(upsilonvalues)
+                    if len(joinedvalues) != len(upsilonvalues):
+                        # not an assert: this validates an input file. A join that does not give the
+                        # count of the header shows that the tokens are not a tens digit and its number.
+                        if len(joinedvalues) != num_expected_t_values:
+                            msg = (
+                                f"The collision data file gives {len(upsilonvalues):d} tokens for {namefrom} ->"
+                                f" {nameto}. With each tens digit joined to its number, the row has"
+                                f" {len(joinedvalues):d} values, but the header declares {num_expected_t_values:d}."
+                            )
+                            raise ValueError(msg)
+                        firstjoin = next(
+                            index
+                            for index, (value, token) in enumerate(zip(joinedvalues, upsilonvalues, strict=False))
+                            if value != token
                         )
-                        raise ValueError(msg)
-                    log_detail(
-                        flog,
-                        ("transitiondata",),
-                        "collision value in two fields",
-                        f"The collision data file gives {len(upsilonvalues) - len(joinedvalues):d} values of"
-                        f" {namefrom} -> {nameto} as a tens digit and the rest of the number, for example"
-                        " '1  1.539' for 11.539. The reader joins the two fields.",
+                        log_detail(
+                            flog,
+                            ("transitiondata",),
+                            "collision value in two tokens",
+                            f"WARNING: The collision data file gives"
+                            f" {count_text(len(upsilonvalues) - len(joinedvalues), 'value')} of {namefrom} -> {nameto}"
+                            " as a tens digit and the rest of the number. For example, the tokens"
+                            f" '{upsilonvalues[firstjoin]}' and '{upsilonvalues[firstjoin + 1]}' give"
+                            f" {joinedvalues[firstjoin]}. The reader joins the two tokens. CMFGEN reads each token as"
+                            " a value.",
+                        )
+                        upsilonvalues = joinedvalues
+                if len(upsilonvalues) < num_expected_t_values:
+                    msg = (
+                        f"The collision data file gives {count_text(len(upsilonvalues), 'value')} for {namefrom} ->"
+                        f" {nameto}, but the header declares {num_expected_t_values:d}."
                     )
-                    upsilonvalues = joinedvalues
+                    raise ValueError(msg)
                 if len(upsilonvalues) > num_expected_t_values:
                     log_detail(
                         flog,

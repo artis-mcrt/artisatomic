@@ -670,9 +670,22 @@ def path_for_log(filepath: str | Path, relative_to: Path | None = None) -> str:
     return Path(filepath).as_posix()
 
 
+fortran_exponent_without_letter_regex = re.compile(r"([+-]?(?:[0-9]+\.?[0-9]*|\.[0-9]+))([+-][0-9]+)")
+
+
 def fortran_float(text: str) -> float:
-    """Convert a number that a Fortran program wrote, where the exponent letter can be D."""
-    return float(text.replace("D", "E"))
+    """Convert a number that a Fortran program wrote, where the exponent letter can be D or absent.
+
+    Fortran input reads 6.01-04 as 6.01E-04, and SIL/XI/19apr23/col_data of CMFGEN gives that form.
+    The function tries that form only for a text that float() rejects.
+    """
+    try:
+        return float(text.replace("D", "E"))
+    except ValueError:
+        match = fortran_exponent_without_letter_regex.fullmatch(text)
+        if match is None:
+            raise
+        return float(f"{match[1]}E{match[2]}")
 
 
 def isfloat(value: t.Any) -> bool:
