@@ -640,6 +640,14 @@ def write_output_files(atomic_number: int, iondatalist: list[IonData], args: arg
                         " fractions: call resolve_photoion_targetfractions() before write_output_files()"
                     )
                     raise ValueError(msg)
+                # An ion with target channels has zero cross sections and empty target lists until
+                # the resolve pass fills them, so the test above cannot find it.
+                if iondata.photoion_channels is not None:
+                    msg = (
+                        f"Z={atomic_number} ion_stage={ion_stage} has photoionisation target channels with no target"
+                        " levels: call resolve_photoion_targetfractions() before write_output_files()"
+                    )
+                    raise ValueError(msg)
 
                 with (outdir / "phixsdata_v2.txt").open("a", encoding="utf-8") as fphixs:
                     write_phixs_data(

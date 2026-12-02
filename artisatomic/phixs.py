@@ -10,17 +10,21 @@ import numpy.typing as npt
 import polars as pl
 
 from artisatomic import readhillierdata
+from artisatomic.base import count_text
 from artisatomic.base import elsymbols
 from artisatomic.base import h_over_kb_in_K_sec
 from artisatomic.base import hc_in_ev_angstrom
 from artisatomic.base import hc_in_ev_cm
 from artisatomic.base import log_and_print
 from artisatomic.base import log_comment
+from artisatomic.base import log_detail
 from artisatomic.base import log_source
 from artisatomic.base import output_xgrid
 from artisatomic.base import parallel_map
 from artisatomic.base import path_in_data_folder
 from artisatomic.base import phixs_nu_cubed_tail
+from artisatomic.base import PhixsChannels
+from artisatomic.base import ryd_to_ev
 from artisatomic.base import ryd_to_hz
 
 
@@ -227,6 +231,327 @@ def combine_phixs_routes[TargetType](
         factors,
         [(target, factor) for target, factor in factors if target not in kepttargets],
     )
+
+
+def level_quantum_numbers(dflevels: pl.DataFrame) -> list[tuple[int | None, int | None, int, int] | None]:
+    """Give (2S + 1, L, 2J, parity) of each level, or None for a level with no known J or parity.
+
+    A level with a known J and parity, but with no known term, gets None for 2S + 1 and L. The
+    first rule of match_channels_to_levels() needs no term, so it can match such a level.
+
+    An ADAS level frame has the columns twosplusone, l, j and parity. For each other frame, the
+    function reads the term from the level name with the CMFGEN conventions. The function
+    get_photoiontargetfractions() reads the target names with the same conventions. J comes from
+    the column j. The parity comes from the column parity where it has a value, and from the level
+    name if not. The jj-coupled names of the JPLT levels give no parity for an odd level.
+    """
+    names = dflevels["levelname"].to_list()
+    nlevels = len(names)
+
+    def column_values(name: str) -> list[t.Any]:
+        return dflevels[name].to_list() if name in dflevels.columns else [None] * nlevels
+
+    if "twosplusone" in dflevels.columns and "l" in dflevels.columns:
+        terms = list(zip(column_values("twosplusone"), column_values("l"), [None] * nlevels, strict=True))
+    else:
+        terms = [readhillierdata.get_term_as_tuple(name) for name in names]
+    quantumnumbers: list[tuple[int | None, int | None, int, int] | None] = []
+    for (twosplusone, l, nameparity), j, columnparity in zip(
+        terms, column_values("j"), column_values("parity"), strict=True
+    ):
+        parity = nameparity if columnparity is None else columnparity
+        if j is None or parity is None or parity < 0:
+            quantumnumbers.append(None)
+        elif twosplusone is None or l is None or min(twosplusone, l) < 0:
+            quantumnumbers.append((None, None, round(2 * j), int(parity)))
+        else:
+            quantumnumbers.append((int(twosplusone), int(l), round(2 * j), int(parity)))
+    return quantumnumbers
+
+
+# A target channel and a level of one calculation have the same energy. The threshold of a target
+# channel is the first row of the file with a cross section above zero. The rows of the QUB files
+# are 1e-5 Ryd (1.1 cm^-1) apart.
+channel_energy_tolerance_percm = 10.0
+# A target channel and a level of two data sets can differ by the error of a calculated energy.
+channel_term_energy_tolerance_percm = 3000.0
+
+
+def channel_excitation_energies(channels: PhixsChannels) -> dict[int, float]:
+    """Give the energy of each target channel above the lowest channel, in cm^-1.
+
+    The thresholds of the channels of one lower level differ by the energies of the targets. The
+    function starts with the lower level that has the most channels, and the first such level if
+    two have the same count. A different lower level can have a channel that this level does not
+    have. Such a channel gets its energy from a channel that the two levels share. A channel with
+    no such link has no entry.
+    """
+    ryd_to_percm = ryd_to_ev / hc_in_ev_cm
+    remaining = sorted(
+        (thresholds for thresholds in channels.thresholds_ryd.values() if thresholds), key=len, reverse=True
+    )
+    if not remaining:
+        return {}
+    energies = {channel: threshold * ryd_to_percm for channel, threshold in remaining.pop(0).items()}
+    linked = True
+    while remaining and linked:
+        linked = False
+        for thresholds in list(remaining):
+            shared = sorted(channel for channel in thresholds if channel in energies)
+            if not shared:
+                continue
+            remaining.remove(thresholds)
+            linked = True
+            offset = energies[shared[0]] - thresholds[shared[0]] * ryd_to_percm
+            for channel, threshold in thresholds.items():
+                energies.setdefault(channel, threshold * ryd_to_percm + offset)
+    lowest = min(energies.values())
+    return {channel: energy - lowest for channel, energy in energies.items()}
+
+
+class ChannelMatch(t.NamedTuple):
+    """The level of the upper ion that a target channel goes to."""
+
+    levelid: int
+    energydifference_percm: float  # the energy of the level minus the energy of the target channel
+    byenergy: bool  # True for the first rule of match_channels_to_levels(), and False for the second rule
+    # False if 2S + 1 or L of the level is not that of the target channel. None if the level has no known term.
+    sameterm: bool | None
+
+
+def match_in_energy_order(
+    channelenergies: list[float], levelenergies: list[float], tolerance: float
+) -> list[int | None]:
+    """Match two lists of energies in ascending order, and give the position of the level of each channel.
+
+    A channel and its level differ by tolerance at most. The match keeps the energy order: a
+    channel above another channel gets a level above the level of that channel. Of the matches of
+    that kind, the function takes one with the largest count of channels. Of those, it takes the
+    one with the smallest sum of the differences. A match of each channel to its nearest free
+    level can leave a channel with no level where a complete match exists.
+    """
+    nchannels, nlevels = len(channelenergies), len(levelenergies)
+    # best[i][j] is (count, -sum of the differences) for the first i channels and the first j levels
+    best = [[(0, 0.0)] * (nlevels + 1) for _ in range(nchannels + 1)]
+    for i in range(1, nchannels + 1):
+        for j in range(1, nlevels + 1):
+            options = [best[i - 1][j], best[i][j - 1]]
+            difference = abs(channelenergies[i - 1] - levelenergies[j - 1])
+            if difference <= tolerance:
+                count, cost = best[i - 1][j - 1]
+                options.append((count + 1, cost - difference))
+            best[i][j] = max(options)
+    matches: list[int | None] = [None] * nchannels
+    i, j = nchannels, nlevels
+    while i > 0 and j > 0:
+        if best[i][j] == best[i - 1][j]:
+            i -= 1
+        elif best[i][j] == best[i][j - 1]:
+            j -= 1
+        else:
+            matches[i - 1] = j - 1
+            i -= 1
+            j -= 1
+    return matches
+
+
+def match_channels_to_levels(channels: PhixsChannels, dfupperlevels: pl.DataFrame) -> dict[int, ChannelMatch]:
+    """Give the level of the upper ion for each target channel that has one.
+
+    A level must have the J and the parity of the target channel. Each level gets one target
+    channel. A target channel with no such level has no entry.
+
+    The first rule takes the level at the energy of the target channel, within
+    channel_energy_tolerance_percm. That rule applies to an upper ion from the same calculation.
+    It does not need the term. For example, photo_input gives L = 2 for the target 29 of Co III,
+    and the level at its energy is a 4P level.
+
+    The second rule applies to the target channels and the levels that the first rule left. It
+    matches the target channels of one term, J and parity to the levels with the same term, J and
+    parity. The match keeps the energy order, within channel_term_energy_tolerance_percm (see
+    match_in_energy_order()). That rule applies to an upper ion from another data set.
+    """
+    excitation = channel_excitation_energies(channels)
+    levelenergies = dfupperlevels["energyabovegsinpercm"].to_list()
+    levelnumbers = level_quantum_numbers(dfupperlevels)
+    matches: dict[int, ChannelMatch] = {}
+    used: set[int] = set()
+    for channel, energy in sorted(excitation.items()):
+        twosplusone, l, twoj, parity = channels.quantumnumbers[channel]
+        candidates = [
+            (abs(levelenergies[levelid] - energy), levelid)
+            for levelid, numbers in enumerate(levelnumbers)
+            if numbers is not None and levelid not in used and numbers[2:] == (twoj, parity)
+        ]
+        if candidates and min(candidates)[0] <= channel_energy_tolerance_percm:
+            _, levelid = min(candidates)
+            levelterm = (levelnumbers[levelid] or (None, None))[:2]
+            sameterm = None if levelterm[0] is None else levelterm == (twosplusone, l)
+            matches[channel] = ChannelMatch(levelid, levelenergies[levelid] - energy, byenergy=True, sameterm=sameterm)
+            used.add(levelid)
+
+    for numbers in sorted({channels.quantumnumbers[channel] for channel in excitation if channel not in matches}):
+        termchannels = sorted(
+            (energy, channel)
+            for channel, energy in excitation.items()
+            if channel not in matches and channels.quantumnumbers[channel] == numbers
+        )
+        termlevels = sorted(
+            (levelenergies[levelid], levelid)
+            for levelid, levelnumber in enumerate(levelnumbers)
+            if levelnumber == numbers and levelid not in used
+        )
+        positions = match_in_energy_order(
+            [energy for energy, _ in termchannels],
+            [energy for energy, _ in termlevels],
+            channel_term_energy_tolerance_percm,
+        )
+        for (energy, channel), position in zip(termchannels, positions, strict=True):
+            if position is not None:
+                levelenergy, levelid = termlevels[position]
+                matches[channel] = ChannelMatch(levelid, levelenergy - energy, byenergy=False, sameterm=True)
+                used.add(levelid)
+    return matches
+
+
+def resolve_phixs_channels(
+    channels: PhixsChannels,
+    dfupperlevels: pl.DataFrame,
+    crosssections: npt.NDArray[np.float64],
+    targetfractions: list[list[tuple[int, float]]],
+    flog,
+) -> None:
+    """Fill the cross sections and the target fractions of an ion from its target channels.
+
+    The function first selects the target channels: each one that match_channels_to_levels() gives
+    a level of the upper ion. A target channel with no such level has no target in the output. Its
+    cross section goes away, and the comment block reports the share. combine_phixs_routes() then
+    applies the cut of the weak targets to the selected target channels of each level. The two
+    steps are separate, so the cut sees each target channel that has a target.
+
+    The function stops the run if the source has cross sections, but no level gets a table. The
+    ion then has no comment block, so no output file would show the loss.
+    """
+    matches = match_channels_to_levels(channels, dfupperlevels)
+    uppernames = dfupperlevels["levelname"].to_list()
+    nchannels = len(channels.quantumnumbers)
+    # a target channel that has no cross section for any lower level loses nothing
+    withdata = sorted({channel for reducedtables in channels.reducedtables.values() for channel in reducedtables})
+    unmatched = [channel for channel in withdata if channel not in matches]
+    log_comment(
+        flog,
+        ("phixsdata",),
+        f"{len(matches):d} of the {nchannels:d} target channels {'matches' if len(matches) == 1 else 'match'} a level"
+        " of the upper ion. A match needs the J and the parity of the level, and the energy or the term of the level.",
+    )
+    for channel, match in sorted(matches.items()):
+        twosplusone, l, _, _ = channels.quantumnumbers[channel]
+        uppertext = f"the upper level {match.levelid + 1}, {uppernames[match.levelid]}"
+        offsettext = f"The level is {match.energydifference_percm:+.1f} cm^-1 from the target channel."
+        if not match.byenergy:
+            log_detail(
+                flog,
+                ("phixsdata",),
+                "target channel matched by the term",
+                f"The target channel {channel + 1} goes to {uppertext}, which has the term, J and parity of the target"
+                f" channel. {offsettext}",
+            )
+        elif match.sameterm is None:
+            log_detail(
+                flog,
+                ("phixsdata",),
+                "target channel to a level with no term",
+                f"The target channel {channel + 1} goes to {uppertext}, at its energy and with its J and parity. The"
+                " name of that level gives no term.",
+            )
+        elif not match.sameterm:
+            log_detail(
+                flog,
+                ("phixsdata",),
+                "target channel with a different term",
+                f"The source gives 2S + 1 = {twosplusone} and L = {l} for the target channel {channel + 1}. The level"
+                f" at its energy, with its J and its parity, is {uppertext}. The run takes that level as the target.",
+            )
+        else:
+            # The output gives the target level of this match, and the offset is in the tolerance. So the
+            # line has no information for a user of the output files.
+            log_and_print(flog, f"The target channel {channel + 1} goes to {uppertext}. {offsettext}")
+    if unmatched:
+        twosplusone, l, twoj, parity = channels.quantumnumbers[unmatched[0]]
+        log_comment(
+            flog,
+            ("phixsdata",),
+            f"WARNING: The upper ion has no level for {count_text(len(unmatched), 'target channel')} with a cross"
+            " section. The output does not have the cross section of each such target channel. The first is the"
+            f" target channel {unmatched[0] + 1}, with 2S + 1 = {twosplusone}, L = {l}, 2J = {twoj} and the parity"
+            f" {parity}.",
+        )
+    nlevelswithdata = 0
+    nlevelswithtable = 0
+    for lowerlevelid, reducedtables in sorted(channels.reducedtables.items()):
+        total = sum(float(reduced.sum()) for reduced in reducedtables.values())
+        routes = [
+            (matches[channel].levelid, reduced) for channel, reduced in reducedtables.items() if channel in matches
+        ]
+        # the reduced tables are not negative, so a zero sum means that each route is closed
+        matchedtotal = sum(float(reduced.sum()) for _, reduced in routes)
+        if total > 0.0:
+            nlevelswithdata += 1
+        if matchedtotal == 0.0:
+            # the code assigns nothing for this level, so write_phixs_data() will skip it
+            if total > 0.0:
+                log_detail(
+                    flog,
+                    ("phixsdata",),
+                    "level with cross sections only to target channels with no level",
+                    f"WARNING: No target channel of level {lowerlevelid + 1} with a cross section has a level of the"
+                    " upper ion, so the level gets no table.",
+                )
+            else:
+                log_detail(
+                    flog,
+                    ("phixsdata",),
+                    "level with zero cross section to each target",
+                    f"WARNING: level {lowerlevelid + 1} has a zero cross section to each target, so it gets no table.",
+                )
+            continue
+        combined = combine_phixs_routes(routes)
+        if unmatched and matchedtotal < total:
+            log_detail(
+                flog,
+                ("phixsdata",),
+                "cross section of the target channels with no level",
+                f"The target channels with no level of the upper ion hold {1.0 - matchedtotal / total:.2%} of the"
+                f" reduced cross section of level {lowerlevelid + 1}.",
+            )
+        for target, factor in combined.dropped:
+            log_detail(
+                flog,
+                ("phixsdata",),
+                "target removed by the cut",
+                f"The reduced cross sections from level {lowerlevelid + 1} to upper level {target + 1} sum to"
+                f" {factor:.4e} Mb. This is at most {PHIXS_TARGET_FRACTION_CUT:.0%} of the total."
+                " Another target has a larger sum, so the output drops this target.",
+            )
+        kepttargets = {target for target, _ in combined.fractions}
+        keptfactor = sum(factor for target, factor in combined.factors if target in kepttargets)
+        log_detail(
+            flog,
+            ("phixsdata",),
+            "targets after the cut",
+            f"Level {lowerlevelid + 1} keeps {len(combined.fractions):d} of {count_text(len(routes), 'target')}, with"
+            f" {keptfactor / matchedtotal:.2%} of the reduced cross section of its matched target channels.",
+        )
+        targetfractions[lowerlevelid] = combined.fractions
+        crosssections[lowerlevelid] = combined.table
+        nlevelswithtable += 1
+    if nlevelswithdata > 0 and nlevelswithtable == 0:
+        msg = (
+            "No target channel with a cross section matches a level of the upper ion. Thus no level of the lower ion"
+            " gets a cross section table. Select a handler for the upper ion that gives the J and the parity of each"
+            " level."
+        )
+        raise ValueError(msg)
 
 
 def reduce_phixs_tables[KeyType](
