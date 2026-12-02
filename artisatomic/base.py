@@ -197,6 +197,24 @@ def phixs_nu_cubed_tail[EnergyType: (float, npt.NDArray[np.float64])](
     return sigma_last * (energy_last / energy) ** 3
 
 
+# A transition this strong is an electric dipole (E1) line, whatever the level names say.
+# strength_asserts_e1() in output.py applies the cuts to the delta J rule. Below them, a line that
+# breaks the rule is a forbidden line. The source then gives the line a small strength, which
+# agrees with the label. The Kurucz reader uses min_f_asserts_e1 to find a label with a wrong parity.
+#
+# The two need their own values because they are not the same quantity. f has no units. A is a
+# rate in s-1 that spans many decades. Neither cut is a law of physics. A weak E1 line can lie
+# well below either cut (an intercombination line, or one between high levels). A strong magnetic
+# dipole (M1) or electric quadrupole (E2) line in a highly charged ion can lie above the A cut.
+#
+# The cuts lie where the two populations separate in these data sets. Forbidden lines end near
+# f ~ 1e-6 and A ~ 1e2 (the Co III data of Queen's University Belfast peaks at 14 s-1). The lines
+# that contradict their own J labels start at f = 7.8e-4 (F III's smallest), only eight times above
+# the cut. A mislabelled line weaker than that falls on the wrong side, and that is the accepted cost.
+min_f_asserts_e1 = 1e-4
+min_a_asserts_e1 = 1e5
+
+
 def transition_count_of_level(dftransitions: pl.DataFrame, levelcount: int) -> list[int]:
     """Count the transitions that touch each level, indexed by zero-based level id, for adata.txt.
 
