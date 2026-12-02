@@ -192,7 +192,7 @@ truthiness-test-of-none-union = "error"
 
 [tool.uv]
 # ty runs the command "uv workspace metadata" (see [tool.ty.project-manager]), and uv 0.12.3 is the
-# first uv with it. This minimum is the uv of the last lockfile update, which is later.
+# first uv with it. This minimum is later than 0.12.3 on purpose.
 required-version = ">=0.13.12"
 
 [tool.coverage.run]
