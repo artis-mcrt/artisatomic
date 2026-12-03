@@ -170,7 +170,7 @@ def match_hydrogenic_phixs(
     return photoionization_crosssections, photoionization_targetfractions, photoionization_thresholds_ev
 
 
-# The largest fraction of a target that combine_phixs_routes() leaves out of the target list of a level.
+# Every multi-route target of the CMFGEN test sets is above 3%, so the value only acts on the QUB Co data.
 PHIXS_TARGET_FRACTION_CUT = 0.02
 
 
@@ -178,12 +178,57 @@ class PhixsRoutes[TargetType](t.NamedTuple):
     """The one output table of a level and the targets of its routes, from combine_phixs_routes()."""
 
     table: npt.NDArray[np.float64]
-    # the kept targets with their fractions
+    # the kept targets with their fractions, and the open targets with their factors. A factor is
+    # the sum of a reduced table from combine_phixs_routes(), and the fraction before the cut from
+    # combine_phixs_routes_by_rate().
     fractions: list[tuple[TargetType, float]]
-    # the open targets with their fractions before the cut, which also sum to 1
     factors: list[tuple[TargetType, float]]
-    # the open targets that the cut removes, with their fractions before the cut
+    # the open targets that the cut removes, with their factors
     dropped: list[tuple[TargetType, float]]
+
+
+def combine_phixs_routes[TargetType](
+    routes: list[tuple[TargetType, npt.NDArray[np.float64]]], fractioncut: float = PHIXS_TARGET_FRACTION_CUT
+) -> PhixsRoutes[TargetType]:
+    """Combine the routes of one level into one table and the fractions of its targets.
+
+    Each route is a target and its reduced table. The output format carries one table for each
+    level. ARTIS reads that table at the ratio of the frequency to the edge of each target, then
+    applies the fraction of the target. The table is therefore the sum of the reduced tables.
+    Each reduced table is on the ratio grid of its own route, which is the grid that ARTIS reads
+    for that target. A target then gets its share of the total shape.
+
+    The factor of a target is the sum of the cross sections in its reduced table. A zero factor
+    means that the route is closed. The function keeps each target whose share of the total is
+    greater than fractioncut. It also keeps every target with the largest positive factor.
+
+    The sum is exact for routes of one shape. For routes of different shapes it spreads the
+    error over the targets, so no target gets a zero where its own route is open. With no open
+    route the table is zero and the fraction list is empty.
+    """
+    if not routes:
+        msg = "combine_phixs_routes() needs at least one route"
+        raise ValueError(msg)
+    openroutes = [(target, reduced, float(reduced.sum())) for target, reduced in routes if reduced.any()]
+    factors = [(target, factor) for target, _, factor in openroutes]
+    if not openroutes:
+        return PhixsRoutes(np.zeros_like(routes[0][1]), [], [], [])
+    factor_sum = sum(factor for _, factor in factors)
+    largest = max(factor for _, factor in factors)
+    keptroutes = [
+        (target, reduced, factor)
+        for target, reduced, factor in openroutes
+        if factor == largest or factor / factor_sum > fractioncut
+    ]
+    kepttargets = {target for target, _, _ in keptroutes}
+    keptfactor_sum = sum(factor for _, _, factor in keptroutes)
+    # a new array: the caller hands out the reduced tables, so this function must not mutate them
+    return PhixsRoutes(
+        np.sum([reduced for _, reduced, _ in keptroutes], axis=0),
+        [(target, factor / keptfactor_sum) for target, _, factor in keptroutes],
+        factors,
+        [(target, factor) for target, factor in factors if target not in kepttargets],
+    )
 
 
 def recombination_point_weights(
@@ -217,14 +262,18 @@ def recombination_point_weights(
     return weights
 
 
-def combine_phixs_routes[TargetType](
+def combine_phixs_routes_by_rate[TargetType](
     routes: list[tuple[TargetType, npt.NDArray[np.float64], float]],
     optimaltemperature: float,
     phixsnuincrement: float,
     interpolation: t.Literal["linear", "classic"],
     fractioncut: float = PHIXS_TARGET_FRACTION_CUT,
 ) -> PhixsRoutes[TargetType]:
-    """Combine the routes of one level into one table and the fractions of its targets.
+    """Combine the routes of one level into one table, so that each target keeps its recombination rate.
+
+    combine_phixs_routes() takes the fractions from the plain sums of the reduced tables. That
+    rule gives a target a wrong rate where the routes have different shapes. This rule keeps
+    the rate of each target near its edge, and the error goes to the frequencies far above it.
 
     Each route is a target, its reduced table, and its edge in Rydberg. The output format carries
     one table for each level. ARTIS reads that table at the ratio of the frequency to the edge of
@@ -245,7 +294,7 @@ def combine_phixs_routes[TargetType](
     With no open route the table is zero and the fraction list is empty.
     """
     if not routes:
-        msg = "combine_phixs_routes() needs at least one route"
+        msg = "combine_phixs_routes_by_rate() needs at least one route"
         raise ValueError(msg)
     openroutes = [(target, reduced, threshold_ryd) for target, reduced, threshold_ryd in routes if reduced.any()]
     if not openroutes:
