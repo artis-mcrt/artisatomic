@@ -56,7 +56,7 @@ from artisatomic.levelnames import lchars
 from artisatomic.levelnames import lchars_lower
 from artisatomic.levelnames import looks_like_eissner_config
 from artisatomic.levelnames import split_count_and_n
-from artisatomic.phixs import combine_phixs_routes
+from artisatomic.phixs import combine_phixs_routes_by_rate
 from artisatomic.phixs import PHIXS_TARGET_FRACTION_CUT
 from artisatomic.phixs import reduce_phixs_tables
 
@@ -926,11 +926,23 @@ def _fill_co2_phixs(
     photoionization_crosssections,
     photoionization_targetfractions,
 ) -> None:
-    """Fill the arrays with the QUB cross sections of Co II. The tables are for the CMFGEN levels of Co II."""
+    """Fill the arrays with the QUB cross sections of Co II. The tables are for the CMFGEN levels of Co II.
+
+    The routes of a level have different shapes, so combine_phixs_routes_by_rate() gives the
+    fractions. The file comment describes the rule of the plain sums, so the comment block of the
+    ion states the rule of this function.
+    """
     log_comment(
         flog,
         ("phixsdata",),
         f"The cross sections come from the files 1 to 8 in {path_in_data_folder(tyndall_co3_path, adasfolder)}.",
+    )
+    log_comment(
+        flog,
+        ("phixsdata",),
+        "The targets of this ion have a different rule from the file comment. The fraction of a target times the"
+        f" table of its level has the recombination integral of that target at T={args.optimaltemperature:g} K. The"
+        " target cut applies to these fractions, and not to the sums of the reduced tables.",
     )
     # the name of a cross section file is the level's number in the source data, which counts from one
     filenames = [tyndall_co3_path / f"{lowerlevelid + 1:d}.gz" for lowerlevelid in range(8)]
@@ -976,7 +988,7 @@ def _fill_co2_phixs(
             targetname = f"target{targetcolumn}"
             phixstable = photdata.filter(pl.col(targetname) > 0.0).select("energy", targetname).to_numpy()
             if len(phixstable) == 0:
-                # reduce_phixs_tables() gives zeros for an empty table, and combine_phixs_routes()
+                # reduce_phixs_tables() gives zeros for an empty table, and combine_phixs_routes_by_rate()
                 # then leaves the target out of the fractions
                 log_detail(
                     flog,
@@ -995,8 +1007,15 @@ def _fill_co2_phixs(
             interpolation=args.phixsinterpolation,
             label=f"{ion_label(atomic_number, ion_stage)} QUB level id {lowerlevelid}",
         )
-        combined = combine_phixs_routes(
-            [(targetcolumn - 1, reduced) for targetcolumn, reduced in reduced_phixs_dict.items()]
+        # the first energy of a table is the edge of its route. A closed route has no edge.
+        combined = combine_phixs_routes_by_rate(
+            [
+                (targetcolumn - 1, reduced, float(phixstables[targetcolumn][0, 0]) if reduced.any() else 0.0)
+                for targetcolumn, reduced in reduced_phixs_dict.items()
+            ],
+            args.optimaltemperature,
+            args.phixsnuincrement,
+            args.phixsinterpolation,
         )
         if not combined.fractions:
             # the code assigns nothing for this level, so write_phixs_data() will skip it
@@ -1007,14 +1026,14 @@ def _fill_co2_phixs(
                 f"WARNING: level {lowerlevelid + 1} has a zero cross section to each target, so it gets no table.",
             )
             continue
-        for target, factor in combined.dropped:
+        for target, fraction in combined.dropped:
             log_detail(
                 flog,
                 ("phixsdata",),
                 "target removed by the cut",
-                f"The reduced cross sections from level {lowerlevelid + 1} to upper level {target + 1} sum to"
-                f" {factor:.4e} Mb. This is at most {PHIXS_TARGET_FRACTION_CUT:.0%} of the total."
-                " Another target has a larger sum, so the output drops this target.",
+                f"The fraction of the upper level {target + 1} in the cross section of level {lowerlevelid + 1} is"
+                f" {fraction:.2%}. This is at most {PHIXS_TARGET_FRACTION_CUT:.0%}. Another target has a larger"
+                " fraction, so the output drops this target.",
             )
 
         photoionization_targetfractions[lowerlevelid] = combined.fractions
