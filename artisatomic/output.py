@@ -156,9 +156,13 @@ T={optimaltemperature} K (option -optimaltemperature). The integral of that rate
 threshold to the last frequency of the table, as in ARTIS. In classic mode, the last value of a
 table is the average over one step above the last frequency, where ARTIS uses that value.
 {hydrogenicrule}
-For each target of a level, artisatomic sums the cross sections in the reduced table for that target.
-It keeps each target whose sum is more than {targetcut:.0%} of the total for the level.
-It also keeps every target with the largest positive sum. The fractions of the targets it keeps sum to 1.
+A level with more than one target has one table, with the shape of the sum of the reduced tables of
+its targets. fraction times the table has the integral of that recombination rate that the reduced
+table of the target has. The recombination rate from each target thus stays constant. The shape of
+the cross section of a target can be different from the data source, most of all far above its
+threshold. artisatomic leaves out each target with a fraction of {targetcut:.0%} or less, but it keeps
+every target with the largest fraction. It then makes the table and the fractions again from the
+targets that stay. The fractions of a target list sum to 1.
 A target can be a term of the data source. Its levels share its fraction in proportion to their
 statistical weights, so a level can receive less than {targetcut:.0%}.
 """

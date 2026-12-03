@@ -995,8 +995,15 @@ def _fill_co2_phixs(
             interpolation=args.phixsinterpolation,
             label=f"{ion_label(atomic_number, ion_stage)} QUB level id {lowerlevelid}",
         )
+        # the first energy of a table is the edge of its route. A closed route has no edge.
         combined = combine_phixs_routes(
-            [(targetcolumn - 1, reduced) for targetcolumn, reduced in reduced_phixs_dict.items()]
+            [
+                (targetcolumn - 1, reduced, float(phixstables[targetcolumn][0, 0]) if reduced.any() else 0.0)
+                for targetcolumn, reduced in reduced_phixs_dict.items()
+            ],
+            args.optimaltemperature,
+            args.phixsnuincrement,
+            args.phixsinterpolation,
         )
         if not combined.fractions:
             # the code assigns nothing for this level, so write_phixs_data() will skip it
@@ -1007,14 +1014,14 @@ def _fill_co2_phixs(
                 f"WARNING: level {lowerlevelid + 1} has a zero cross section to each target, so it gets no table.",
             )
             continue
-        for target, factor in combined.dropped:
+        for target, fraction in combined.dropped:
             log_detail(
                 flog,
                 ("phixsdata",),
                 "target removed by the cut",
-                f"The reduced cross sections from level {lowerlevelid + 1} to upper level {target + 1} sum to"
-                f" {factor:.4e} Mb. This is at most {PHIXS_TARGET_FRACTION_CUT:.0%} of the total."
-                " Another target has a larger sum, so the output drops this target.",
+                f"The fraction of the upper level {target + 1} in the cross section of level {lowerlevelid + 1} is"
+                f" {fraction:.2%}. This is at most {PHIXS_TARGET_FRACTION_CUT:.0%}. Another target has a larger"
+                " fraction, so the output drops this target.",
             )
 
         photoionization_targetfractions[lowerlevelid] = combined.fractions

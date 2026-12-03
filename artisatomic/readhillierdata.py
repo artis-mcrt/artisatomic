@@ -1901,7 +1901,7 @@ def read_phixs_tables(atomic_number, ion_stage, dfenergy_levels: pl.DataFrame, a
         levelnames=levelnames,
         fit_grid_end=fit_grid_end,
     )
-    # the sum of the reduced tables of the routes of each level, and the fraction of each target
+    # the one table of the routes of each level, and the fraction of each target
     reduced_phixs_dict: dict[str, np.ndarray] = {}
     phixs_targetconfigfractions_of_levelname: dict[str, list[tuple[str, float]]] = {}
     num_levelnames_with_zero_crosssection = 0
@@ -1928,11 +1928,11 @@ def read_phixs_tables(atomic_number, ion_stage, dfenergy_levels: pl.DataFrame, a
             if len({lambdaangstroms[levelindex] for levelindex in levelindices}) > 1
         )
 
-    # every route of each name: (file number, reduced table)
-    routes_of_levelname: defaultdict[str, list[tuple[int, np.ndarray]]] = defaultdict(list)
+    # every route of each name: (file number, reduced table, edge in Rydberg)
+    routes_of_levelname: defaultdict[str, list[tuple[int, np.ndarray, float]]] = defaultdict(list)
     # Every route of the levels of a name in names_by_level. The key is the name and Lam(A) of the level. The
     # levels of a name with one Lam(A) have one edge in each file, so they share one downsample.
-    routes_of_edge: defaultdict[tuple[str, float], list[tuple[int, np.ndarray]]] = defaultdict(list)
+    routes_of_edge: defaultdict[tuple[str, float], list[tuple[int, np.ndarray, float]]] = defaultdict(list)
     for filenum, photfilename in enumerate(photfilenames):
         tables: dict[str | tuple[str, float], np.ndarray] = {
             (lowerlevelname, lambdaangstroms[levelindex]): table
@@ -1958,27 +1958,34 @@ def read_phixs_tables(atomic_number, ion_stage, dfenergy_levels: pl.DataFrame, a
             label=f"{ion_label(atomic_number, ion_stage)} {photfilename}",
         )
         for key, reduced_phixstable in reduced_tables.items():
+            # the downsample reads the first energy of a table as the edge of the route
+            route = (filenum, reduced_phixstable, float(tables[key][0][0]))
             if isinstance(key, str):
-                routes_of_levelname[key].append((filenum, reduced_phixstable))
+                routes_of_levelname[key].append(route)
             else:
-                routes_of_edge[key].append((filenum, reduced_phixstable))
+                routes_of_edge[key].append(route)
 
     def combine_routes(
-        label: str, routes: list[tuple[int, np.ndarray]]
+        label: str, routes: list[tuple[int, np.ndarray, float]]
     ) -> tuple[np.ndarray, list[tuple[str, float]]] | None:
         """Combine the routes of one level or one name, and log them. Give None for a table that is zero everywhere."""
-        combined = combine_phixs_routes([(reader.phixstargets[filenum], reduced) for filenum, reduced in routes])
+        combined = combine_phixs_routes(
+            [(reader.phixstargets[filenum], reduced, edge_ryd) for filenum, reduced, edge_ryd in routes],
+            args.optimaltemperature,
+            args.phixsnuincrement,
+            args.phixsinterpolation,
+        )
         if not combined.fractions:
             log_and_print(flog, f"WARNING: every cross section point of {label} is zero, so its levels get no table.")
             return None
         if len(combined.factors) > 1:
-            factortext = ", ".join(f"{target}: {factor:.4e} Mb" for target, factor in combined.factors)
+            factortext = ", ".join(f"{target}: {fraction:.2%}" for target, fraction in combined.factors)
             log_detail(
                 flog,
                 ("phixsdata",),
                 "level with more than one route",
                 f"{label} has a cross section table in {len(combined.factors)} photoionisation files."
-                f" The sums of the reduced tables are {factortext}.",
+                f" The fractions of the targets before the cut are {factortext}.",
             )
             # a kind of its own, so that the comment block shows a dropped target also when the
             # first level with more than one route drops none
@@ -1987,8 +1994,8 @@ def read_phixs_tables(atomic_number, ion_stage, dfenergy_levels: pl.DataFrame, a
                     flog,
                     ("phixsdata",),
                     "target removed by the cut",
-                    f"The output drops the target {target} of {label}. Its sum is at most"
-                    f" {PHIXS_TARGET_FRACTION_CUT:.0%} of the total. Another target has a larger sum.",
+                    f"The output drops the target {target} of {label}. Its fraction is at most"
+                    f" {PHIXS_TARGET_FRACTION_CUT:.0%}. Another target has a larger fraction.",
                 )
         return combined.table, combined.fractions
 
