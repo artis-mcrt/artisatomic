@@ -159,6 +159,7 @@ table is the average over one step above the last frequency, where ARTIS uses th
 For each target of a level, artisatomic sums the cross sections in the reduced table for that target.
 It keeps each target whose sum is more than {targetcut:.0%} of the total for the level.
 It also keeps every target with the largest positive sum. The fractions of the targets it keeps sum to 1.
+The comment block of an ion states the rule for its targets if that rule is different.
 A target can be a term of the data source. Its levels share its fraction in proportion to their
 statistical weights, so a level can receive less than {targetcut:.0%}.
 """
