@@ -82,10 +82,10 @@ def phixs_args(**overrides: t.Any) -> argparse.Namespace:
 
 
 def artis_recombination_integral(values: np.ndarray, threshold_ryd: float, args: argparse.Namespace) -> float:
-    """Integrate x^2 exp(-h nu_edge (x - 1) / k T) times the cross section function of ARTIS, from the edge to the last point.
+    """Integrate x^2 exp(-h nu_threshold (x - 1) / k T) times the cross section function of ARTIS, from the threshold to the last point.
 
-    The function uses a quadrature rule and no helper of the package, so it is a check of
-    phixs.recombination_point_weights().
+    The function uses the grid and the constants of the package, and a quadrature rule. It calls
+    nothing of phixs.py, so it is a check of phixs.recombination_point_weights().
     """
     x = output_xgrid(len(values), args.phixsnuincrement)[:-1]
     nodes, nodeweights = np.polynomial.legendre.leggauss(16)
@@ -105,28 +105,34 @@ def expected_route_merge(
     thresholds_ryd: list[float],
     args: argparse.Namespace,
     fractioncut: float = PHIXS_TARGET_FRACTION_CUT,
-) -> tuple[list[int], np.ndarray, np.ndarray]:
-    """Give the kept routes, their fractions and the table that combine_phixs_routes_by_rate() must give for open routes.
+) -> tuple[list[int], np.ndarray, np.ndarray, dict[int, float]]:
+    """Give the result that combine_phixs_routes_by_rate() must give for open routes with a recombination integral.
 
-    The fraction of a target times the table has the recombination integral of the reduced
-    table of the target. The cut applies to the fractions with each route in the table.
+    The result is the kept routes, their fractions, the table, and the fraction of each dropped
+    route when the cut removed it. The fraction of a target times the table has the recombination
+    integral of the reduced table of the target. The cut repeats until each fraction is above it.
     """
     integrals = [
         artis_recombination_integral(table, threshold, args)
         for table, threshold in zip(reduced, thresholds_ryd, strict=True)
     ]
-
-    def fractions_and_table(indices: list[int]) -> tuple[np.ndarray, np.ndarray]:
-        shape = np.sum([reduced[index] for index in indices], axis=0)
-        fractions = np.array(
-            [integrals[index] / artis_recombination_integral(shape, thresholds_ryd[index], args) for index in indices]
+    kept = list(range(len(reduced)))
+    dropped: dict[int, float] = {}
+    while True:
+        shape = np.sum([reduced[index] for index in kept], axis=0)
+        raw = np.array(
+            [integrals[index] / artis_recombination_integral(shape, thresholds_ryd[index], args) for index in kept]
         )
-        return fractions / fractions.sum(), shape * fractions.sum()
-
-    shares, _ = fractions_and_table(list(range(len(reduced))))
-    kept = [index for index, share in enumerate(shares) if share == shares.max() or share > fractioncut]
-    fractions, table = fractions_and_table(kept)
-    return kept, fractions, table
+        fractions = raw / raw.sum()
+        below = {
+            index: float(fraction)
+            for index, fraction in zip(kept, fractions, strict=True)
+            if fraction < fractions.max() and fraction <= fractioncut
+        }
+        if not below:
+            return kept, fractions, shape * raw.sum(), dropped
+        dropped |= below
+        kept = [index for index in kept if index not in below]
 
 
 def upsilon_dict(dfupsilon: pl.DataFrame) -> dict[tuple[int, int], float]:
@@ -2817,23 +2823,35 @@ def merge_routes_by_rate(routes, args, fractioncut: float = PHIXS_TARGET_FRACTIO
     )
 
 
-@pytest.mark.parametrize("interpolation", ["linear", "classic"])
+# the default options, and values that are different from each default
+phixs_option_sets: list[dict[str, t.Any]] = [
+    {},
+    {"phixsinterpolation": "classic"},
+    {"optimaltemperature": 20000, "phixsnuincrement": 0.05, "nphixspoints": 60},
+    {"phixsinterpolation": "classic", "optimaltemperature": 3000, "phixsnuincrement": 0.02, "nphixspoints": 150},
+]
+
+
+@pytest.mark.parametrize("overrides", phixs_option_sets)
 @pytest.mark.parametrize("threshold", [0.1, 1.0, 10.0])
-def test_recombination_point_weights_give_the_integral_of_the_source(interpolation, threshold):
+def test_recombination_point_weights_give_the_integral_of_the_source(overrides, threshold):
     """The weights times a reduced table give the recombination integral of the source table.
 
-    The source has a narrow resonance and a power-law tail. The integral goes from the edge to
-    the last output point, as in ARTIS. In classic mode, the last point has no weight.
+    The source has a narrow resonance and a power-law tail. The integral goes from the threshold
+    to the last output point, as in ARTIS. In classic mode, the last point has no weight.
     """
-    args = phixs_args(phixsinterpolation=interpolation)
+    args = phixs_args(**overrides)
+    interpolation = args.phixsinterpolation
     xgrid = output_xgrid(args.nphixspoints, args.phixsnuincrement)
+    assert xgrid[-2] < 5.0
     x = np.unique(np.r_[np.linspace(1, 5.0, 1001), 1.005, 1.006, 1.007])
     sigma = x**-3 + 100 * np.maximum(0, 1 - np.abs((x - 1.006) / 0.001))
     reduced = reduce_phixs_tables_worker(
         args.optimaltemperature, xgrid, np.column_stack((threshold * x, sigma)), interpolation=interpolation
     )
     weights = recombination_point_weights(xgrid, threshold, args.optimaltemperature, interpolation)
-    # the weight of a high point can underflow to zero for a high edge
+    assert len(weights) == args.nphixspoints
+    # the weight of a high point can underflow to zero for a high threshold
     assert weights[0] > 0.0
     assert np.all(weights >= 0.0)
     if interpolation == "classic":
@@ -2851,12 +2869,12 @@ def test_recombination_point_weights_give_the_integral_of_the_source(interpolati
     assert weights @ reduced == pytest.approx(expected, rel=1e-6)
 
 
-@pytest.mark.parametrize("interpolation", ["linear", "classic"])
-def test_combine_phixs_routes_by_rate(interpolation):
+@pytest.mark.parametrize("overrides", phixs_option_sets)
+def test_combine_phixs_routes_by_rate(overrides):
     """Each target that stays keeps the recombination integral of its route, and the fractions sum to 1."""
-    args = phixs_args(phixsinterpolation=interpolation)
+    args = phixs_args(**overrides)
     x = output_xgrid(args.nphixspoints, args.phixsnuincrement)[:-1]
-    # a peak at the edge, a broad route that is small at the edge, and a faint route
+    # a peak at the threshold, a broad route that is small at the threshold, and a faint route
     peak = 5.0 * np.exp(-(x - 1.0) / 0.05) + 0.1
     broad = 0.2 + 2.0 * (1.0 - np.exp(-(x - 1.0) / 0.5))
     faint = 0.001 * x**-3
@@ -2864,64 +2882,112 @@ def test_combine_phixs_routes_by_rate(interpolation):
     routes = [("a", peak, 1.2), ("b", broad, 1.5), ("c", faint, 1.3), ("d", closed, 0.0)]
     combined = merge_routes_by_rate(routes, args)
     assert [target for target, _ in combined.fractions] == ["a", "b"]
-    assert [target for target, _ in combined.factors] == ["a", "b", "c"]
-    assert [target for target, _ in combined.dropped] == ["c"]
     assert sum(fraction for _, fraction in combined.fractions) == pytest.approx(1.0)
-    kept, expected_fractions, expected_table = expected_route_merge([peak, broad, faint], [1.2, 1.5, 1.3], args)
+    kept, expected_fractions, expected_table, expected_dropped = expected_route_merge(
+        [peak, broad, faint], [1.2, 1.5, 1.3], args
+    )
     assert kept == [0, 1]
     assert [fraction for _, fraction in combined.fractions] == pytest.approx(expected_fractions)
     np.testing.assert_allclose(combined.table, expected_table)
-    for (_, fraction), (_, reduced, threshold) in zip(combined.fractions, routes, strict=False):
+    # the value of a dropped target is its fraction when the cut removed it
+    assert 0.0 < expected_dropped[2] <= PHIXS_TARGET_FRACTION_CUT
+    assert combined.dropped == [("c", pytest.approx(expected_dropped[2]))]
+    for (_, fraction), (_, reduced, threshold) in zip(combined.fractions, routes[:2], strict=True):
         assert artis_recombination_integral(fraction * combined.table, threshold, args) == pytest.approx(
             artis_recombination_integral(reduced, threshold, args)
         )
-    # The plain sums give the broad route 90% of the cross section. The peak has most of the
-    # recombination integral.
-    assert broad.sum() / (peak.sum() + broad.sum()) == pytest.approx(0.898, abs=1e-3)
-    assert dict(combined.fractions)["a"] > 0.6
+    # The plain sums give the broad route most of the cross section. The peak has a larger share
+    # of the recombination integral.
+    assert broad.sum() / (peak.sum() + broad.sum()) > 0.8
+    assert dict(combined.fractions)["a"] > 2.0 * peak.sum() / (peak.sum() + broad.sum())
     # the input tables stay as they were
     np.testing.assert_array_equal(closed, np.zeros_like(x))
     assert peak[0] == pytest.approx(5.1)
 
-    # one route gives its reduced table with no change, and the fraction 1
-    combined = merge_routes_by_rate([("a", peak, 1.2)], args)
-    assert combined.fractions == [("a", 1.0)]
-    np.testing.assert_array_equal(combined.table, peak)
+    # One route gives its reduced table with no change, and the fraction 1. A view with a different
+    # memory alignment can round a dot product differently, so the test uses such a view also.
+    padded = np.zeros(len(peak) + 3)
+    view = padded[1 : 1 + len(peak)]
+    view[:] = peak
+    for onetable in (peak, view):
+        combined = merge_routes_by_rate([("a", onetable, 1.2)], args)
+        assert combined.fractions == [("a", 1.0)]
+        assert combined.dropped == []
+        np.testing.assert_array_equal(combined.table, peak)
+        assert not np.shares_memory(combined.table, onetable)
     # a target that the cut removes does not change the table of the one target that stays
-    combined = merge_routes_by_rate([("a", peak, 1.2), ("c", faint, 1.3)], args)
+    combined = merge_routes_by_rate([("a", view, 1.2), ("c", faint, 1.3)], args)
     assert combined.fractions == [("a", 1.0)]
     np.testing.assert_array_equal(combined.table, peak)
 
-    # routes of one shape give the sum of the tables and the shares of the amplitudes, at each edge
+    # routes of one shape give the sum of the tables and the shares of the amplitudes, at each threshold
     combined = merge_routes_by_rate([("a", 3.0 * peak, 0.5), ("b", peak, 2.0)], args)
     assert [fraction for _, fraction in combined.fractions] == pytest.approx([0.75, 0.25])
     np.testing.assert_allclose(combined.table, 4.0 * peak)
 
-    # The weaker route has exactly the share of the cut, so it goes. Only the first point is open.
+    # Two routes have exactly the fraction of the cut, so they go. Only the first point is open, and
+    # the amplitudes are powers of two, so each product and each quotient is exact.
     edgeonly = np.zeros_like(x)
     edgeonly[0] = 1.0
-    combined = merge_routes_by_rate([("a", 3.0 * edgeonly, 1.0), ("b", edgeonly, 1.0)], args, fractioncut=0.25)
+    exactroutes = [("a", 2.0 * edgeonly, 1.0), ("b", edgeonly, 1.0), ("c", edgeonly, 1.0)]
+    combined = merge_routes_by_rate(exactroutes, args, fractioncut=0.25)
     assert combined.fractions == [("a", 1.0)]
-    assert [target for target, _ in combined.dropped] == ["b"]
-    np.testing.assert_array_equal(combined.table, 3.0 * edgeonly)
+    assert combined.dropped == [("b", 0.25), ("c", 0.25)]
+    np.testing.assert_array_equal(combined.table, 2.0 * edgeonly)
+    # with a cut below that fraction, each of the three stays
+    combined = merge_routes_by_rate(exactroutes, args, fractioncut=0.2)
+    assert combined.fractions == [("a", 0.5), ("b", 0.25), ("c", 0.25)]
+    assert combined.dropped == []
+    np.testing.assert_array_equal(combined.table, 4.0 * edgeonly)
 
-    # each of 50 equal targets stays, because each has the largest integral
+    # each of 50 equal targets stays, because each has the largest fraction
     combined = merge_routes_by_rate([(target, edgeonly, 1.0) for target in range(50)], args)
     assert [target for target, _ in combined.fractions] == list(range(50))
     assert [fraction for _, fraction in combined.fractions] == pytest.approx([0.02] * 50)
     assert combined.dropped == []
     np.testing.assert_allclose(combined.table, 50 * edgeonly)
 
-    # Each route is open only where the weight underflows to zero. The plain sums then give the fractions.
+    # The cut repeats. The route C opens far above its threshold, so it goes first. The fraction of
+    # B is above the cut with C in the table, and below the cut with no C.
+    ones = np.ones_like(x)
+    step = 2.0 * (x >= 2.0)
+    tables, thresholds = [ones, 0.015 * ones, step], [0.05, 5.0, 5.0]
+    combined = merge_routes_by_rate(list(zip("ABC", tables, thresholds, strict=True)), args)
+    kept, expected_fractions, expected_table, expected_dropped = expected_route_merge(tables, thresholds, args)
+    assert [target for target, _ in combined.fractions] == ["ABC"[index] for index in kept]
+    assert [fraction for _, fraction in combined.fractions] == pytest.approx(expected_fractions)
+    np.testing.assert_allclose(combined.table, expected_table)
+    assert combined.dropped == [
+        ("ABC"[index], pytest.approx(value)) for index, value in sorted(expected_dropped.items())
+    ]
+    assert all(fraction > PHIXS_TARGET_FRACTION_CUT for _, fraction in combined.fractions)
+    if not overrides:
+        assert combined.fractions == [("A", 1.0)]
+        assert combined.dropped == [("B", pytest.approx(0.014778, abs=1e-6)), ("C", pytest.approx(0.0, abs=1e-12))]
+
+    # A route with a cross section only at points with a weight of zero has a recombination integral
+    # of zero. It goes, although its table is the larger one. The weight underflows for a threshold of 1e6 Ryd.
     lastonly = np.zeros_like(x)
     lastonly[-2] = 1.0
+    combined = merge_routes_by_rate([("a", lastonly, 1.0), ("b", 3.0 * lastonly, 1e6)], args)
+    assert combined.fractions == [("a", 1.0)]
+    assert combined.dropped == [("b", 0.0)]
+    np.testing.assert_array_equal(combined.table, lastonly)
+    # if each open route has an integral of zero, the plain sums give the fractions
     combined = merge_routes_by_rate([("a", 3.0 * lastonly, 1e6), ("b", lastonly, 1e6)], args)
     assert combined.fractions == [("a", 0.75), ("b", 0.25)]
     np.testing.assert_array_equal(combined.table, 4.0 * lastonly)
+    # In classic mode the last point has no weight, so this case also takes the plain sums there.
+    finalonly = np.zeros_like(x)
+    finalonly[-1] = 1.0
+    combined = merge_routes_by_rate([("a", 3.0 * finalonly, 1.0), ("b", finalonly, 1.0)], args)
+    assert [fraction for _, fraction in combined.fractions] == pytest.approx([0.75, 0.25])
+    np.testing.assert_allclose(combined.table, 4.0 * finalonly)
 
     # no open route gives a zero table and no target
     combined = merge_routes_by_rate([("a", closed, 0.0)], args)
     assert combined.fractions == []
+    assert combined.dropped == []
     np.testing.assert_array_equal(combined.table, closed)
     with pytest.raises(ValueError, match="at least one route"):
         merge_routes_by_rate([], args)
@@ -7929,60 +7995,77 @@ def test_qub_co2_level_with_no_positive_cross_section_gets_no_table(tmp_path, mo
         " (the first of 4 such lines in the log file)"
     ) in flog.comments["phixsdata"]
     assert "The cross sections of level 3 come from atomic-data-adas/co_tyndall/3." in stream.getvalue()
-    assert any(
-        line.startswith("The targets of this ion have a different rule from the file comment.")
-        for line in flog.comments["phixsdata"]
-    )
+    assert (
+        "The targets of this ion have a different rule from the file comment. A level has one table, with the shape"
+        " of the sum of the reduced tables of its targets. The fraction of a target times that table keeps the"
+        " recombination rate from the target, at the temperature T of the file comment. The target cut removes a"
+        " target by its fraction, and not by the sum of its reduced table."
+    ) in flog.comments["phixsdata"]
 
 
-def test_qub_co2_targets_keep_their_recombination_integrals(tmp_path, monkeypatch):
+@pytest.mark.parametrize("overrides", phixs_option_sets)
+def test_qub_co2_targets_keep_their_recombination_integrals(tmp_path, monkeypatch, overrides):
     """Each target of a Co II level keeps the recombination integral of its column, where the columns have different shapes.
 
-    The first target column has a peak at its edge. The second column opens 0.05 Ryd higher and
-    is broad. The plain sums give the second target 90% of the cross section.
+    The first target column has a peak at its threshold. The second column opens 0.05 Ryd higher
+    and is broad, and the plain sums give it most of the cross section. The third column is weak,
+    so the cut removes its target. The reader must give each option of the run to the merge.
     """
     import gzip
 
     energies = np.linspace(0.6, 3.0, 2001)
     peak = 5.0 * np.exp(-(energies - 0.6) / 0.03) + 0.1
     broad = np.where(energies < 0.65, 0.0, 0.2 + 2.0 * (1.0 - np.exp(-(energies - 0.65) / 0.3)))
+    weak = 0.004 * (0.6 / energies) ** 3
     rows = [
-        " ".join(f"{value:.6e}" for value in (energy, a, b, 0.0, 0.0))
-        for energy, a, b in zip(energies, peak, broad, strict=True)
+        " ".join(f"{value:.6e}" for value in (energy, a, b, c, 0.0))
+        for energy, a, b, c in zip(energies, peak, broad, weak, strict=True)
     ]
     for levelnumber in range(1, 9):
         with gzip.open(tmp_path / f"{levelnumber}.gz", "wt", encoding="utf-8") as fout:
             fout.write("\n".join(rows) + "\n")
     monkeypatch.setattr(readadasdata, "tyndall_co3_path", tmp_path)
 
-    args = phixs_args()
+    args = phixs_args(**overrides)
     crosssections = np.zeros((8, args.nphixspoints))
     targetfractions: list[list[tuple[int, float]]] = [[] for _ in range(8)]
+    flog = IonLog(io.StringIO())
     with contextlib.redirect_stdout(io.StringIO()):
-        readadasdata._fill_co2_phixs(27, 2, 8, args, io.StringIO(), crosssections, targetfractions)  # ruff: ignore[private-member-access]
+        readadasdata._fill_co2_phixs(27, 2, 8, args, flog, crosssections, targetfractions)  # ruff: ignore[private-member-access]
 
     # the reduced table of each column, with the values that the reader reads from the files
     xgrid = output_xgrid(args.nphixspoints, args.phixsnuincrement)
     printed = np.array([[float(field) for field in row.split()] for row in rows])
-    tables = [printed[printed[:, column] > 0.0][:, [0, column]] for column in (1, 2)]
+    tables = [printed[printed[:, column] > 0.0][:, [0, column]] for column in (1, 2, 3)]
     thresholds = [float(table[0, 0]) for table in tables]
-    assert thresholds == pytest.approx([0.6, 0.65], abs=2e-3)
-    reduced = [reduce_phixs_tables_worker(args.optimaltemperature, xgrid, table) for table in tables]
-    assert reduced[1].sum() / (reduced[0].sum() + reduced[1].sum()) == pytest.approx(0.90, abs=0.01)
+    assert thresholds == pytest.approx([0.6, 0.65, 0.6], abs=2e-3)
+    reduced = [
+        reduce_phixs_tables_worker(args.optimaltemperature, xgrid, table, interpolation=args.phixsinterpolation)
+        for table in tables
+    ]
+    assert reduced[1].sum() > 2.0 * reduced[0].sum()
 
-    kept, expected_fractions, expected_table = expected_route_merge(reduced, thresholds, args)
+    kept, expected_fractions, expected_table, expected_dropped = expected_route_merge(reduced, thresholds, args)
     assert kept == [0, 1]
+    assert list(expected_dropped) == [2]
     for levelid in range(8):
         assert [target for target, _ in targetfractions[levelid]] == [0, 1]
         fractions = [fraction for _, fraction in targetfractions[levelid]]
         assert fractions == pytest.approx(expected_fractions)
         np.testing.assert_allclose(crosssections[levelid], expected_table)
-        for fraction, table, threshold in zip(fractions, reduced, thresholds, strict=True):
+        for fraction, table, threshold in zip(fractions, reduced, thresholds, strict=False):
             assert artis_recombination_integral(fraction * crosssections[levelid], threshold, args) == pytest.approx(
                 artis_recombination_integral(table, threshold, args)
             )
-    # the target with the peak at its edge has the larger fraction
-    assert targetfractions[0][0][1] > 0.5
+    # the target with the peak at its threshold has more than two times its share of the plain sums
+    assert targetfractions[0][0][1] > 2.0 * reduced[0].sum() / (reduced[0].sum() + reduced[1].sum())
+    # the comment block gives the fraction that the dropped target had
+    assert (
+        f"The output drops the upper level 3 as a target of level 1. Its fraction before the cut is"
+        f" {expected_dropped[2]:.2%}, which is at most 2%. Another target has a larger fraction."
+        " (the first of 8 such lines in the log file)"
+    ) in flog.comments["phixsdata"]
+    assert 0.0005 < expected_dropped[2] <= PHIXS_TARGET_FRACTION_CUT
 
 
 def test_qub_co2_negative_cross_section_stops_the_run(tmp_path, monkeypatch):
