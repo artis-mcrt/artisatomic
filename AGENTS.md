@@ -45,7 +45,9 @@ Python 3.15 uv builds h5py from source, which needs an HDF5 library. With Python
 a wheel: `uv sync --frozen --python 3.14 --extra hdf5`. The type checkers pass without the
 extra, because `makerecombratefile.py` imports ChiantiPy through `importlib.import_module()`.
 
-Some readers require large external data sets. The `atomic-data-*` directories contain download scripts (for example `atomic-data-hillier/setup_cmfgen_data.sh`) but not the data itself. Run the applicable script before you run tests that read that data. The Kurucz, ADAS, MONS and Floers+25 tests read committed samples. The full test suite therefore needs the CMFGEN download, the JPLT download (`atomic-data-tanaka-jplt/setup_jplt_data.sh`) and the extracted Floers+25 sample (`tar -xJf testdata.tar.xz` in `atomic-data-floers25`). Without the JPLT download, the two tests of the full Gd II and Nd II files skip. The charge transfer source files in `atomic-data-chargetransfer` are small and tracked.
+Some readers require large external data sets. The `atomic-data-*` directories contain download scripts (for example `atomic-data-hillier/setup_cmfgen_data.sh`) but not the data itself. Run the applicable script before you run tests that read that data.
+
+The Kurucz, ADAS, MONS and Floers+25 tests read committed samples. The full test suite therefore needs the CMFGEN download, the JPLT download (`atomic-data-tanaka-jplt/setup_jplt_data.sh`) and the extracted Floers+25 sample (`tar -xJf testdata.tar.xz` in `atomic-data-floers25`). Without the JPLT download, the two tests of the full Gd II and Nd II files skip. The charge transfer source files in `atomic-data-chargetransfer` are small and tracked.
 
 ## Commands
 

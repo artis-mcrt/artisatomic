@@ -231,7 +231,7 @@ def read_levels_and_transitions(atomic_number, ion_stage, flog):
             )
             raise ValueError(msg)
 
-    # the numbers of the file: the correction must not hide a transition list with wrong level numbers
+    # before the correction, which must not hide a transition list with wrong file indices
     check_wavelengths_against_levels(dftransitions, dflevels, filename)
 
     # a row that repeats the levels, the wavelength and g_u*A of an earlier row is the same line two
@@ -293,9 +293,10 @@ wavelength_fit_constant_percm = 0.06
 wavelength_unit_nm = 0.001
 # with fewer rows whose levels obey the rules, the factor between the wave numbers and the energies stays 1
 min_rows_for_wavelength_scale = 100
-# A level can replace a named level only if it is this near to it [cm^-1]. Without the limit, each
-# replacement in the 14 files is less than 0.36 cm^-1 from the named level, except two in Dy II.
-# These two levels are 5741 cm^-1 away and fit the wavelength by chance.
+# A level can replace a named level only if it is this near to it [cm^-1]. Each new level in the
+# 14 files is less than 0.36 cm^-1 from the named level. A level farther away fits the wavelength
+# by chance, for example a level on the other side of the partner level. Without the limit, 37
+# rows get such a level, and 3107 rows that now get a new level have more than one candidate.
 replacement_level_limit_percm = 1.0
 
 
@@ -315,19 +316,20 @@ def correct_level_assignments(dftransitions: pl.DataFrame, dflevels: pl.DataFram
     one named level is wrong. It is less than 0.4 cm^-1 from the correct level, but its parity or
     its J is different.
 
-    For such a row, the function looks for a level that can replace one of the two named levels.
-    The new pair must obey the selection rules, and its energy difference must fit the wavelength.
-    The new level must also be within replacement_level_limit_percm of the level that it replaces.
-    If exactly one level does that, the row gets that level. With more than one level, the
-    assignment is ambiguous, and with none it is unresolved. Such a row keeps its two levels.
+    For such a row, the function looks for candidates. A candidate is a level that can replace
+    one of the two named levels. The new pair must obey the selection rules, and its energy
+    difference must fit the wavelength. A candidate must also be within
+    replacement_level_limit_percm of the level that it replaces. With exactly one candidate, the
+    row gets that level. With more than one (ambiguous) or with none (unresolved), the row keeps
+    its two levels.
 
     The named level and the correct level are near, so the wavelength often fits the named pair
     also. The selection rules then decide. The function examines only the rows that break a rule.
 
     The caller computes A before this step, from the weight of the upper level that the file
-    names. In each row with a new upper level, g_l*f and g_u*A differ by the ratio of the new
-    weight to the named weight. In each row with a new lower level, they agree. So the file
-    multiplied A by the weight of the named upper level, also where that level is wrong.
+    names. In 99.99% of the rows with a new upper level, g_l*f and g_u*A differ by the ratio of
+    the new weight to the named weight. In 99.8% of the rows with a new lower level, they agree.
+    So the file multiplied A by the weight of the named upper level, also where that level is wrong.
 
     The energy differences of the levels are larger than the wave numbers of the wavelengths by a
     constant factor. The factor is 1 + 5.5e-6 in Gd II and in Nd II. The function takes the factor
@@ -401,10 +403,9 @@ def correct_level_assignments(dftransitions: pl.DataFrame, dflevels: pl.DataFram
             distance = abs(energy[newsecond[0]] - energy[levelsecond])
             second[row] = newsecond[0]
         if not firstcorrection:
-            newpair = sorted((int(first[row]), int(second[row])), reverse=True)
             firstcorrection = (
-                f" The first is the row {levelfirst + 1} -> {levelsecond + 1} at {wavelength_nm[row]:.3f} nm, which is"
-                f" now {newpair[0] + 1} -> {newpair[1] + 1}."
+                f" The first is the transition {levelfirst + 1} -> {levelsecond + 1} at {wavelength_nm[row]:.3f} nm,"
+                f" which is now {int(first[row]) + 1} -> {int(second[row]) + 1}."
             )
         ncorrected += 1
         largestdistance = max(largestdistance, float(distance))
@@ -412,23 +413,34 @@ def correct_level_assignments(dftransitions: pl.DataFrame, dflevels: pl.DataFram
     nunresolved = breaks.size - ncorrected - nambiguous - nsamelevel
     text = (
         f"{breaks.size:d} of {dftransitions.height:d} transitions name two levels that break the parity rule or the"
-        f" delta J rule of an electric dipole transition. For {ncorrected:d} of them, exactly one other level gives a"
-        " pair that obeys the rules and fits the wavelength, and the reader takes that level."
+        " delta J rule of an electric dipole transition. A candidate is a level within"
+        f" {replacement_level_limit_percm:g} cm^-1 of a named level that gives a pair that obeys the rules and fits"
+        f" the wavelength. For {ncorrected:d} of these transitions, exactly one candidate exists"
     )
     if ncorrected:
         text += (
-            f" Each new level is at most {largestdistance:.3f} cm^-1 from the level that it replaces.{firstcorrection}"
+            f", at most {largestdistance:.3f} cm^-1 from the level that it replaces, and the reader takes that"
+            f" level.{firstcorrection}"
         )
+    else:
+        text += "."
     text += (
-        f" {count_text(nambiguous, 'row')} with more than one such level (ambiguous) and"
-        f" {count_text(nunresolved, 'row')} with none (unresolved) keep their two levels."
+        f" {count_text(nambiguous, 'transition')} with more than one candidate (ambiguous) and"
+        f" {count_text(nunresolved, 'transition')} with none (unresolved) keep their two levels."
     )
     if nsamelevel:
         text += (
-            f" Of the rows that name one level two times, the reader drops {nsamelevel:d}, because they get no new"
-            " level."
+            f" Of the transitions that name one level two times, the reader drops {nsamelevel:d}, because they get no"
+            " new level."
         )
     log_comment(flog, ("transitiondata",), text)
+    if ncorrected:
+        log_comment(
+            flog,
+            ("transitiondata",),
+            "The reader divides g_u*A by the weight of the named upper level, also for a transition with a new upper"
+            " level.",
+        )
     return dftransitions.with_columns(upperlevel=pl.Series(first), lowerlevel=pl.Series(second))
 
 
