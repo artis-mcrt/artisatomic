@@ -7067,7 +7067,7 @@ oii_forbidden_rows = [
 def oii_forbidden_flags(
     tmp_path, monkeypatch, rows: list[str]
 ) -> tuple[dict[tuple[float, float], tuple[bool, float]], pl.DataFrame, str]:
-    """Read O II rows, and give the forbidden flag and coll_str of each line between 2p3 2D and 2p3 2P.
+    """Read O II rows. Give the forbidden flag and coll_str of each line between 2p3 2D and 2p3 2P.
 
     The key of a line is the energy of its lower level and of its upper level. The function also
     gives the levels and the comment lines of transitiondata.txt.
@@ -7097,8 +7097,9 @@ def oii_forbidden_flags(
 def test_readkuruczdata_keeps_the_parity_of_the_o2_levels(tmp_path, monkeypatch):
     """The four O II lines between the odd levels 2p3 2D and 2p3 2P are forbidden, with coll_str = -2.
 
-    The reader gave each level a null parity, so three of the four lines were permitted. ARTIS
-    then used the collision approximation of a permitted line. The fourth has a change of J of 2.
+    The "*" marks give an odd parity to the four levels, so the parities make each line forbidden.
+    With null parities, only the line from J = 5/2 to J = 1/2 is forbidden, because it breaks the
+    delta J rule.
     """
     doublet, dflevels, comments = oii_forbidden_flags(tmp_path, monkeypatch, oii_permitted_rows + oii_forbidden_rows)
     assert doublet == {
@@ -7144,7 +7145,10 @@ def test_readkuruczdata_gives_no_parity_to_a_level_with_conflicting_labels(tmp_p
 
 
 def test_kurucz_level_parities_read_the_mark_in_the_term_only():
-    """A "*" outside the term is not the odd-parity mark of a level, so such a file keeps an odd parity from the orbitals."""
+    """The reader reads the odd-parity mark in the term of a label only.
+
+    A file with no "*" in a term is thus a file with no mark, and it keeps an odd parity from the orbitals.
+    """
 
     def parities(labels: list[str]) -> list[int | None]:
         count = len(labels)
@@ -7171,9 +7175,10 @@ def test_kurucz_level_parities_read_the_mark_in_the_term_only():
 
 
 def test_readkuruczdata_removes_a_parity_that_a_strong_line_contradicts(tmp_path, monkeypatch):
-    """A strong line is an electric dipole line. Two levels of the same label parity on such a line lose the parity.
+    """Two levels of the same label parity on a strong line lose the parity.
 
-    gfall has some wrong odd-parity marks. For example, Lu II marks the even 6s 7s as "s7s *3S".
+    The reader takes a strong line as an electric dipole line, which changes the parity. gfall has some
+    wrong odd-parity marks. For example, Lu II marks the even 6s 7s as "s7s *3S".
     """
     # the upper level of the permitted rows with an odd-parity mark that is wrong
     rows = [row.replace("5s'  2D", "5s  *2D") for row in oii_permitted_rows] + oii_forbidden_rows
@@ -7192,8 +7197,8 @@ def test_readkuruczdata_removes_a_parity_that_a_strong_line_contradicts(tmp_path
     }
     assert (
         "The labels give a parity to 7 of 7 levels. The reader removed the parity of 2 of them. It found 1 line"
-        " with f above 0.0001 between two levels of the same label parity. Such a line changes the parity, so"
-        " one of its two labels is wrong." in comments
+        " with f above 0.0001 between two levels of the same label parity. The reader takes such a line as an"
+        " electric dipole line, which changes the parity, so it uses neither label." in comments
     )
 
 
@@ -7249,6 +7254,26 @@ def test_readkuruczdata_finds_a_strong_line_by_f(tmp_path, monkeypatch):
     forbidden, a = flags[50054.8, 64932.51]
     assert not forbidden
     assert a < min_a_asserts_e1
+
+
+# These rows come from zztar/gf0903.all (F IV). The second row has gf = 4.8e-4, so f = 1.6e-4, and
+# gf / (2 J_upper + 1) = 9.6e-5. The third row has gf = 1.4e-4, so f = 4.7e-5.
+fiv_rows = [
+    "    38.8515 -0.510  9.03       0.000  0.0 2p2  3P     257390.000  1.0 s2p3 *1P    0.00  0.00  0.00KP   0 0  0 0.000  0 0.000    0    0              0    0",
+    "    30.0631 -3.320  9.03  257390.000  1.0 s2p3 *1P    590024.000  2.0 p4d  *3P    0.00  0.00  0.00KP   0 0  0 0.000  0 0.000    0    0              0    0",
+    "    22.6182 -3.850  9.03  147901.600  1.0 s2p3 *3D    590024.000  2.0 p4d  *3P    0.00  0.00  0.00KP   0 0  0 0.000  0 0.000    0    0              0    0",
+]
+
+
+def test_readkuruczdata_calculates_f_with_the_weight_of_the_lower_level(tmp_path, monkeypatch):
+    """The reader divides gf by the statistical weight of the lower level, so only the second F IV row is a strong line.
+
+    The test fixes the formula of f. It makes no statement about the mark of "p4d *3P", which is doubtful.
+    """
+    dflevels, _ = read_gfall_lines(tmp_path, monkeypatch, fiv_rows, atomic_number=9, ion_stage=4)
+    parityof = dict(zip(dflevels["energyabovegsinpercm"].to_list(), dflevels["parity"].to_list(), strict=True))
+    # With the weight of the upper level, no row is a strong line. With gf, the third row is a strong line also.
+    assert parityof == {0.0: 0, 147901.6: 1, 257390.0: None, 590024.0: None}
 
 
 # These five rows come from extendedatoms/gf3800z.lines. The terms 5s7i 1I and 5s7i 3I have equal energy and J.
@@ -7309,6 +7334,29 @@ def test_readkuruczdata_keeps_distinct_terms_with_equal_energy_and_j(tmp_path, m
         assert outgoing["A"].item() == pytest.approx(
             10**loggf_out / (gf_to_a_coefficient * 11 * (1e8 / (upperenergy - 43756.589)) ** 2)
         )
+
+
+# These two rows come from extendedatoms/gf3800z.lines also. The terms 5p6p 3D and 4d8d 3P have equal energy and J.
+sri_5p6p_row = (
+    "   229.7220 -1.390 38.00   58021.800  2.0 5p6p 3D      14504.334  1.0 5s5p 3P     7.53 -4.96 -7.29K12  0 0  "
+    "0 0.000  0 0.000                     1166 1500     0"
+)
+sri_4d8d_row = (
+    "   229.7220 -3.487 38.00   58021.800  2.0 4d8d 3P      14504.334  1.0 5s5p 3P     7.06 -3.98 -6.90K12  0 0  "
+    "0 0.000  0 0.000                     1180 1500     0"
+)
+
+
+def test_readkuruczdata_gives_each_level_at_one_energy_and_j_its_own_parity(tmp_path, monkeypatch):
+    """Two Sr I levels with equal energy and J do not share a parity: "4d8d 3P" is even, and "5p6p 3D" has none.
+
+    The digits of "5p6p" can mean 5p6 p or 5p 6p, and these two have different parities.
+    """
+    levels, _ = read_gfall_lines(tmp_path, monkeypatch, [sri_ground_row, sri_5p6p_row, sri_4d8d_row], atomic_number=38)
+    assert levels.height == 5
+    parityof = {name.split(",")[0]: parity for name, parity in levels.select("levelname", "parity").iter_rows()}
+    assert parityof["4d8d 3P"] == 0
+    assert parityof["5p6p 3D"] is None
 
 
 def test_readkuruczdata_logs_the_levels_that_it_keeps_separate(tmp_path, monkeypatch):

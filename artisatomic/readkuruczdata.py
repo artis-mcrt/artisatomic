@@ -197,7 +197,7 @@ def kurucz_label_parity(label: str) -> int | None:
     """Give the parity of a Kurucz level label: 1 for odd, 0 for even, or None if the label does not give it.
 
     A "*" in the term part marks an odd level. A label often leaves out the core electrons, as in
-    O I "3s *5S" for 2p3 3s. So without a "*", the parity comes from the orbitals of the
+    Ne III "3s *3S" for 2p3 3s. So without a "*", the parity comes from the orbitals of the
     configuration part. A digit run between two orbitals can be the count of the first orbital and
     the n of the next one. For example, "p25s" can be p2 5s or p 25s. The function tries each
     reading, and it gives None if the readings give different parities.
@@ -711,11 +711,11 @@ def with_level_label_keys(dfgfall: pl.DataFrame) -> pl.DataFrame:
 
 
 def level_parities(dfgfall: pl.DataFrame) -> pl.DataFrame:
-    """Give the parity of each level of the gfall rows: 1 for odd, 0 for even, or null for no clear parity.
+    """Give the parity of each level: 1 for odd, 0 for even, or null for no clear parity.
 
-    dfgfall has the label key columns of with_level_label_keys(). The frame that the function
-    gives has one row for each level. Its columns are parity and the key of a level
-    (energyabovegsinpercm, j and labelkey).
+    dfgfall has the gfall rows with the label key columns of with_level_label_keys(). The frame
+    that the function gives has one row for each level. Its columns are parity and the key of a
+    level (energyabovegsinpercm, j and labelkey).
 
     gfall can give one level with more than one spelling of its label. A level gets a parity only
     if kurucz_label_parity() gives the same parity for each of its labels. A label with no clear
@@ -741,8 +741,10 @@ def level_parities(dfgfall: pl.DataFrame) -> pl.DataFrame:
     # electrons. Ne I writes the even 2p5 3p as "3p". A few files mark some odd levels with "*" and
     # the others with a letter before the term, as W I "s6p z7F". Those other levels get a null.
     #
-    # The mark is in the term of a label. A "*" outside the term, as in the Y II label "*(2P)3D 93",
-    # is not a mark of the level.
+    # The reader reads the mark in the term of a label only. The "*" of the Y II label "*(2P)3D 93"
+    # is not a mark of the level. Some labels have the mark in a different place, as Mo I "*47" and
+    # Si III "s6h * H". Such a level gets a null parity, and its label does not make the file a
+    # file with marks.
     hasmark = {label: "*" in label_words(label)[1] for label in labels}
     parities = {label: kurucz_label_parity(label) for label in labels}
     if any(hasmark.values()):
@@ -763,11 +765,16 @@ def drop_parities_that_strong_lines_contradict(dflevels: pl.DataFrame, transitio
     """Give a null parity to each level that has a strong line to a level of the same label parity.
 
     transitions has the columns lowerlevel, upperlevel and f, the absorption oscillator strength.
-    A line with f above min_f_asserts_e1 is an electric dipole line, and such a line changes the
-    parity. One of the two labels thus gives a wrong parity, and the line does not show which
-    one. The labels of some ions leave out the core electrons, and gfall has some wrong
-    odd-parity marks. O I writes the odd 2p3 3s as "3s", and Lu II marks the even 6s 7s as
-    "s7s *3S". Without this step, add_level_ids_forbidden() would call such a strong line forbidden.
+    The function takes a line with f above min_f_asserts_e1 as an electric dipole line, and such
+    a line changes the parity. One of the two labels then gives a wrong parity, and the line does
+    not show which one. The labels of some ions leave out the core electrons, and gfall has some
+    wrong odd-parity marks. O I writes the odd 2p3 3s as "3s", and Lu II marks the even 6s 7s as
+    "s7s *3S". Without this step, the Laporte rule of add_level_ids_forbidden() makes such a strong
+    line forbidden.
+
+    A level with a correct label loses its parity also, if the label of its partner level is
+    wrong. A wrong gf value has the same effect. gfall gives the electric quadrupole line of Hg II
+    at 281.5 nm a guessed f of 5.0e-4. Its two even levels thus lose their parity.
 
     The test uses f and not A, because A is proportional to f divided by the square of the
     wavelength. Si I has an electric dipole line from "p3d 3F" to "10f 3G" with f = 3.5e-4 and
@@ -789,8 +796,8 @@ def drop_parities_that_strong_lines_contradict(dflevels: pl.DataFrame, transitio
         ("transitiondata",),
         f"The labels give a parity to {known:d} of {dflevels.height:d} levels. The reader removed the parity of"
         f" {levelids.len():d} of them. It found {lines_text(contradictions.height)} with f above {min_f_asserts_e1:g}"
-        " between two levels of the same label parity. Such a line changes the parity, so one of its two labels"
-        " is wrong.",
+        " between two levels of the same label parity. The reader takes such a line as an electric dipole line,"
+        " which changes the parity, so it uses neither label.",
     )
     return dflevels.with_columns(
         parity=pl.when(pl.col("levelid").is_in(levelids.implode())).then(None).otherwise(pl.col("parity"))
@@ -1018,8 +1025,8 @@ def read_levels_and_transitions(atomic_number: int, ion_stage: int, flog) -> tup
         upperlevel=pl.max_horizontal("levelid_lower", "levelid_upper"),
         lowerlevel=pl.min_horizontal("levelid_lower", "levelid_upper"),
         A=pl.col("A"),
-        # The g of gf is the g of the level of lower energy. The writer would use an f column in
-        # place of A for the delta J rule, so the reader drops f after the parity test.
+        # The g of gf is the g of the level of lower energy. The writer uses an f column, if it gets
+        # one, in place of A for the delta J rule. The reader thus drops f after the parity test.
         f=pl.col("gf") / (2 * pl.col("j_lower") + 1),
     )
 
