@@ -2,6 +2,7 @@
 
 import contextlib
 import io
+import math
 import os
 import re
 import typing as t
@@ -9,6 +10,7 @@ from collections import defaultdict
 from collections.abc import Callable
 from collections.abc import Iterable
 from functools import cache
+from functools import lru_cache
 from functools import reduce
 from pathlib import Path
 from string import ascii_uppercase
@@ -18,6 +20,7 @@ import numpy.typing as npt
 import polars as pl
 
 from artisatomic.base import add_handlers_if_not_set
+from artisatomic.base import count_text
 from artisatomic.base import elsymbols
 from artisatomic.base import find_file_check_extension
 from artisatomic.base import fortran_float
@@ -33,6 +36,7 @@ from artisatomic.base import log_comment
 from artisatomic.base import log_detail
 from artisatomic.base import log_source
 from artisatomic.base import nist_ionization_energy_comment
+from artisatomic.base import output_xgrid
 from artisatomic.base import path_in_data_folder
 from artisatomic.base import phixs_nu_cubed_tail
 from artisatomic.base import PhixsData
@@ -851,9 +855,36 @@ def compare_ionization_energy_with_nist(
     return ionization_energy_ev, levelrows
 
 
-# the energy grid of the fit types 1, 4, 5, 6, 7 and 9, as a multiple of the threshold energy. The
-# grid has 1000 points from the threshold to 20.96 times the threshold, denser near the threshold.
+# the first part of the energy grid of the fit types 1, 4, 5, 6, 7 and 9 (fit_energy_grid()), as a
+# multiple of the threshold energy. It has 1000 points from the threshold to 20.96 times the
+# threshold, denser near the threshold.
 fit_energy_div_threshold = 1 + 20 * (np.arange(0, 1.0, 0.001) ** 2)
+
+
+@lru_cache(maxsize=8)
+def fit_energy_grid(grid_end: float = 0.0) -> npt.NDArray[np.float64]:
+    """Give the energy grid of the fit types 1, 4, 5, 6, 7 and 9, as a multiple of the threshold energy.
+
+    grid_end is the largest multiple that the output grid needs. Up to the end of
+    fit_energy_div_threshold, the grid is that array, so the default output grid gets the same
+    tables for each value of grid_end. Above it, the grid continues to grid_end with the ratio
+    of the last two points of that array (1.0019). The downsample would otherwise continue a table
+    as nu^-3 above 20.96 times the threshold, and most fits do not fall as nu^-3.
+
+    A constant ratio and not a constant step: the count of points then grows with the logarithm
+    of grid_end. An output grid to 1e8 times the threshold needs 8000 more points, where a
+    constant step would need 2.5e9.
+    """
+    lastpoint = fit_energy_div_threshold[-1]
+    if grid_end <= lastpoint:
+        return fit_energy_div_threshold
+    ratio = lastpoint / fit_energy_div_threshold[-2]
+    extrapoints = math.ceil(math.log(grid_end / lastpoint) / math.log(ratio))
+    grid = np.concatenate((fit_energy_div_threshold, lastpoint * ratio ** np.arange(1, extrapoints + 1)))
+    # the cache gives one array to each caller
+    grid.flags.writeable = False
+    return grid
+
 
 # the labels of the cross section types for the log. Lines 10 to 18 of raw_subphot.f list the
 # types 1 to 9. The references are Leibowitz, E. M. (1972), JQSRT, 12, 299-306,
@@ -1003,8 +1034,14 @@ class PhotFileReader:
         firstlevelindex_of_levelnamenoJ: dict[str, int],
         flog,
         levelnames: list[str] | None = None,
+        fit_grid_end: float = 0.0,
     ) -> None:
-        """Set up the reader for one ion. The level lookups come from read_phixs_tables()."""
+        """Set up the reader for one ion. The level lookups come from read_phixs_tables().
+
+        fit_grid_end is the largest multiple of the threshold energy that the output grid needs
+        (fit_energy_grid()).
+        """
+        self.fit_grid_end = fit_grid_end
         self.atomic_number = atomic_number
         self.ion_stage = ion_stage
         # charge of the ion that remains, i.e. CMFGEN's ZION (= ZXzV from the oscillator file,
@@ -1055,7 +1092,12 @@ class PhotFileReader:
         self.lowerlevelname = ""
         self.targetlevelname = ""
         self.numpointsexpected = 0
+        # store_table() replaces numpointsexpected by the point count of the table. This field keeps
+        # the count that the "!Number of cross-section points" line declares.
+        self.declared_numpoints = 0
         self.crosssectiontype = -1
+        # whether the current level already has a "!Type of cross-section" line
+        self.level_has_type = False
         self.fitcoefficients: list[t.Any] = []
         # the points of the current tabulated block, in file order
         self.pending_energyryd: list[np.ndarray] = []
@@ -1200,6 +1242,7 @@ class PhotFileReader:
 
         self.take_data_rows(segment_start, len(self.lines))
         self.finish_tabulated_block(validate=False)
+        self.check_fit_is_complete()
 
         # one summary for the file, and not one line for each level or each row
         if self.levels_without_edge:
@@ -1248,8 +1291,10 @@ class PhotFileReader:
         if not row:
             # a blank line ends the block, and the points read must match the declared count
             self.finish_tabulated_block(validate=True)
+            self.check_fit_is_complete()
             self.lowerlevelname = ""
             self.crosssectiontype = -1
+            self.level_has_type = False
             self.numpointsexpected = 0
             return
 
@@ -1304,6 +1349,8 @@ class PhotFileReader:
                 # "!Configuration name" and are not level blocks
                 return
 
+            # a file can start the next block with no blank line
+            self.check_fit_is_complete()
             self.lowerlevelname = row[0]
             # with J splitting the name (with any [J] suffix) maps to exactly one level.
             # Without it, strip the suffix so that the table covers the configuration.
@@ -1311,6 +1358,8 @@ class PhotFileReader:
                 self.lowerlevelname = self.lowerlevelname.split("[")[0]
             self.fitcoefficients = []
             self.numpointsexpected = 0
+            self.declared_numpoints = 0
+            self.level_has_type = False
             # take the first level that matches (without J splitting, several can differ by
             # J). A name with no level that matches gets the index -1, and edge_lambda_angstrom()
             # then gives no edge, so the reader builds no table for it. The phot files can cover
@@ -1349,7 +1398,12 @@ class PhotFileReader:
         if len(row) >= 2 and " ".join(row[1:]) == "!Number of cross-section points":
             # a new block of points starts, so the reader stores a block that no blank line ended as it is
             self.finish_tabulated_block(validate=False)
+            # A second count line of one level starts a new part. The fit before this line must be
+            # complete, and its numbers must not count for the new part.
+            self.check_fit_is_complete()
+            self.fitcoefficients = []
             self.numpointsexpected = int(row[0])
+            self.declared_numpoints = self.numpointsexpected
 
         if len(row) >= 2 and " ".join(row[1:]) == "!Cross-section unit":
             self.in_header = True  # All phot_data_* in 19apr23 have this line
@@ -1358,12 +1412,51 @@ class PhotFileReader:
                 raise ValueError(msg)
 
         if len(row) >= 2 and " ".join(row[1:]) == "!Type of cross-section":
+            if self.level_has_type:
+                # A second type line of one level starts a new part. The check must use the type
+                # of the part before this line, so it runs before the type changes.
+                self.check_fit_is_complete()
+                self.fitcoefficients = []
+                self.declared_numpoints = 0
+            self.level_has_type = bool(self.lowerlevelname)
             self.crosssectiontype = int(row[0])
             self.phixs_type_levels[self.crosssectiontype].add(self.lowerlevelname)
             # dropped here, once, and not on the next "!Configuration name" line: two blocks can
             # follow each other with no blank line between them
             if not self.type_is_known():
                 self.note_unknown_type()
+
+    def check_fit_is_complete(self) -> None:
+        """Stop the run if the block of an analytic fit ends before the count of numbers that it declares.
+
+        take_fit_coefficient() and take_vy95_row() make a table only when the count is complete.
+        A file that stops in a block, or a block with a missing row, would thus give the level no
+        table and no message. The caller runs this at each end of a part of a block:
+
+        - a blank line;
+        - the next "!Configuration name" line;
+        - a second "!Type of cross-section" line of the level, before the type changes;
+        - the next "!Number of cross-section points" line;
+        - the end of the file.
+
+        The check uses the count of the "!Number of cross-section points" line, and not the count
+        of the fit type. Many files declare one number, a zero, for a type 1 level with no cross
+        section, and such a block is complete.
+
+        The check does not apply to type 0, which gives no table. Its row can hold two numbers
+        (CARB/II/14jul98/c2phot_a.dat), and take_data_rows() counts only a row with one number.
+        """
+        if not self.lowerlevelname or self.crosssectiontype in {-1, 0, 20, 21, 22} or not self.type_is_known():
+            return
+        numbers_in_row = 8 if self.crosssectiontype == 9 else 1
+        count = len(self.fitcoefficients) * numbers_in_row
+        if count < self.declared_numpoints:
+            msg = (
+                f"Z={self.atomic_number}, ion_stage={self.ion_stage}, lowerlevel={self.lowerlevelname},"
+                f" crosssectiontype={self.crosssectiontype} in {self.photfilename}: the block declares"
+                f" {self.declared_numpoints:d} fit coefficients but ends after {count:d}"
+            )
+            raise ValueError(msg)
 
     def type_is_known(self) -> bool:
         """Whether the current cross section type is one that this reader reads or evaluates."""
@@ -1579,7 +1672,8 @@ class PhotFileReader:
         self.fitcoefficients.append(VY95PhixsFitRow(int(row[0]), int(row[1]), *[fortran_float(x) for x in row[2:]]))
         if len(self.fitcoefficients) * 8 == self.numpointsexpected:
             fitrows = list(self.fitcoefficients)
-            self.store_fit(lambda lambda_angstrom: get_vy95_phixstable(lambda_angstrom, fitrows))
+            grid_end = self.fit_grid_end
+            self.store_fit(lambda lambda_angstrom: get_vy95_phixstable(lambda_angstrom, fitrows, grid_end=grid_end))
 
     def store_fit(self, make_table: Callable[[float], np.ndarray]) -> None:
         """Evaluate the fit of the current block at the edge of its level, and store the table.
@@ -1656,7 +1750,8 @@ class PhotFileReader:
             ncoefficients, fitfunc = phixs_fit_functions[crosssectiontype]
             if len(fitcoefficients) == ncoefficients:
                 coefficients = list(fitcoefficients)
-                self.store_fit(lambda lambda_angstrom: fitfunc(lambda_angstrom, *coefficients))
+                grid_end = self.fit_grid_end
+                self.store_fit(lambda lambda_angstrom: fitfunc(lambda_angstrom, *coefficients, grid_end=grid_end))
             return
 
         if crosssectiontype == 2:
@@ -1790,6 +1885,11 @@ def read_phixs_tables(atomic_number, ion_stage, dfenergy_levels: pl.DataFrame, a
     # on that, so do not initialise this to empty lists.
     photoionization_targetconfig_fractions: list[list[tuple[str, float]] | None] = [None] * levelcount
 
+    # The last point that the downsample reads. In classic mode, the last value is the average up
+    # to the point after it. In linear mode, the recombination integral ends at the last point.
+    xgrid = output_xgrid(args.nphixspoints, args.phixsnuincrement)
+    fit_grid_end = float(xgrid[-1] if args.phixsinterpolation == "classic" else xgrid[-2])
+
     reader = PhotFileReader(
         atomic_number,
         ion_stage,
@@ -1799,6 +1899,7 @@ def read_phixs_tables(atomic_number, ion_stage, dfenergy_levels: pl.DataFrame, a
         firstlevelindex_of_levelnamenoJ,
         flog,
         levelnames=levelnames,
+        fit_grid_end=fit_grid_end,
     )
     # the sum of the reduced tables of the routes of each level, and the fraction of each target
     reduced_phixs_dict: dict[str, np.ndarray] = {}
@@ -1978,7 +2079,7 @@ def read_phixs_tables(atomic_number, ion_stage, dfenergy_levels: pl.DataFrame, a
     )
 
 
-def get_seaton_phixstable(lambda_angstrom, sigmat, beta, s, nu_o=None):
+def get_seaton_phixstable(lambda_angstrom, sigmat, beta, s, nu_o=None, *, grid_end: float = 0.0):
     """Evaluate a Seaton formula fit (CMFGEN cross section type 1, or type 7 with nu_o).
 
     Returns (energy in Rydberg, cross section in Megabarns) pairs. With nu_o the edge has an
@@ -1987,7 +2088,7 @@ def get_seaton_phixstable(lambda_angstrom, sigmat, beta, s, nu_o=None):
     """
     thresholdenergyryd = hc_in_ev_angstrom / lambda_angstrom / ryd_to_ev
 
-    energy_div_threshold = fit_energy_div_threshold
+    energy_div_threshold = fit_energy_grid(grid_end)
 
     if nu_o is None:
         threshold_div_energy = energy_div_threshold**-1
@@ -2211,7 +2312,7 @@ def get_kramers_phixstable(lambda_angstrom, n):
     return np.column_stack([energydivthreshold * thresholdenergyryd, crosssection])
 
 
-def get_opproject_phixstable(lambda_angstrom, a, b, c, d, e):
+def get_opproject_phixstable(lambda_angstrom, a, b, c, d, e, *, grid_end: float = 0.0):
     """Evaluate an Opacity Project fit of Peach, Saraph and Seaton (CMFGEN type 5).
 
     Returns (energy in Rydberg, cross section in Megabarns) pairs. The reference is Peach, G.,
@@ -2219,7 +2320,7 @@ def get_opproject_phixstable(lambda_angstrom, a, b, c, d, e):
     """
     thresholdenergyryd = hc_in_ev_angstrom / lambda_angstrom / ryd_to_ev
 
-    energydivthreshold = fit_energy_div_threshold
+    energydivthreshold = fit_energy_grid(grid_end)
     u = energydivthreshold
 
     x = np.log10(np.minimum(u, e))
@@ -2231,7 +2332,7 @@ def get_opproject_phixstable(lambda_angstrom, a, b, c, d, e):
     return np.column_stack([energydivthreshold * thresholdenergyryd, crosssection])
 
 
-def get_leibowitz_phixstable(lambda_angstrom, a, b, c, d, e, f):
+def get_leibowitz_phixstable(lambda_angstrom, a, b, c, d, e, f, *, grid_end: float = 0.0):
     """Evaluate the C IV fit of Leibowitz (CMFGEN type 4), a polynomial in E_threshold / E.
 
     Returns (energy in Rydberg, cross section in Megabarns) pairs. raw_subphot.f lines 187-193
@@ -2241,7 +2342,7 @@ def get_leibowitz_phixstable(lambda_angstrom, a, b, c, d, e, f):
     """
     thresholdenergyryd = hc_in_ev_angstrom / lambda_angstrom / ryd_to_ev
 
-    energydivthreshold = fit_energy_div_threshold
+    energydivthreshold = fit_energy_grid(grid_end)
     ru = 1.0 / energydivthreshold
 
     crosssection = np.maximum(a + ru * (b + ru * (c + ru * (d + ru * (e + ru * f)))), 0.0)
@@ -2251,7 +2352,7 @@ def get_leibowitz_phixstable(lambda_angstrom, a, b, c, d, e, f):
 
 # only applies to helium. CMFGEN's HEI_PHOT_OPAC is the source of the fit (raw_subphot.f line 218).
 # The fit does not use the h parameter.
-def get_hummer_phixstable(lambda_angstrom, a, b, c, d, e, f, g, h):  # ruff: ignore[unused-function-argument]
+def get_hummer_phixstable(lambda_angstrom, a, b, c, d, e, f, g, h, *, grid_end: float = 0.0):  # ruff: ignore[unused-function-argument]
     """Evaluate Hummer's fit to the He I opacity cross sections (CMFGEN type 6).
 
     Returns (energy in Rydberg, cross section in Megabarns) pairs. A cubic in log10(E/E_th)
@@ -2259,7 +2360,7 @@ def get_hummer_phixstable(lambda_angstrom, a, b, c, d, e, f, g, h):  # ruff: ign
     """
     thresholdenergyryd = hc_in_ev_angstrom / lambda_angstrom / ryd_to_ev
 
-    energydivthreshold = fit_energy_div_threshold
+    energydivthreshold = fit_energy_grid(grid_end)
 
     x = np.log10(energydivthreshold)
 
@@ -2280,7 +2381,7 @@ phixs_fit_functions = {
 }
 
 
-def get_vy95_phixstable(lambda_angstrom, fitcoefficients):
+def get_vy95_phixstable(lambda_angstrom, fitcoefficients, *, grid_end: float = 0.0):
     """Verner & Yakovlev (1995) multi-shell ground-state fits (CMFGEN cross section type 9).
 
     The reference is Verner, D. A., Yakovlev, D. G. (1995), A&AS, 109, 125-133, bibcode
@@ -2290,7 +2391,7 @@ def get_vy95_phixstable(lambda_angstrom, fitcoefficients):
     eV divided by E_0. Each shell after the first contributes only where
     FREQ >= EV_TO_HZ * E_th_eV.
     """
-    energy_ev = fit_energy_div_threshold * (hc_in_ev_angstrom / lambda_angstrom)
+    energy_ev = fit_energy_grid(grid_end) * (hc_in_ev_angstrom / lambda_angstrom)
     # The threshold of an inner shell falls between two points of the grid. Two rows at the threshold give the
     # step of CMFGEN: the first row is without the shell, and the second row is with it. Without them the
     # downsample joins the two grid points with a ramp. The grid has each energy one time, so only the first
@@ -2379,6 +2480,19 @@ def get_level_valence_n(levelname: str) -> int | None:
 # Mg VIII gives log10 of 100 K to 50000 K times 49 (the square of the ion charge).
 coldata_log10_temperature_ions = frozenset({(10, 5), (11, 6), (12, 7), (12, 8), (13, 6), (13, 8)})
 
+# The collision data files that write a value of 10 or more as a tens digit and the rest ('1  1.539').
+# In a different file, a plain digit in a row with extra values is a value of its own.
+coldata_split_tens_digit_ions = frozenset({(15, 2)})
+
+
+def is_fortran_number(token: str) -> bool:
+    """Whether fortran_float() reads the token, so that a value such as 6.01-04 is a value and not a name."""
+    try:
+        fortran_float(token)
+    except ValueError:
+        return False
+    return True
+
 
 def split_coldata_row(row: list[str]) -> tuple[str, str, list[str]]:
     """Split a row of a CMFGEN collision data file into the two level names and the values.
@@ -2386,9 +2500,10 @@ def split_coldata_row(row: list[str]) -> tuple[str, str, list[str]]:
     The names come first and the values after them, as CMFGEN reads a row (gen_omega_rd_v2.f).
     The first value is the first token after the first token that is a number. A row can have more
     values than the header declares: the P II file writes a value of 10 or more as two tokens
-    ('1  1.539'). The caller takes the first values.
+    ('1  1.539'). For the ions of coldata_split_tens_digit_ions, join_split_tens_digits() joins the two
+    tokens of such a value. For a row with other extra values, the caller takes the first values.
     """
-    firstvalue = next((index for index, token in enumerate(row) if index > 0 and isfloat(token)), len(row))
+    firstvalue = next((index for index, token in enumerate(row) if index > 0 and is_fortran_number(token)), len(row))
     namefromnameto = "".join(row[:firstvalue])
     if "-" in namefromnameto:
         namefrom, nameto = map(str.strip, namefromnameto.split("-"))
@@ -2396,6 +2511,34 @@ def split_coldata_row(row: list[str]) -> tuple[str, str, list[str]]:
         # Assume there is just a space between them (as is the case in Ni XIV)
         namefrom, nameto = row[:2]
     return namefrom, nameto, row[firstvalue:]
+
+
+tens_digit_regex = re.compile(r"[1-9]")
+value_below_ten_regex = re.compile(r"[0-9]\.[0-9]+")
+
+
+def join_split_tens_digits(values: list[str]) -> list[str]:
+    """Join each value of a collision row that the file gives as a tens digit and the rest of the number.
+
+    PHOS/II/19apr23/col_data writes 11.539 as '1  1.539' and 30.998 as '3  0.998'. A split at
+    white space gives two tokens for such a value. A plain token from 1 to 9, with no decimal
+    point, before a token of the form d.ddd is the tens digit of that token. The join is a
+    join of text, so the digits of the file do not change. Each other token stays as it is.
+    """
+    joined: list[str] = []
+    index = 0
+    while index < len(values):
+        if (
+            index + 1 < len(values)
+            and tens_digit_regex.fullmatch(values[index])
+            and value_below_ten_regex.fullmatch(values[index + 1])
+        ):
+            joined.append(values[index] + values[index + 1])
+            index += 2
+        else:
+            joined.append(values[index])
+            index += 1
+    return joined
 
 
 def coldata_filename(atomic_number: int, ion_stage: int) -> Path | None:
@@ -2445,6 +2588,7 @@ def read_coldata(atomic_number, ion_stage, dfenergy_levels: pl.DataFrame, args, 
     term recovers the file's value.
     """
     logtemperatures = (atomic_number, ion_stage) in coldata_log10_temperature_ions
+    splittensdigits = (atomic_number, ion_stage) in coldata_split_tens_digit_ions
 
     def temperature_k(label: str) -> float:
         # the header gives T/1e4 K, or log10(T/K) for the files of coldata_log10_temperature_ions
@@ -2599,6 +2743,42 @@ def read_coldata(atomic_number, ion_stage, dfenergy_levels: pl.DataFrame, args, 
 
             if header_row != []:
                 namefrom, nameto, upsilonvalues = split_coldata_row(row)
+                # a row with the count of the header keeps its tokens. Thus a plain value from 1 to 9 stays a value.
+                if splittensdigits and len(upsilonvalues) > num_expected_t_values:
+                    joinedvalues = join_split_tens_digits(upsilonvalues)
+                    if len(joinedvalues) != len(upsilonvalues):
+                        # not an assert: this validates an input file. A join that does not give the
+                        # count of the header shows that the tokens are not a tens digit and its number.
+                        if len(joinedvalues) != num_expected_t_values:
+                            msg = (
+                                f"The collision data file gives {len(upsilonvalues):d} tokens for {namefrom} ->"
+                                f" {nameto}. With each tens digit joined to its number, the row has"
+                                f" {len(joinedvalues):d} values, but the header declares {num_expected_t_values:d}."
+                            )
+                            raise ValueError(msg)
+                        firstjoin = next(
+                            index
+                            for index, (value, token) in enumerate(zip(joinedvalues, upsilonvalues, strict=False))
+                            if value != token
+                        )
+                        log_detail(
+                            flog,
+                            ("transitiondata",),
+                            "collision value in two tokens",
+                            f"WARNING: The collision data file gives"
+                            f" {count_text(len(upsilonvalues) - len(joinedvalues), 'value')} of {namefrom} -> {nameto}"
+                            " as a tens digit and the rest of the number. For example, the tokens"
+                            f" '{upsilonvalues[firstjoin]}' and '{upsilonvalues[firstjoin + 1]}' give"
+                            f" {joinedvalues[firstjoin]}. The reader joins the two tokens. CMFGEN reads each token as"
+                            " a value.",
+                        )
+                        upsilonvalues = joinedvalues
+                if len(upsilonvalues) < num_expected_t_values:
+                    msg = (
+                        f"The collision data file gives {count_text(len(upsilonvalues), 'value')} for {namefrom} ->"
+                        f" {nameto}, but the header declares {num_expected_t_values:d}."
+                    )
+                    raise ValueError(msg)
                 if len(upsilonvalues) > num_expected_t_values:
                     log_detail(
                         flog,
