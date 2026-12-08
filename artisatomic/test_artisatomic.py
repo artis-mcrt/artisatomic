@@ -4171,6 +4171,9 @@ def test_get_level_valence_n():
     # extendedatoms labels write the first orbital with its n and no count: 5s 11p, not 5s1 1p
     assert readkuruczdata.get_level_valence_n("5s11p 1P,enpercm=44366.42,j=1.0") == 11
     assert readkuruczdata.get_level_valence_n("5s13s 1S,enpercm=44366.42,j=0.0") == 13
+    # O I: the prime and the double prime mark the series of the 2D and 2P parents
+    assert readkuruczdata.get_level_valence_n("3s' 1D,enpercm=102662.026,j=2.0", 8) == 3
+    assert readkuruczdata.get_level_valence_n('3s" 3P,enpercm=113921.391,j=1.0', 8) == 3
     assert readkuruczdata.get_level_valence_n("3d104s 2S,enpercm=0.0,j=0.5") == 4
     assert readtanakajpltdata.get_level_valence_n("2,even,{  4d- 3  4d+ 1  5s+ 1 }") == 5
     # the configuration column glues two orbitals: 4p 5s
