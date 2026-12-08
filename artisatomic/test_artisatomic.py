@@ -8759,6 +8759,61 @@ def test_match_hydrogenic_phixs_gives_no_table_when_the_ground_level_has_none():
     assert flog.comments["phixsdata"] == []
 
 
+def test_match_hydrogenic_phixs_records_an_ion_whose_handler_has_no_parser():
+    """An ion of a handler with no parser of the principal quantum number gets a comment line in adata.txt."""
+    dflevels = pl.DataFrame({"levelid": [0], "energyabovegsinpercm": [0.0], "g": [1.0], "levelname": ["level 1"]})
+    flog = IonLog(io.StringIO(), {"adata": [], "phixsdata": []})
+    crosssections, targetfractions, _ = match_hydrogenic_phixs(
+        atomic_number=58,
+        energy_levels=dflevels,
+        ionization_energy_ev=4 * ryd_to_ev,
+        ion_handler="mons",
+        get_level_valence_n=None,
+        args=phixs_args(),
+        flog=flog,
+    )
+    assert crosssections.size == 0
+    assert targetfractions == []
+    comment = (
+        "WARNING: This ion has no photoionisation table. Its data source gives no cross section, and the mons handler"
+        " has no parser for the principal quantum number that the hydrogenic estimate needs."
+    )
+    assert flog.comments["adata"] == [comment]
+    assert flog.comments["phixsdata"] == []
+
+
+def test_match_hydrogenic_phixs_records_an_ion_with_no_level_that_gets_a_table():
+    """An ion gets a comment line in adata.txt if the parser reads the n of none of its levels."""
+    rhd.read_hyd_phixsdata()
+    dflevels = pl.DataFrame(
+        {
+            "levelid": [0, 1, 2],
+            "energyabovegsinpercm": [0.0, 1000.0, 1e7],
+            "g": [10.0, 2.0, 2.0],
+            "levelname": ["N(1S)2H 1,enpercm=0.0,j=4.5", "d7 a4F,enpercm=1000.0,j=0.5", "s1s  1S,enpercm=1e7,j=0.5"],
+        }
+    )
+    flog = IonLog(io.StringIO(), {"adata": [], "phixsdata": []})
+    _, targetfractions, thresholds = match_hydrogenic_phixs(
+        atomic_number=27,
+        energy_levels=dflevels,
+        ionization_energy_ev=4 * ryd_to_ev,
+        ion_handler="kurucz",
+        get_level_valence_n=readkuruczdata.get_level_valence_n,
+        args=phixs_args(),
+        flog=flog,
+    )
+    assert targetfractions == [[], [], []]
+    assert np.isnan(thresholds).all()
+    comment = (
+        "WARNING: This ion has no photoionisation table. Its data source gives no cross section, and none of the"
+        " lowest 3 levels got a hydrogenic table: 1 are at or above the ionisation energy, 2 have a level name with no"
+        " principal quantum number, and 0 have an n outside the hydrogenic tables."
+    )
+    assert flog.comments["adata"] == [comment]
+    assert flog.comments["phixsdata"] == []
+
+
 def test_xopen_check_extension_closes_a_compressed_file_early_with_no_thread_error(tmp_path, monkeypatch):
     """A reader that reads only the header of a .zst file must not make a thread of xopen raise.
 

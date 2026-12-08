@@ -59,10 +59,12 @@ def match_hydrogenic_phixs(
     outside that range also gets no estimate, and the function does not read past the table.
     """
     if get_level_valence_n is None:
-        log_and_print(
+        log_comment(
             flog,
-            f"WARNING: no hydrogenic photoionisation cross sections, because no parser gives the principal"
-            f" quantum number of a {ion_handler} level",
+            ("adata",),
+            "WARNING: This ion has no photoionisation table. Its data source gives no cross section, and the"
+            f" {ion_handler} handler has no parser for the principal quantum number that the hydrogenic estimate"
+            " needs.",
         )
         return np.empty((0, args.nphixspoints)), [], np.empty(0)
 
@@ -121,6 +123,16 @@ def match_hydrogenic_phixs(
         # (Kramers 1923, Phil. Mag., 46, 836-871, doi:10.1080/14786442308565244)
         phixstables[levelindex] = readhillierdata.get_hydrogenic_n_phixstable(lambda_angstrom=lambda_angstrom, n=n)
         photoionization_targetfractions[levelindex] = [(0, 1.0)]  # the upper ion's ground state
+
+    if not phixstables:
+        log_comment(
+            flog,
+            ("adata",),
+            "WARNING: This ion has no photoionisation table. Its data source gives no cross section, and none of"
+            f" the lowest {lowest_levels.height} levels got a hydrogenic table: {levels_above_ionization} are at or"
+            f" above the ionisation energy, {levels_without_n} have a level name with no principal quantum number,"
+            f" and {levels_outside_tables} have an n outside the hydrogenic tables.",
+        )
 
     # ARTIS stops for an ion with a table for an excited level and none for the ground level
     # (input.cc). The ground level is the first of the levels in energy order.
