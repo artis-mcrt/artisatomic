@@ -8005,9 +8005,9 @@ def test_kurucz_level_parities_read_the_mark_in_the_term_only():
 
 
 def test_readkuruczdata_removes_a_parity_that_a_strong_line_contradicts(tmp_path, monkeypatch):
-    """Two levels of the same label parity on a strong line lose the parity.
+    """Two levels of the same label parity lose the parity, if a strong line that obeys the delta J rule joins them.
 
-    The reader takes a strong line as an electric dipole line, which changes the parity. gfall has some
+    The reader takes such a line as an electric dipole line, which changes the parity. gfall has some
     wrong odd-parity marks. For example, Lu II marks the even 6s 7s as "s7s *3S".
     """
     # the upper level of the permitted rows with an odd-parity mark that is wrong
@@ -8027,9 +8027,37 @@ def test_readkuruczdata_removes_a_parity_that_a_strong_line_contradicts(tmp_path
     }
     assert (
         "The labels give a parity to 7 of 7 levels. The reader removed the parity of 2 of them. It found 1 line"
-        " with f above 0.0001 between two levels of the same label parity. The reader takes such a line as an"
-        " electric dipole line, which changes the parity, so it uses neither label." in comments
+        " with f above 0.0001 between two levels of the same label parity. The count has only lines that obey the"
+        " delta J rule. The reader takes such a line as an electric dipole line, which changes the parity, so it"
+        " uses neither label." in comments
     )
+
+
+# These rows come from zztar/gf8001.all (Hg II), which has no odd-parity mark. The second row is the electric
+# quadrupole line from 5d10 6s to 5d9 6s2 at 281.5 nm. gfall gives it a guessed loggf of -3.0, so f = 5.0e-4,
+# and A = 1.4e5 s^-1.
+hgii_rows = [
+    "   194.2313 -0.140 80.01       0.000  0.5 6s  2S       51485.000  0.5 6p  2P      0.00  0.00  0.00MIG  0 0  0 0.000  0 0.000    0    0              0    0",
+    "   281.4962 -3.000 80.01       0.000  0.5 6s  2S       35514.000  2.5 6s2 2D      0.00  0.00  0.00GUES 0 0  0 0.000  0 0.000    0    0              0    0",
+]
+
+
+def test_readkuruczdata_keeps_the_parities_on_a_strong_line_that_breaks_the_delta_j_rule(tmp_path, monkeypatch):
+    """A strong line from J = 1/2 to J = 5/2 removes no parity, and the two even parities make it forbidden.
+
+    A line with a change of J of 2 is not an electric dipole line, so it says nothing about the two labels.
+    """
+    dflevels, dftransitions = read_gfall_lines(tmp_path, monkeypatch, hgii_rows, atomic_number=80, ion_stage=2)
+    parityof = dict(zip(dflevels["energyabovegsinpercm"].to_list(), dflevels["parity"].to_list(), strict=True))
+    assert parityof == {0.0: 0, 35514.0: 0, 51485.0: 1}
+    energyof = dict(zip(dflevels["levelid"].to_list(), dflevels["energyabovegsinpercm"].to_list(), strict=True))
+    forbiddenof = {
+        energyof[upper]: forbidden
+        for upper, forbidden in add_level_ids_forbidden(dflevels, dftransitions)
+        .select("upperlevel", "forbidden")
+        .iter_rows()
+    }
+    assert forbiddenof == {35514.0: True, 51485.0: False}
 
 
 # These rows come from zztar/gf0603.all (C IV). The line from 2s 2S to 3d 2D is an electric quadrupole line

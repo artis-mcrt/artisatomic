@@ -762,19 +762,25 @@ def level_parities(dfgfall: pl.DataFrame) -> pl.DataFrame:
 
 
 def drop_parities_that_strong_lines_contradict(dflevels: pl.DataFrame, transitions: pl.DataFrame, flog) -> pl.DataFrame:
-    """Give a null parity to each level that has a strong line to a level of the same label parity.
+    """Give a null parity to the two levels of each line that contradicts their label parities.
 
     transitions has the columns lowerlevel, upperlevel and f, the absorption oscillator strength.
-    The function takes a line with f above min_f_asserts_e1 as an electric dipole line, and such
-    a line changes the parity. One of the two labels then gives a wrong parity, and the line does
-    not show which one. The labels of some ions leave out the core electrons, and gfall has some
-    wrong odd-parity marks. O I writes the odd 2p3 3s as "3s", and Lu II marks the even 6s 7s as
-    "s7s *3S". Without this step, the Laporte rule of add_level_ids_forbidden() makes such a strong
-    line forbidden.
+    Such a line has f above min_f_asserts_e1, obeys the delta J rule, and joins two levels of the
+    same label parity. The function takes it as an electric dipole line, which changes the parity.
+    One of the two labels then gives a wrong parity, and the line does not show which one.
+
+    The labels of some ions leave out the core electrons, and gfall has some wrong odd-parity
+    marks. O I writes the odd 2p3 3s as "3s", and Lu II marks the even 6s 7s as "s7s *3S". Without
+    this step, the Laporte rule of add_level_ids_forbidden() makes such a strong line forbidden.
+
+    A line that breaks the delta J rule is not an electric dipole line, so the function ignores it.
+    gfall gives the electric quadrupole line of Hg II at 281.5 nm, from J = 1/2 to J = 5/2, a
+    guessed f of 5.0e-4. Its two even levels keep their parity, which makes the line forbidden.
 
     A level with a correct label loses its parity also, if the label of its partner level is
-    wrong. A wrong gf value has the same effect. gfall gives the electric quadrupole line of Hg II
-    at 281.5 nm a guessed f of 5.0e-4. Its two even levels thus lose their parity.
+    wrong. A wrong gf value has the same effect, if the line obeys the delta J rule. gfall gives
+    the C II line from 4f 2F to 6h 2H at 645.5 nm a guessed f of 0.0125. Its two odd levels thus
+    lose their parity.
 
     The test uses f and not A, because A is proportional to f divided by the square of the
     wavelength. Si I has an electric dipole line from "p3d 3F" to "10f 3G" with f = 3.5e-4 and
@@ -782,10 +788,17 @@ def drop_parities_that_strong_lines_contradict(dflevels: pl.DataFrame, transitio
     line from 2s 2S to 3d 2D with f = 1.8e-5 and A = 6.3e5 s^-1.
     """
     parityof = dict(zip(dflevels["levelid"].to_list(), dflevels["parity"].to_list(), strict=True))
+    jof = dict(zip(dflevels["levelid"].to_list(), dflevels["j"].to_list(), strict=True))
     contradictions = transitions.with_columns(
         lowerparity=pl.col("lowerlevel").replace_strict(parityof, return_dtype=pl.Int64),
         upperparity=pl.col("upperlevel").replace_strict(parityof, return_dtype=pl.Int64),
-    ).filter((pl.col("f") > min_f_asserts_e1) & (pl.col("lowerparity") == pl.col("upperparity")))
+        lowerj=pl.col("lowerlevel").replace_strict(jof, return_dtype=pl.Float64),
+        upperj=pl.col("upperlevel").replace_strict(jof, return_dtype=pl.Float64),
+    ).filter(
+        (pl.col("f") > min_f_asserts_e1)
+        & (pl.col("lowerparity") == pl.col("upperparity"))
+        & ~breaks_deltaj_rule(pl.col("lowerj"), pl.col("upperj")).fill_null(False)
+    )
     known = dflevels["parity"].is_not_null().sum()
     if contradictions.is_empty():
         log_comment(flog, ("transitiondata",), f"The labels give a parity to {known:d} of {dflevels.height:d} levels.")
@@ -796,8 +809,9 @@ def drop_parities_that_strong_lines_contradict(dflevels: pl.DataFrame, transitio
         ("transitiondata",),
         f"The labels give a parity to {known:d} of {dflevels.height:d} levels. The reader removed the parity of"
         f" {levelids.len():d} of them. It found {lines_text(contradictions.height)} with f above {min_f_asserts_e1:g}"
-        " between two levels of the same label parity. The reader takes such a line as an electric dipole line,"
-        " which changes the parity, so it uses neither label.",
+        " between two levels of the same label parity. The count has only lines that obey the delta J rule."
+        " The reader takes such a line as an electric dipole line, which changes the parity, so it uses neither"
+        " label.",
     )
     return dflevels.with_columns(
         parity=pl.when(pl.col("levelid").is_in(levelids.implode())).then(None).otherwise(pl.col("parity"))
