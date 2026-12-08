@@ -1213,6 +1213,25 @@ def test_add_level_ids_forbidden_delta_j_yields_to_an_oscillator_strength():
     assert add_level_ids_forbidden(dflevels, weakf)["forbidden"].to_list() == [True]
 
 
+def test_log_deltaj_contradictions_reports_a_strong_line_of_equal_parity():
+    """A wrong parity in a level name makes a strong line forbidden. Ar I of CMFGEN has such names."""
+    from artisatomic.output import log_deltaj_contradictions
+
+    dflevels = pl.DataFrame({"levelid": [0, 1, 2], "parity": [1, 1, 0], "j": [3.0, 4.0, 4.0]})
+    dftransitions = pl.DataFrame({"lowerlevel": [0, 0], "upperlevel": [1, 2], "A": [1.5e6, 1.5e6], "f": [1.57, 1.57]})
+    result = add_level_ids_forbidden(dflevels, dftransitions)
+    assert result["forbidden"].to_list() == [True, False]
+    flog = io.StringIO()
+    log_deltaj_contradictions(flog, result, "Ar I")
+    assert "1 transition of Ar I joins two levels of the same parity but carries f > 0.0001" in flog.getvalue()
+
+    # a weak line of equal parity is an ordinary forbidden line, and an A value alone proves nothing
+    for quiet in (dftransitions.with_columns(f=pl.lit(1.9e-5)), dftransitions.drop("f")):
+        flog = io.StringIO()
+        log_deltaj_contradictions(flog, add_level_ids_forbidden(dflevels, quiet), "Ar I")
+        assert not flog.getvalue()
+
+
 def test_log_deltaj_contradictions_judges_f_and_a_separately():
     """Only a transition strong enough to be E1 contradicts its own J labels.
 

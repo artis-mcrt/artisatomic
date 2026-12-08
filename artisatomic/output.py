@@ -421,6 +421,9 @@ def log_deltaj_contradictions(flog, dftransitions_ion: pl.DataFrame, ionstr: str
     between two levels of the same parity stays forbidden by the Laporte rule, so the function
     reports such transitions with their own line.
 
+    A data set that gives f can also have a strong line that breaks only the Laporte rule. A level
+    name with a wrong parity is one cause. The last line reports those transitions.
+
     CMFGEN's provisional F III set is the known example. It splits a term by a nominal 0.8 cm-1
     and shares the term's f over all the J pairs. A delta J = 2 line can then carry f = 0.116.
     """
@@ -458,6 +461,24 @@ def log_deltaj_contradictions(flog, dftransitions_ion: pl.DataFrame, ionstr: str
                 f" (largest {largest:.3g}). The level names and the"
                 f" {strengthcol} values of this data set disagree. {outcome}",
             )
+
+    # An A value has no such limit, because a forbidden line of a high ion stage can have a large A.
+    if not hasf or "breaksdeltaj" not in dftransitions_ion.columns:
+        return
+    breaksnorule = pl.col("breaksdeltaj").not_()
+    if "breakslsrule" in dftransitions_ion.columns:
+        breaksnorule &= pl.col("breakslsrule").not_()
+    rows = dftransitions_ion.filter(sameparity & breaksnorule & strength_asserts_e1(dftransitions_ion))
+    if not rows.is_empty():
+        log_comment(
+            flog,
+            ("transitiondata",),
+            f"WARNING: {count_text(rows.height, 'transition')} of {ionstr}"
+            f" {'joins' if rows.height == 1 else 'join'} two levels of the same parity but"
+            f" {'carries' if rows.height == 1 else 'carry'} f > {minstrength:g}"
+            f" (largest {rows['f'].abs().max():.3g}). The parities of the level names and the f values of"
+            " this data set disagree. The output writes each such transition as forbidden.",
+        )
 
 
 def resolve_coll_str(dftransitions_ion: pl.DataFrame) -> pl.DataFrame:

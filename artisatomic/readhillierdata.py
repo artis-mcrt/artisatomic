@@ -301,10 +301,11 @@ def hillier_ion_folder(atomic_number, ion_stage):
 def get_level_parity(config: str) -> int:
     """Parity of a Hillier level name: 0 even, 1 odd, -1 no definite parity.
 
-    A trailing 'e' or 'o' in the name is the parity, and almost every name has one. It agrees
-    with every level name in the CMFGEN set whose term is otherwise readable. It is also the only
+    A trailing 'e' or 'o' in the name is the parity, and almost every name has one. It is the only
     thing that reads the intermediate-coupling names correctly. In '3d5(4D)4po[3]' the term
-    letter belongs to the parent term '(4D)' and not to the level.
+    letter belongs to the parent term '(4D)' and not to the level. Some names have a wrong
+    suffix, for example four 6h and 7h levels of Ar I. log_deltaj_contradictions() reports the
+    strong lines that such a name makes forbidden.
 
     Names with no suffix fall back to the sum of l over the occupied orbitals. That leaves the
     levels that merge sub-levels of both parities and so have no parity to read:
