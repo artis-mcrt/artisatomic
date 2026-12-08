@@ -655,12 +655,16 @@ def test_resolve_photoion_targetfractions(tmp_path: Path):
     """Each non-top ion gets its targets resolved against the next ion up; the top ion gets none."""
     from artisatomic.iondata import resolve_photoion_targetfractions
 
-    # the lower ion names the upper ion's ground state as its only target configuration
-    lower = make_iondata(1, is_top_ion=False, targetconfigs=[[("gs2", 1.0)]])
+    # The lower ion names the second level of the upper ion as its only target configuration.
+    # Level id 0 is the result for a name with no match, so it cannot show that the name matched.
+    lower = make_iondata(1, is_top_ion=False, targetconfigs=[[("ex2", 1.0)]])
     upper = make_iondata(2, is_top_ion=True)
+    upper.dfenergylevels = pl.DataFrame(
+        {"levelid": [0, 1], "energyabovegsinpercm": [0.0, 100.0], "g": [9.0, 5.0], "levelname": ["gs2", "ex2"]}
+    )
     resolve_photoion_targetfractions([lower, upper], 26, tmp_path / "log.txt")
 
-    assert lower.photoionization_targetfractions == [[(0, 1.0)]]
+    assert lower.photoionization_targetfractions == [[(1, 1.0)]]
     # the top ion has no upper ion to photoionise to, so the resolver leaves it as the reader gave it
     assert upper.photoionization_targetfractions == []
 
@@ -2968,7 +2972,9 @@ def test_read_adf04_stops_at_the_collision_terminator(tmp_path):
     lines = read_adf04_sample_lines()
     # an ADAS process-code row sits inside the collision block; the trailer follows the terminator
     processrow = "R  1  +1" + " 3.24-13" * 22 + "\n"
-    trailer = ["  -1\n", "  -1  -1\n", "C-----\n", "C PRODUCER: test\n", "   1   2 9.99+99\n"]
+    # A comment line ends the block also. The row after the terminator comes before the comment
+    # lines, so only the terminator keeps that row out of the block.
+    trailer = ["  -1\n", "  -1  -1\n", "   1   2 9.99+99\n", "C-----\n", "C PRODUCER: test\n"]
     assert lines[-2:] == ["  -1\n", "  -1  -1\n"]
     filepath = tmp_path / "27_3.adf04"
     filepath.write_text("".join([*lines[:-2], processrow, *trailer]))
@@ -2977,6 +2983,7 @@ def test_read_adf04_stops_at_the_collision_terminator(tmp_path):
     _, energylevels, dfupsilon, _ = readadasdata.read_adf04(filepath, flog, 5010.0, 27, 3)
     assert len(energylevels) == 262
     assert len(dfupsilon) == 235
+    assert "WARNING" not in flog.getvalue()
     assert "The reader skipped 1 collision rows that are not an electron impact excitation." in flog.getvalue()
     assert "The levels, the transitions and the collision strengths come from " in flog.getvalue()
 
@@ -4607,11 +4614,13 @@ def test_get_photoiontargetfractions_keeps_the_ground_state_for_a_different_term
     from artisatomic import readhillierdata
 
     dfenergy_levels = pl.DataFrame({"levelid": [0], "levelname": ["3s2_3p6_4s_2Se[1/2]"], "g": [2.0]})
+    # The level with the other parity is not at level id 0 here. Level id 0 is also the result
+    # for a name with no match, so a match of that level would not show.
     dfenergy_levels_upperion = pl.DataFrame(
         {
             "levelid": [0, 1],
-            "levelname": ["3s2_3p6_1Se[0]", "3s2_3p5_4s_3Po[2]"],
-            "g": [1.0, 5.0],
+            "levelname": ["3s2_3p5_4s_3Po[2]", "3s2_3p6_1Se[0]"],
+            "g": [5.0, 1.0],
         }
     )
     targetconfigs: list[list[tuple[str, float]] | None] = [[("3s2_3p6_1So", 1.0)]]
