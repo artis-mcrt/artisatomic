@@ -7588,12 +7588,20 @@ def test_makerecombratefile_omits_an_ion_with_no_chianti_radiative_parameters(tm
         "get_composition_data",
         lambda _path: pl.DataFrame({"Z": [2], "lowermost_ion_stage": [1], "uppermost_ion_stage": [3]}),
     )
-    monkeypatch.setattr(makerecombratefile, "import_chianti_core", lambda _firstion: FakeChianti)
+    firstions: list[str] = []
+
+    def import_fake_chianti(firstion: str) -> type[FakeChianti]:
+        firstions.append(firstion)
+        return FakeChianti
+
+    monkeypatch.setattr(makerecombratefile, "import_chianti_core", import_fake_chianti)
     outputfolder = tmp_path / "artis_files"
     outputfolder.mkdir()
     monkeypatch.setattr("sys.argv", ["makeartisrecombratefile", "-output_folder", str(outputfolder)])
     makerecombratefile.main()
 
+    # the name of a Nahar file has the ion stage after the recombination, so the message gives the name
+    assert firstions == ["Z=2 He ion stage 2 (he1.rrc*.txt)"]
     lines = (outputfolder / "recombrates.txt").read_text(encoding="utf-8").splitlines()
     assert lines[0] == "2 3 81"
     assert len(lines) == 82
@@ -7756,8 +7764,12 @@ def test_find_nahar_file_skips_a_sync_copy(tmp_path, capsys):
     for name in ("fe2.rrc (1).txt", "fe2.rrc.txt", "fe2.rrc.ls.txt", "fe21.rrc.txt"):
         (tmp_path / name).write_text("", encoding="utf-8")
     assert find_nahar_file(tmp_path, 26, 2) == tmp_path / "fe2.rrc.ls.txt"
-    assert "skipped the file fe2.rrc (1).txt" in capsys.readouterr().out
+    output = capsys.readouterr().out
+    assert "skipped the file fe2.rrc (1).txt" in output
+    assert "2 files have the name fe2.rrc*.txt. The program uses fe2.rrc.ls.txt and not fe2.rrc.txt." in output
     assert find_nahar_file(tmp_path, 26, 3) is None
+    assert find_nahar_file(tmp_path, 26, 21) == tmp_path / "fe21.rrc.txt"
+    assert not capsys.readouterr().out
 
 
 def write_qub_co2_phixs_files(folder: Path, level3scale: float) -> None:
