@@ -26,7 +26,7 @@ def names_in_checksum_list(text: str) -> list[str]:
 
 def test_the_test_sets_exist():
     """A change of the folder layout must not leave the test below with no set."""
-    assert TEST_NAMES == ["adas", "cmfgen", "cmfgen_lowz", "floers25", "jplt", "kurucz", "mons"]
+    assert set(TEST_NAMES) >= {"adas", "cmfgen", "cmfgen_lowz", "floers25", "jplt", "kurucz", "mons"}
 
 
 @pytest.mark.parametrize("testname", TEST_NAMES)
