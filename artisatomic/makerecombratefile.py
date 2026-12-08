@@ -134,12 +134,8 @@ def read_chianti_trparams(filename: Path) -> TotalRateTable:
     except (IndexError, ValueError) as err:
         msg = f"{filename} does not start with a count line and that count of rows of numbers"
         raise ValueError(msg) from err
-    if (
-        rowcount < 1
-        or len(rows) != rowcount
-        or any(len(row) != 2 for row in rows)
-        or lines[1 + rowcount : 2 + rowcount] != ["-1"]
-    ):
+    # a file with fewer rows than the count has no line at the place of the line with -1
+    if rowcount < 1 or any(len(row) != 2 for row in rows) or lines[1 + rowcount : 2 + rowcount] != ["-1"]:
         msg = f"{filename} does not have {rowcount} rows of a temperature and a rate before a line with -1"
         raise ValueError(msg)
 

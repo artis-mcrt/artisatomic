@@ -7798,6 +7798,8 @@ def test_read_chianti_trparams_stops_for_a_bad_file(tmp_path, rows, count, messa
         ("    0\n-1\n", "does not have 0 rows"),
         ("    2\n 1.0e+01 1.0e-10 5.0\n 1.0e+02 1.0e-11\n-1\n", "does not have 2 rows"),
         ("    2\n 1.0e+01\n 1.0e+02 1.0e-11\n-1\n", "does not have 2 rows"),
+        # the file ends before the second row
+        ("    2\n 1.0e+01 1.0e-10\n", "does not have 2 rows"),
         ("    2\n 1.0e+01 1.0e-10\n inf 1.0e-11\n-1\n", "a value that is not a positive finite number"),
         ("    2\n 1.0e+01 inf\n 1.0e+02 1.0e-11\n-1\n", "a value that is not a positive finite number"),
         ("    2\n 0.0 1.0e-10\n 1.0e+02 1.0e-11\n-1\n", "a value that is not a positive finite number"),
