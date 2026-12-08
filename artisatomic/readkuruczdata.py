@@ -654,6 +654,77 @@ def combine_line_components(dfgfall: pl.DataFrame, flog) -> pl.DataFrame:
     return pl.concat([wholelines, combined], how="diagonal_relaxed").select(wholelines.columns)
 
 
+# Two energies of one label and J that are at most this far apart are one level. In gfall08oct17, most
+# such pairs differ by 0.001 to 0.01 cm^-1 (two sources, or a rounded value). Y I gives 'd25s a4P'
+# J = 0.5 at 15221.633 and at 15221.663 cm^-1.
+level_energy_tolerance_percm = 0.05
+
+
+def merge_levels_at_near_energies(dfgfall: pl.DataFrame, flog) -> pl.DataFrame:
+    """Give one energy to a level that the lines give at two or more near energies.
+
+    The key of a level holds its energy. gfall can give one level at energies that differ by a few
+    0.001 cm^-1 in different lines. Without this function, such a level becomes two levels, each with
+    the full statistical weight and a part of the lines.
+
+    Energies with the same label and J are one level if each is at most level_energy_tolerance_percm
+    above the energy before it. The level gets the energy that most lines give, and the lowest of
+    these for equal counts. Two lines of such a level to one other level stay two transitions if
+    their loggf values differ, as for all lines of a level pair.
+    """
+    sides = ("lower", "upper")
+    energies = (
+        pl.concat(
+            dfgfall.select(
+                label=pl.col(f"label_{side}"), j=pl.col(f"j_{side}"), energy=pl.col(f"energyabovegsinpercm_{side}")
+            )
+            for side in sides
+        )
+        .group_by("label", "j", "energy")
+        .agg(nlines=pl.len())
+        .sort("label", "j", "energy")
+        .with_columns(
+            group=(pl.col("energy").diff() > level_energy_tolerance_percm)
+            .fill_null(value=False)
+            .cum_sum()
+            .over("label", "j")
+        )
+        .with_columns(
+            mergedenergy=pl.col("energy")
+            .sort_by("nlines", "energy", descending=[True, False])
+            .first()
+            .over("label", "j", "group")
+        )
+        .filter(pl.col("energy") != pl.col("mergedenergy"))
+    )
+    if energies.is_empty():
+        return dfgfall
+    for side in sides:
+        key = [f"label_{side}", f"j_{side}", f"energyabovegsinpercm_{side}"]
+        dfgfall = (
+            dfgfall.join(
+                energies.drop("nlines", "group"),
+                left_on=key,
+                right_on=["label", "j", "energy"],
+                how="left",
+                maintain_order="left",
+            )
+            .with_columns(pl.coalesce("mergedenergy", key[2]).alias(key[2]))
+            .drop("mergedenergy")
+        )
+    nlevels = energies.select("label", "j", "mergedenergy").n_unique()
+    example = energies.row(0, named=True)
+    log_comment(
+        flog,
+        ("adata", "transitiondata"),
+        f"The file gives {'1 level' if nlevels == 1 else f'{nlevels:d} levels'} at two or more energies, each"
+        f" {level_energy_tolerance_percm:g} cm^-1 or less above the energy before it. The reader gives each such"
+        f" level the energy that most lines give. For example, {example['label']!r} J = {example['j']} at"
+        f" {example['energy']} cm^-1 gets {example['mergedenergy']} cm^-1.",
+    )
+    return dfgfall
+
+
 def with_level_label_keys(dfgfall: pl.DataFrame) -> pl.DataFrame:
     """Add a label key for each level. Two rows give the same level if the energy, J and label key are equal.
 
@@ -798,6 +869,7 @@ def read_levels_and_transitions(atomic_number: int, ion_stage: int, flog) -> tup
     dfgfall = round_j_to_half_integers(dfgfall, atomic_number - ion_charge, flog)
     dfgfall = assign_missing_j(dfgfall, atomic_number - ion_charge, flog)
     dfgfall = combine_line_components(dfgfall, flog)
+    dfgfall = merge_levels_at_near_energies(dfgfall, flog)
     dfgfall = drop_lines_of_a_second_ground_j(dfgfall, flog)
     warn_impossible_j(dfgfall, atomic_number - ion_charge, flog)
     gfall = with_level_label_keys(dfgfall).lazy()
