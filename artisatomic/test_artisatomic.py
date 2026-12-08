@@ -2891,6 +2891,15 @@ def test_reduce_phixs_tables_worker_rejects_unsorted_table():
         reduce_phixs_tables_worker(6000.0, output_xgrid(100, 0.03), tablein)
 
 
+@pytest.mark.parametrize("badenergy", [float("inf"), float("nan")])
+def test_reduce_phixs_tables_worker_rejects_an_energy_that_is_not_finite(badenergy):
+    """An infinite last energy passes the order test, and the averages of the last intervals are then wrong."""
+    energyryd = np.array([1.0, 2.0, badenergy])
+    tablein = np.column_stack([energyryd, np.ones_like(energyryd)])
+    with pytest.raises(ValueError, match="A source energy is not finite at row 3"):
+        reduce_phixs_tables_worker(6000.0, output_xgrid(100, 0.03), tablein)
+
+
 def test_reduce_phixs_tables_names_the_key_of_a_bad_table():
     """A negative cross section must raise, and the message must name the key of the table.
 
