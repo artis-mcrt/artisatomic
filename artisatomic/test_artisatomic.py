@@ -9045,6 +9045,44 @@ def test_read_coldata_takes_no_value_from_a_file_that_declares_no_transitions():
     assert any("declares 0 transitions but has 6 lines" in line for line in flog.comments["transitiondata"])
 
 
+def test_read_coldata_adds_a_second_line_in_the_same_order():
+    """The Fe I collision file gives 3d6_4s2_a5De[4]-3d7(4F)4s_a5Fe[3] two times, and CMFGEN adds the two values."""
+    cmfgen_corpus_or_skip()
+    flog = IonLog(io.StringIO(), {"adata": [], "transitiondata": [], "phixsdata": []})
+    _, dflevels, _ = readhillierdata.read_levels_and_transitions_from_file(26, 1, flog)
+    upsilondict = upsilon_dict(
+        readhillierdata.read_coldata(26, 1, dflevels, phixs_args(electrontemperature=6000), flog)
+    )
+    # the values at 3981 K, the temperature of the file that is nearest to 6000 K
+    assert upsilondict[0, 7] == pytest.approx(1.260e-01 + 3.440e-02)
+    assert any(
+        "The reader adds the new value 3.44e-02 to the collision strength 1.26e-01, as CMFGEN does." in line
+        for line in flog.comments["transitiondata"]
+    )
+
+
+def test_read_coldata_takes_the_later_order_of_a_pair_in_the_two_orders():
+    """The Ni IV collision file gives 4He[7/2]-4He[11/2] and later 4He[11/2]-4He[7/2]. CMFGEN uses the later line."""
+    cmfgen_corpus_or_skip()
+    flog = IonLog(io.StringIO(), {"adata": [], "transitiondata": [], "phixsdata": []})
+    _, dflevels, _ = readhillierdata.read_levels_and_transitions_from_file(28, 4, flog)
+    upsilondict = upsilon_dict(
+        readhillierdata.read_coldata(28, 4, dflevels, phixs_args(electrontemperature=6000), flog)
+    )
+    levelnames = dflevels["levelname"].to_list()
+    assert levelnames[30] == "3d6(3H)4s_4He[11/2]"
+    assert levelnames[32] == "3d6(3H)4s_4He[7/2]"
+    # the values at 8000 K: 1.04E+01 in the first line of the pair, and 1.66E+00 in the line with the other order
+    assert upsilondict[30, 32] == pytest.approx(1.66)
+    # 3d7_4Fe[9/2]-3d6(3H)4s_4He[7/2] has two lines in one order, 3.15E-01 and 1.74E+00
+    assert upsilondict[0, 32] == pytest.approx(3.15e-01 + 1.74)
+    assert any(
+        "in the two orders of its levels. The reader takes the new value 1.66e+00 in place of the collision strength"
+        " 1.04e+01, as CMFGEN does." in line
+        for line in flog.comments["transitiondata"]
+    )
+
+
 def test_read_levels_keeps_a_level_that_only_the_collision_file_names():
     """Ca VIII 3s_3p(3P)3d_4Fo[7/2] has no radiative transition, but its collision data stays."""
     cmfgen_corpus_or_skip()
