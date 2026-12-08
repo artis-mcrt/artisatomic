@@ -4,6 +4,7 @@
 import argparse
 import io
 import math
+from pathlib import Path
 
 import artistools as at
 import polars as pl
@@ -127,7 +128,8 @@ def main():
     """Fetch a NuDat3 decay table for each nuclide in betaminusdecays.txt and alphadecays.txt.
 
     It also fetches the table of each nuclide in nuclides_with_artis_hardcoded_decay_data.
-    The script reads the two files from the artistools data directory. It skips a beta-minus row
+    The script reads the two files from the folder of the option -decaydatafolder. The default is
+    the artistools data directory, whose files can be older than the files of ARTIS. It skips a beta-minus row
     with Q <= 0 or with no positive lifetime, and an alpha row with no positive half-life. It
     stops if the beta-minus file then gives a nuclide more than one time. If the alpha file gives
     a nuclide more than one time, the script uses the last row of that nuclide. It
@@ -138,13 +140,26 @@ def main():
     for the nuclide. It also stays if a gamma line of the ground level has no energy or no
     intensity. A parent level that NuDat gives as unknown is not the ground level.
     """
-    argparse.ArgumentParser(description=__doc__).parse_args()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "-decaydatafolder",
+        "--decaydatafolder",
+        type=Path,
+        help=(
+            "Folder that holds betaminusdecays.txt and alphadecays.txt, for example the data folder of an ARTIS"
+            " checkout. The default is the data folder of artistools. Its files can be older than the files of"
+            " ARTIS, and the command writes a gamma file only for a nuclide of the two files."
+        ),
+    )
+    args = parser.parse_args()
+    decaydatafolder = args.decaydatafolder if args.decaydatafolder is not None else at.get_path("datadir")
+    print(f"The nuclides come from betaminusdecays.txt and alphadecays.txt in {decaydatafolder}")
     outfolder = PYDIR.parent / "artis_files" / "data"
     outfolder.mkdir(parents=True, exist_ok=True)
 
     dfbetaminus = (
         pl.read_csv(
-            at.get_path("datadir") / "betaminusdecays.txt",
+            decaydatafolder / "betaminusdecays.txt",
             separator=" ",
             comment_prefix="#",
             has_header=False,
@@ -160,7 +175,7 @@ def main():
 
     dfalpha = (
         pl.read_csv(
-            at.get_path("datadir") / "alphadecays.txt",
+            decaydatafolder / "alphadecays.txt",
             separator=" ",
             comment_prefix="#",
             has_header=False,

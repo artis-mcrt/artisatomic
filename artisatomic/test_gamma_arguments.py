@@ -119,6 +119,15 @@ def test_a_complete_ground_level_table_replaces_the_spectrum(monkeypatch, tmp_pa
     assert spectrumpath.read_text(encoding="utf-8") == "2\n1.157  0.9990\n1.499  0.0091\n"
 
 
+def test_the_decay_tables_come_from_the_folder_of_the_option(monkeypatch, tmp_path):
+    """The decay files of ARTIS can hold more nuclides than the files of artistools, so an option gives their folder."""
+    spectrumpath = run_with_responses(monkeypatch, tmp_path, nudat_response(sc44_rows))
+    monkeypatch.setattr("sys.argv", ["makeartisgammaspecfiles", "--decaydatafolder", str(tmp_path)])
+    monkeypatch.setattr(gamma.at, "get_path", lambda _name: tmp_path / "a folder with no decay file")
+    gamma.main()
+    assert spectrumpath.read_text(encoding="utf-8") == "2\n1.157  0.9990\n1.499  0.0091\n"
+
+
 def test_a_truncated_table_keeps_the_earlier_spectrum(monkeypatch, tmp_path):
     """A response that stops after one complete row must not give a spectrum of one line."""
     spectrumpath = run_with_responses(monkeypatch, tmp_path, nudat_response(sc44_rows[:1], complete=False))
