@@ -138,7 +138,8 @@ def main():
     gamma line for the file, the script writes no file and deletes the file of an earlier run. The
     file of an earlier run stays if NuDat gives no table, an incomplete table, or no ground level
     for the nuclide. It also stays if a gamma line of the ground level has no energy or no
-    intensity. A parent level that NuDat gives as unknown is not the ground level.
+    intensity. A parent level that NuDat gives as unknown is not the ground level. At its end, the
+    script names each nuclide whose gamma energy differs by more than 10 % from the decay file.
     """
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -208,6 +209,7 @@ def main():
     nuclides_with_incomplete_table: list[str] = []
     nuclides_with_unknown_line: list[str] = []
     nuclides_without_groundlevel: list[str] = []
+    nuclides_with_other_e_gamma: list[str] = []
     with requests.Session() as session:
         session.mount(
             "https://",
@@ -302,11 +304,15 @@ def main():
                         file_e_gamma = maybedfbetaminusrow["E_gamma[MeV]"].item() * 1000
                         strwarn = "" if math.isclose(e_gamma, file_e_gamma, rel_tol=0.1) else " WARNING!!!!!!"
                         print(f"    betaminusdecays.txt Egamma: {file_e_gamma:7.1f} keV {strwarn}")
+                        if strwarn:
+                            nuclides_with_other_e_gamma.append(strnuclide)
 
                     elif maybedfalpharow.height > 0:
                         file_e_gamma = maybedfalpharow["E_gamma[MeV]"].item() * 1000
                         strwarn = "" if math.isclose(e_gamma, file_e_gamma, rel_tol=0.1) else " WARNING!!!!!!"
                         print(f"        alphadecays.txt Egamma: {file_e_gamma:7.1f} keV {strwarn}")
+                        if strwarn:
+                            nuclides_with_other_e_gamma.append(strnuclide)
 
                     dfout = pl.DataFrame(
                         {
@@ -338,6 +344,15 @@ def main():
                 if not found_groundlevel:
                     print("  ERROR! the table has no ground level")
                     nuclides_without_groundlevel.append(strnuclide)
+
+    # ARTIS takes the gamma energy of a nuclide from the sum of the lines of its gamma file, and not
+    # from the decay file. A difference can be correct: the decay file can include the energy of X-ray
+    # lines, which the gamma file does not hold. So the run does not stop.
+    if nuclides_with_other_e_gamma:
+        print(
+            f"\nWARNING: The gamma energy of the NuDat lines differs by more than 10 % from the gamma energy of the"
+            f" decay file for {len(nuclides_with_other_e_gamma)} nuclides: {', '.join(nuclides_with_other_e_gamma)}"
+        )
 
     # a run that skipped a nuclide must not end with an exit code of 0 and a missing file
     problems = []

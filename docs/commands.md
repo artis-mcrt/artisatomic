@@ -73,6 +73,11 @@ Give the `data` folder of an ARTIS checkout with `-decaydatafolder` to use the n
 The command writes each file `gamma_<nuclide>.txt` into `artis_files/data` in the repository, and no
 option changes that folder.
 
+ARTIS takes the gamma energy of a nuclide from the sum of the lines of its gamma file. At its end, the
+command names each nuclide whose sum differs by more than 10 % from the gamma energy of the decay file.
+A difference can be correct: the decay file can include the energy of X-ray lines, which the gamma file
+does not hold. The command therefore does not stop.
+
 ```{program-output} makeartisgammaspecfiles --help
 ```
 

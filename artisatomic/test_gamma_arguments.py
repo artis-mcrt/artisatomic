@@ -112,11 +112,24 @@ def run_with_responses(monkeypatch, tmp_path: Path, sc44_response: str) -> Path:
 sc44_rows = [nudat_row("0.0", "G", "1157.020", "99.9"), nudat_row("0.0", "G", "1499.46", "0.908")]
 
 
-def test_a_complete_ground_level_table_replaces_the_spectrum(monkeypatch, tmp_path):
-    """A complete table with a ground level gives the gamma lines in MeV, sorted by energy."""
+def test_a_complete_ground_level_table_replaces_the_spectrum(monkeypatch, tmp_path, capsys):
+    """A complete table with a ground level gives the gamma lines in MeV, sorted by energy.
+
+    The decay table of the test gives 0.5 MeV, and the lines give 1.17 MeV. The run reports the nuclide
+    at its end and does not stop.
+    """
     spectrumpath = run_with_responses(monkeypatch, tmp_path, nudat_response(list(reversed(sc44_rows))))
     gamma.main()
     assert spectrumpath.read_text(encoding="utf-8") == "2\n1.157  0.9990\n1.499  0.0091\n"
+    assert capsys.readouterr().out.endswith("from the gamma energy of the decay file for 1 nuclides: sc44\n")
+
+
+def test_a_gamma_energy_near_the_value_of_the_decay_file_gives_no_warning(monkeypatch, tmp_path, capsys):
+    """A difference below 10 % is not in the report at the end of the run."""
+    run_with_responses(monkeypatch, tmp_path, nudat_response(sc44_rows))
+    (tmp_path / "betaminusdecays.txt").write_text("44 21 1.0 1.17 0.3 0.2 100.0\n", encoding="utf-8")
+    gamma.main()
+    assert "differs by more than 10 %" not in capsys.readouterr().out
 
 
 def test_the_decay_tables_come_from_the_folder_of_the_option(monkeypatch, tmp_path):
