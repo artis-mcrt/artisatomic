@@ -1057,8 +1057,8 @@ def test_read_coldata_term_to_j_redistribution():
         return dflevels["g"].to_list(), upsilondict, levelids_of_term, flog.getvalue()
 
     gvalues, upsilondict, levelids_of_term, log = read_ion(8, 3)
-    # every line of the O III file names a term
-    assert "948 lines of the collision data file name a term and no J value" in log
+    # the file declares 1224 transitions, and 945 of its first 1224 lines name a term
+    assert "945 lines of the collision data file name a term and no J value" in log
 
     lower_ids = levelids_of_term["2s2_2p2_3Pe"]  # J = 0, 1, 2 with g = 1, 3, 5
     upper_ids = levelids_of_term["2s_2p3_3Do"]
@@ -9043,6 +9043,27 @@ def test_read_coldata_takes_no_value_from_a_file_that_declares_no_transitions():
     dfupsilon = readhillierdata.read_coldata(27, 1, dflevels, phixs_args(), flog)
     assert dfupsilon.is_empty()
     assert any("declares 0 transitions but has 6 lines" in line for line in flog.comments["transitiondata"])
+
+
+def test_read_coldata_takes_only_the_declared_count_of_lines():
+    """The C I collision file declares 3 transitions and gives 7 lines. CMFGEN reads only the first 3 lines."""
+    cmfgen_corpus_or_skip()
+    flog = IonLog(io.StringIO(), {"adata": [], "transitiondata": [], "phixsdata": []})
+    _, dflevels, _ = readhillierdata.read_levels_and_transitions_from_file(6, 1, flog)
+    upsilondict = upsilon_dict(readhillierdata.read_coldata(6, 1, dflevels, phixs_args(), flog))
+    # the three lines of the declared count give the pairs of the term 2s2_2p2_3Pe
+    assert sorted(upsilondict) == [(0, 1), (0, 2), (1, 2)]
+    assert all(upsilon > 0.0 for upsilon in upsilondict.values())
+    warning = (
+        "WARNING: The collision data file declares 3 transitions but has 7 lines. The reader takes only the first 3"
+        " lines, as CMFGEN does."
+    )
+    assert warning in flog.comments["transitiondata"]
+    assert readhillierdata.collision_file_level_names(6, 1) == {
+        "2s2_2p2_3Pe[0]",
+        "2s2_2p2_3Pe[1]",
+        "2s2_2p2_3Pe[2]",
+    }
 
 
 def test_read_levels_keeps_a_level_that_only_the_collision_file_names():
