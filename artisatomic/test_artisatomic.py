@@ -8996,6 +8996,15 @@ def test_read_coldata_keeps_the_tokens_of_a_row_with_the_count_of_the_header(tmp
         assert "tens digit" not in log
 
 
+def test_read_coldata_reports_a_row_with_no_dash_between_the_names(tmp_path, monkeypatch):
+    """The Ni XIV file has only a space between the two names. The reader takes the row, and CMFGEN does not."""
+    dfupsilon, log = read_small_coldata(tmp_path, monkeypatch, ["A B     1.000     0.500     2.000"], 1e4, ion=(26, 2))
+    assert upsilon_dict(dfupsilon) == {(0, 1): pytest.approx(0.5)}
+    assert "gives A and B with no dash between the two names" in log
+    for row in ("A-B     1.000     0.500     2.000", "A - B   1.000     0.500     2.000"):
+        assert "no dash" not in read_small_coldata(tmp_path, monkeypatch, [row], 1e4, ion=(26, 2))[1]
+
+
 def test_read_coldata_joins_no_tokens_outside_the_split_tens_digit_ions(tmp_path, monkeypatch):
     """Only the P II file splits a value. In the file of a different ion, a plain digit is a value of its own."""
     assert (26, 2) not in readhillierdata.coldata_split_tens_digit_ions

@@ -2764,6 +2764,15 @@ def read_coldata(atomic_number, ion_stage, dfenergy_levels: pl.DataFrame, args, 
 
             if header_row != []:
                 namefrom, nameto, upsilonvalues = split_coldata_row(row)
+                if [namefrom, nameto] == row[:2]:
+                    log_detail(
+                        flog,
+                        ("transitiondata",),
+                        "collision row with no dash",
+                        f"WARNING: The collision data file gives {namefrom} and {nameto} with no dash between the"
+                        " two names. The reader takes the values of the row. CMFGEN finds no level pair in such a row"
+                        " (gen_omega_rd_v2.f) and takes no value.",
+                    )
                 # a row with the count of the header keeps its tokens. Thus a plain value from 1 to 9 stays a value.
                 if splittensdigits and len(upsilonvalues) > num_expected_t_values:
                     joinedvalues = join_split_tens_digits(upsilonvalues)
