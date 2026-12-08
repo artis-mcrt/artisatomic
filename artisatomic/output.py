@@ -837,22 +837,29 @@ def log_repeated_level_pairs(flog, dftransitions_ion: pl.DataFrame) -> None:
     set lists two times. A reader removes such exact repeats. This function reports the rest, so
     that a reader of the output file knows that ARTIS merges them.
 
+    The line also names the level with the most repeats. A reader can give one level to two levels
+    of the source that have the same key. Each line of the second level then repeats a pair of
+    the first. The Dy III level at 30966 cm^-1 of DREAM and the 3sng levels of Al II in the Kurucz
+    file are examples.
+
     The frame must be in the order of the level pairs, as the writer sorts it.
     """
     if dftransitions_ion.is_empty():
         return
-    nrepeated = dftransitions_ion.select(
-        (
-            (pl.col("lowerlevel") == pl.col("lowerlevel").shift())
-            & (pl.col("upperlevel") == pl.col("upperlevel").shift())
-        ).sum()
-    ).item()
-    if nrepeated:
+    repeats = dftransitions_ion.filter(
+        (pl.col("lowerlevel") == pl.col("lowerlevel").shift()) & (pl.col("upperlevel") == pl.col("upperlevel").shift())
+    )
+    if not repeats.is_empty():
+        # sort=True puts the largest count first, and the sort before it makes the lowest id win a tie
+        levelid, levelrepeats = (
+            pl.concat([repeats["lowerlevel"], repeats["upperlevel"]]).sort().value_counts(sort=True).row(0)
+        )
         log_comment(
             flog,
             ("transitiondata",),
             f"WARNING: the count of transitions that name the same pair of levels as the transition before them is"
-            f" {nrepeated:d}. ARTIS adds the A values of such transitions into one transition.",
+            f" {repeats.height:d}. ARTIS adds the A values of such transitions into one transition. Level"
+            f" {levelid + 1:d} has the most such transitions, with {levelrepeats:d}.",
         )
 
 

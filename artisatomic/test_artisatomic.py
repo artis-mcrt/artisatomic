@@ -8700,13 +8700,21 @@ def test_log_repeated_level_pairs():
     """Two transitions of one level pair get one counted warning, because ARTIS adds their A values."""
     from artisatomic.output import log_repeated_level_pairs
 
-    dftransitions = pl.DataFrame({"lowerlevel": [0, 0, 0, 1], "upperlevel": [1, 1, 2, 2], "A": [1.0, 2.0, 3.0, 4.0]})
+    dftransitions = pl.DataFrame(
+        {
+            "lowerlevel": [0, 0, 0, 1, 1, 1, 1],
+            "upperlevel": [1, 1, 2, 2, 2, 3, 3],
+            "A": [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0],
+        }
+    )
     flog = IonLog(io.StringIO(), {"transitiondata": []})
     log_repeated_level_pairs(flog, dftransitions)
+    # the level id 1 is in each of the three repeated pairs, and the files count the levels from 1
     assert flog.comments["transitiondata"] == [
         (
             "WARNING: the count of transitions that name the same pair of levels as the transition before them is"
-            " 1. ARTIS adds the A values of such transitions into one transition."
+            " 3. ARTIS adds the A values of such transitions into one transition. Level 2 has the most such"
+            " transitions, with 3."
         )
     ]
 
