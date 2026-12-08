@@ -3283,8 +3283,8 @@ def test_read_adf04_keeps_the_first_upsilon_of_a_pair(tmp_path):
     flog = io.StringIO()
     upsilons = upsilon_dict(readadasdata.read_adf04(write_hydrogen_adf04(tmp_path, rows), flog, 5000.0, 1, 1)[2])
     assert upsilons == {(0, 1): pytest.approx(0.429)}
-    assert "transition 1 to 2. The reader keeps 4.29e-01 and ignores 3.00e-01" in flog.getvalue()
-    assert "transition 1 to 2. The reader keeps 4.29e-01 and ignores 2.00e-01" in flog.getvalue()
+    assert "2 collision rows of 1_1.adf04 repeat the level pair of an earlier row" in flog.getvalue()
+    assert "The first repeat has the file indices 2 -> 1." in flog.getvalue()
 
 
 def test_read_adf04_stops_at_a_collision_pair_outside_the_levels(tmp_path):
@@ -3306,10 +3306,12 @@ def test_read_adf04_returns_only_the_rows_that_it_can_parse(tmp_path):
     rows = [
         "   2   1 1.00+08 5.00-01 5.00-01",
         "   2   1 1.234+05 1.000-01 2.000-01",  # 9 columns for each value: the A-value reads as 1.234
-        "   2   1 6.27+08 4.29-01",  # no upsilon at the second temperature
+        "   3   1 6.27+08 4.29-01",  # no upsilon at the second temperature
     ]
+    levels = (*hydrogen_levels, "    3 3S                 (2)0( 0.5)    97492.")
     flog = io.StringIO()
-    _, _, dfupsilon, collisiondf = readadasdata.read_adf04(write_hydrogen_adf04(tmp_path, rows), flog, 1e6, 1, 1)
+    filepath = write_hydrogen_adf04(tmp_path, rows, levels=levels)
+    _, _, dfupsilon, collisiondf = readadasdata.read_adf04(filepath, flog, 1e6, 1, 1)
     assert upsilon_dict(dfupsilon) == {(0, 1): pytest.approx(0.5)}
     assert collisiondf.columns == ["upper", "lower", "avalue", "upsilon"]
     assert collisiondf["avalue"].to_list() == [1e8, 6.27e8]
@@ -9246,7 +9248,30 @@ def test_adas_reader_keeps_one_a_value_for_a_repeated_pair(tmp_path, monkeypatch
     result = readadasdata.read_adas_levels_and_transitions(1, 1, flog, phixs_args(electrontemperature=5000.0))
     dftransitions = result[2]
     assert dftransitions.height == 1
-    assert any("on more than one row for 1 rows" in line for line in flog.comments["transitiondata"])
+    assert any(
+        "1 collision rows of 1_1.adf04 repeat the level pair" in line for line in flog.comments["transitiondata"]
+    )
+
+
+@pytest.mark.parametrize(
+    ("firstrow", "avalues", "upsilons"),
+    [
+        # the first row has no A-value, so the pair has no radiative line
+        ("   2   1 0.00+00 4.29-01 5.29-01", [], {(0, 1): 0.429}),
+        # the first row has asterisks in place of the upsilon, so the pair has no collision strength
+        ("   2   1 6.27+08******** 5.29-01", [6.27e8], {}),
+    ],
+)
+def test_adas_reader_takes_the_a_value_and_the_upsilon_of_a_pair_from_one_row(
+    tmp_path, monkeypatch, firstrow, avalues, upsilons
+):
+    """A second row must not give the value that the first row of a level pair lacks."""
+    write_hydrogen_adf04(tmp_path, [firstrow, "   2   1 1.00+08 3.00-01 3.00-01"])
+    monkeypatch.setattr(readadasdata, "adaspath", tmp_path)
+    flog = IonLog(io.StringIO(), {"adata": [], "transitiondata": [], "phixsdata": []})
+    result = readadasdata.read_adas_levels_and_transitions(1, 1, flog, phixs_args(electrontemperature=5000.0))
+    assert result[2]["A"].to_list() == pytest.approx(avalues)
+    assert upsilon_dict(result[3]) == pytest.approx(upsilons)
 
 
 def test_adas_parity_and_valence_n_ignore_an_unclosed_parent_term():
