@@ -675,7 +675,7 @@ def read_adf04(
             log_comment(
                 flog,
                 ("transitiondata",),
-                f"WARNING: {repeated_rows.height:d} collision rows of {filepath.name} repeat the level pair of an"
+                f"WARNING: {repeated_rows.height:d} collision rows of {Path(filepath).name} repeat the level pair of an"
                 f" earlier row. The reader keeps the first row of each pair. The first repeat has the file indices"
                 f" {lower} -> {upper}.",
             )
