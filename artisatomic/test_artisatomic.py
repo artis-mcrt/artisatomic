@@ -5062,14 +5062,15 @@ def test_readfloers25data_pertype_merge_swap_and_forbidden(monkeypatch, tmp_path
     (tmp_path / "57LaII_levels_calib.txt").write_text(
         header + " Index Energy J Parity Configuration\n 0 0.0 0 0 5d1\n 1 100.0 1 1 5p1\n 2 200.0 2 0 4f1\n"
     )
-    transheader = header + " Lower Upper A Type\n"
-    (tmp_path / "57LaII_transitions_calib_E1.txt").write_text(transheader + " 0 1 1.0e+06 E1\n")
+    transheader = header + " Lower Upper A Type E_Transition WV_Transition\n"
+    (tmp_path / "57LaII_transitions_calib_E1.txt").write_text(transheader + " 0 1 1.0e+06 E1 1000.00 100000.00\n")
     # the row to level 9 references a level that the levels file does not list: discard it
     (tmp_path / "57LaII_transitions_calib_M1.txt").write_text(
-        transheader + " 0 1 2.0e+00 M1\n 0 2 2.0e+00 M1\n 0 9 4.0e+00 M1\n"
+        transheader
+        + " 0 1 2.0e+00 M1 1000.00 100000.00\n 0 2 2.0e+00 M1 1000.00 100000.00\n 0 9 4.0e+00 M1 1000.00 100000.00\n"
     )
     # the E2 row is in reverse order on purpose: it must swap and then merge with the M1 row
-    (tmp_path / "57LaII_transitions_calib_E2.txt").write_text(transheader + " 2 0 3.0e+00 E2\n")
+    (tmp_path / "57LaII_transitions_calib_E2.txt").write_text(transheader + " 2 0 3.0e+00 E2 1000.00 100000.00\n")
 
     from artisatomic import readfloers25data
 
@@ -5091,8 +5092,49 @@ def test_readfloers25data_pertype_merge_swap_and_forbidden(monkeypatch, tmp_path
     assert transition_count_of_level(dftransitions, dflevels.height) == [2, 1, 1]
 
     # an unknown transition type must stop the run rather than count as forbidden
-    (tmp_path / "57LaII_transitions_calib_E2.txt").write_text(transheader + " 2 0 3.0e+00 XX\n")
+    (tmp_path / "57LaII_transitions_calib_E2.txt").write_text(transheader + " 2 0 3.0e+00 XX 1000.00 100000.00\n")
     with pytest.raises(ValueError, match="Unknown transition type"):
+        readfloers25data.read_levels_and_transitions(57, 2, io.StringIO(), calibrated=True, withforbidden=True)
+
+
+def test_readfloers25data_discards_a_row_whose_wavelength_disagrees_with_its_energy(monkeypatch, tmp_path):
+    """A row whose wavelength and transition energy disagree must not put its A value on a level pair.
+
+    The M1 file and the E2 file of the private Ce III set have such rows. The wavelength and the A
+    value of the row belong to a different level pair than the two indices of the row. The tolerance
+    must permit the rounding of the two values to two decimal places.
+    """
+    from artisatomic import readfloers25data
+
+    header = "Test table\n--\n--\n--\n"
+    (tmp_path / "57LaII_levels_calib.txt").write_text(
+        header + " Index Energy J Parity Configuration\n 0 0.0 0 0 5d1\n 1 100.0 1 0 5p1\n 2 200.0 2 0 4f1\n"
+    )
+    (tmp_path / "57LaII_transitions_calib_M1.txt").write_text(
+        header
+        + " Lower Upper A Type E_Transition WV_Transition\n"
+        # 1e8 / 3695.24 = 27061.84, which the rounding of the wavelength explains
+        + " 0 1 2.0e+00 M1 27061.82 3695.24\n"
+        # 1e8 / 5000.00 = 20000.00, so this wavelength belongs to a different line
+        + " 0 2 4.0e+00 M1 27061.82 5000.00\n"
+        # a row in reverse order can have a negative transition energy
+        + " 2 1 8.0e+00 M1 -100.00 1000000.00\n"
+    )
+
+    monkeypatch.setattr(readfloers25data, "get_basepath", lambda **_kwargs: tmp_path)
+    flog = io.StringIO()
+    _, _, dftransitions = readfloers25data.read_levels_and_transitions(57, 2, flog, calibrated=True, withforbidden=True)
+
+    assert "The reader discarded 1 transitions whose wavelength disagrees with their transition energy" in (
+        flog.getvalue()
+    )
+    assert sorted(dftransitions.select("lowerlevel", "upperlevel", "A").iter_rows()) == [(0, 1, 2.0), (1, 2, 8.0)]
+
+    # a file with no wavelength column cannot have the check, so the reader stops
+    (tmp_path / "57LaII_transitions_calib_M1.txt").write_text(
+        header + " Lower Upper A Type E_Transition\n 0 1 2.0e+00 M1 27061.82\n"
+    )
+    with pytest.raises(ValueError, match=r"has no \['WV_Transition'\]"):
         readfloers25data.read_levels_and_transitions(57, 2, io.StringIO(), calibrated=True, withforbidden=True)
 
 
@@ -5116,8 +5158,8 @@ def test_readfloers25data_ragged_rows(monkeypatch, tmp_path):
         "     1      57       2   113810.70     9/2       0            5g1     2G          uncalib\n"
     )
     (tmp_path / "57LaII_levels_calib.txt").write_text(header + levelheader + levels)
-    transheader = header + " Lower Upper A Type\n"
-    (tmp_path / "57LaII_transitions_calib_E1.txt").write_text(transheader + " 0 1 1.0e+06 E1\n")
+    transheader = header + " Lower Upper A Type E_Transition WV_Transition\n"
+    (tmp_path / "57LaII_transitions_calib_E1.txt").write_text(transheader + " 0 1 1.0e+06 E1 1000.00 100000.00\n")
 
     monkeypatch.setattr(readfloers25data, "get_basepath", lambda **_kwargs: tmp_path)
     _, dflevels, _ = readfloers25data.read_levels_and_transitions(
@@ -5155,8 +5197,10 @@ def test_readfloers25data_degenerate_tables(monkeypatch, tmp_path):
     (tmp_path / "57LaII_levels_calib.txt").write_text(
         header + " Index Energy J Parity Configuration\n 0 0.0 0 0 5d1\n 1 100.0 1 1 5p1\n"
     )
-    transheader = " Lower Upper A Type\n"
-    (tmp_path / "57LaII_transitions_calib_E1.txt").write_text(header + transheader + " 0 1 1.0e+06 E1\n")
+    transheader = " Lower Upper A Type E_Transition WV_Transition\n"
+    (tmp_path / "57LaII_transitions_calib_E1.txt").write_text(
+        header + transheader + " 0 1 1.0e+06 E1 1000.00 100000.00\n"
+    )
     # the M1 file holds no data row, because the ion has no M1 line
     (tmp_path / "57LaII_transitions_calib_M1.txt").write_text(header + transheader)
     # the E2 file has a blank line between the third rule and the column names
@@ -5175,7 +5219,9 @@ def test_readfloers25data_degenerate_tables(monkeypatch, tmp_path):
     assert transition_count_of_level(dftransitions, dflevels.height) == [1, 1] + [0] * (dflevels.height - 2)
 
     # a file that names none of the columns that the reader takes must say so
-    (tmp_path / "57LaII_transitions_calib_M1.txt").write_text(header + " Lower Upper A\n 0 1 1.0e+00\n")
+    (tmp_path / "57LaII_transitions_calib_M1.txt").write_text(
+        header + " Lower Upper A E_Transition WV_Transition\n 0 1 1.0e+00 1000.00 100000.00\n"
+    )
     with pytest.raises(ValueError, match=r"has no \['Type'\]"):
         readfloers25data.read_levels_and_transitions(57, 2, io.StringIO(), calibrated=True, withforbidden=True)
 
@@ -7109,8 +7155,12 @@ def write_floers25_lanthanum_files(tmp_path: Path, transitionfiles: dict[str, st
         header + " Index Energy J Parity Configuration\n 0 0.0 0 0 5d1\n 1 100.0 1 1 5p1\n"
     )
     for suffix, transitiontypes in transitionfiles.items():
-        rows = "".join(f" 0 1 1.0e+06 {transitiontype}\n" for transitiontype in transitiontypes.split())
-        (tmp_path / f"57LaII_transitions_calib_{suffix}.txt").write_text(header + " Lower Upper A Type\n" + rows)
+        rows = "".join(
+            f" 0 1 1.0e+06 {transitiontype} 1000.00 100000.00\n" for transitiontype in transitiontypes.split()
+        )
+        (tmp_path / f"57LaII_transitions_calib_{suffix}.txt").write_text(
+            header + " Lower Upper A Type E_Transition WV_Transition\n" + rows
+        )
 
 
 def test_readfloers25data_skips_a_sync_copy_of_a_pertype_file(monkeypatch, tmp_path):
