@@ -8512,7 +8512,7 @@ def test_read_phixs_tables_uses_each_j_level_threshold(tmp_path, monkeypatch, j_
 
     The type 20 table has no fit that depends on the edge. The levels [1] and [2] have one threshold, so they
     share one downsample. The level [3] has no threshold and gets no table. With J splitting, each level
-    has its own table.
+    has its own table. The file has no block for the last level, and a WARNING line names that level.
     """
     names = ["3d_5De[0]", "3d_5De[1]", "3d_5De[2]", "3d_5De[3]"]
     wavelengths = [911.0, 1000.0, 1000.0, 0.0]
@@ -8544,9 +8544,14 @@ def test_read_phixs_tables_uses_each_j_level_threshold(tmp_path, monkeypatch, j_
         return list(map(function, tables, keys))
 
     monkeypatch.setattr("artisatomic.phixs.parallel_map", serial_map)
-    levels = pl.DataFrame({"levelname": names, "lambdaangstrom": wavelengths})
+    levels = pl.DataFrame({"levelname": [*names, "5g_5Ge[4]"], "lambdaangstrom": [*wavelengths, 2000.0]})
     args = phixs_args()
-    result = readhillierdata.read_phixs_tables(8, 1, levels, args, io.StringIO())
+    flog = io.StringIO()
+    result = readhillierdata.read_phixs_tables(8, 1, levels, args, flog)
+    assert "WARNING: 1 level has no block in a photoionisation file, so it gets no table. The first is 5g_5Ge[4]." in (
+        flog.getvalue()
+    )
+    assert np.all(result.crosssections[4] == 0.0)
     xgrid = output_xgrid(args.nphixspoints, args.phixsnuincrement)
     for levelid in (0, 1, 2):
         amplitude = levelid + 1 if j_splitting else 1

@@ -2057,6 +2057,23 @@ def read_phixs_tables(atomic_number, ion_stage, dfenergy_levels: pl.DataFrame, a
     for levelindex, levelname in enumerate(levelnames):
         levelindices_of_matchname[levelname if reader.j_splitting_on else levelname.split("[")[0]].append(levelindex)
 
+    # CMFGEN stops for a level of its model atom with no block (rdphot_gen_v2.f, lines 732-737)
+    names_in_files = set().union(*reader.phixs_type_levels.values())
+    levelnames_with_no_block = [
+        levelnames[levelindex]
+        for matchname, levelindices in levelindices_of_matchname.items()
+        if matchname not in names_in_files
+        for levelindex in levelindices
+    ]
+    if levelnames_with_no_block:
+        count = len(levelnames_with_no_block)
+        log_comment(
+            flog,
+            ("phixsdata",),
+            f"WARNING: {count_text(count, 'level')} {'has' if count == 1 else 'have'} no block in a photoionisation"
+            f" file, so {'it gets' if count == 1 else 'they get'} no table. The first is {levelnames_with_no_block[0]}.",
+        )
+
     for lowerlevelname_a, phixstable in reduced_phixs_dict.items():
         for levelindex in levelindices_of_matchname[lowerlevelname_a]:
             photoionization_crosssections[levelindex] = phixstable
