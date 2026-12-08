@@ -7562,7 +7562,7 @@ def test_makerecombratefile_omits_an_ion_with_no_chianti_radiative_parameters(tm
     assert len(lines) == 82
     logtemperature, lown, total = lines[1].split()
     assert (logtemperature, lown) == ("1.0", "-1.0")
-    assert float(total) == pytest.approx(1e-11)
+    assert float(total) == pytest.approx(1e-11, rel=1e-12, abs=0)
     assert all(float(line.split()[2]) > 0.0 for line in lines[1:])
     output = capsys.readouterr().out
     assert "WARNING: CHIANTI has no radiative recombination parameters for Z=2 He ion stage 2." in output
@@ -7641,7 +7641,7 @@ def test_chianti_total_rates_gives_the_reason_for_each_absent_rate():
     )
 
     rates = chianti_total_rates(ch, 26, 2, temperatures)
-    assert rates.total == pytest.approx([1e-14 + 1e-15])
+    assert rates.total == pytest.approx([1e-14 + 1e-15], rel=1e-12, abs=0)
     assert (rates.no_radiative_reason, rates.no_dielectronic_reason) == ("", "")
 
     # fe_3 has a file with a fit type that ChiantiPy does not know, and fe_4 has no file
@@ -7654,14 +7654,14 @@ def test_chianti_total_rates_gives_the_reason_for_each_absent_rate():
 
     # He III is a bare nucleus, and He II is not
     rates = chianti_total_rates(ch, 2, 3, temperatures)
-    assert rates.total == pytest.approx([3e-14])
+    assert rates.total == pytest.approx([3e-14], rel=1e-12, abs=0)
     assert not rates.no_dielectronic_reason
     rates = chianti_total_rates(ch, 2, 2, temperatures)
-    assert rates.total == pytest.approx([3e-14])
+    assert rates.total == pytest.approx([3e-14], rel=1e-12, abs=0)
     assert rates.no_dielectronic_reason == "CHIANTI has no dielectronic recombination parameters"
 
     rates = chianti_total_rates(ch, 8, 3, temperatures)
-    assert rates.total == pytest.approx([2e-14])
+    assert rates.total == pytest.approx([2e-14], rel=1e-12, abs=0)
     assert (
         rates.no_dielectronic_reason
         == "ChiantiPy does not know the fit type of the dielectronic recombination parameters"
@@ -7693,7 +7693,12 @@ def test_makerecombratefile_gives_a_warning_for_each_ion_with_an_absent_rate(tmp
     lines = (outputfolder / "recombrates.txt").read_text(encoding="utf-8").splitlines()
     assert [line for line in lines if len(line.split()) == 3 and line.startswith("26 ")] == ["26 2 81", "26 5 81"]
     output = capsys.readouterr().out
-    assert "takes its rates from Chianti, if Chianti has them." in output
+    assert "takes its rates from CHIANTI, if CHIANTI has them." in output
+    # fe_2 has no dielectronic parameters, fe_5 has the two sets, and an ion with no block has no source line
+    assert [line for line in output.splitlines() if line.startswith("  source: ")] == [
+        "  source: ChiantiPy, the radiative rate only",
+        "  source: ChiantiPy, the sum of the radiative and the dielectronic rate",
+    ]
     assert (
         "WARNING: CHIANTI has no dielectronic recombination parameters for Z=26 Fe ion stage 2."
         " Its rate in recombrates.txt is the radiative rate only." in output
@@ -7729,7 +7734,7 @@ def write_trparams(xuvtop: Path, ionname: str, rows: list[tuple[float, float]], 
     return trparamsfile
 
 
-# a grid of 0.1 dex is not needed for the tests. The last row continues the row before it with T^-1.5,
+# the tests do not need a grid of 0.1 dex. The last row continues the row before it with T^-1.5,
 # as the CHIANTI files with 62 rows do
 trparams_test_rows = [(1e1, 1e-10), (1e4, 4e-12), (1e7, 2e-14), (1e9, 2e-17)]
 
@@ -7740,6 +7745,9 @@ def test_read_chianti_trparams_gives_the_rows_and_the_comment(tmp_path, monkeypa
     from artisatomic.makerecombratefile import read_chianti_trparams
 
     trparamsfile = write_trparams(tmp_path, "fe_3", trparams_test_rows)
+    # the comment stops at the second line with -1
+    with trparamsfile.open("a", encoding="utf-8") as fileout:
+        fileout.write("a line after the comment\n")
     monkeypatch.delenv("XUVTOP", raising=False)
     assert find_chianti_trparams_file(26, 3) is None
     # the name of the file is the ion before the recombination
@@ -7765,21 +7773,58 @@ def test_read_chianti_trparams_gives_the_rows_and_the_comment(tmp_path, monkeypa
         (trparams_test_rows, 5, "does not have 5 rows of a temperature and a rate before a line with -1"),
         (trparams_test_rows, 3, "does not have 3 rows of a temperature and a rate before a line with -1"),
         (trparams_test_rows, 0, "does not have 0 rows"),
-        ([(1e1, 1e-10), (1e4, 4e-12), (1e4, 2e-14)], None, "a temperature that is not above the temperature before it"),
-        ([(1e1, 1e-10), (1e4, 0.0)], None, "or a rate that is not positive"),
-        ([(1e1, 1e-10), (1e4, float("nan"))], None, "or a rate that is not positive"),
+        ([(1e1, 1e-10), (1e4, 4e-12), (1e4, 2e-14)], None, "or temperatures that do not increase"),
+        ([(1e1, 1e-10), (1e4, 0.0)], None, "a value that is not a positive finite number"),
+        ([(1e1, 1e-10), (1e4, float("nan"))], None, "a value that is not a positive finite number"),
     ],
 )
 def test_read_chianti_trparams_stops_for_a_bad_file(tmp_path, rows, count, message):
-    """A bad table must stop the run. The sum of ChiantiPy is a different data set, and must not replace the table."""
+    """A bad table must stop the run. The sum of ChiantiPy must not replace the table.
+
+    The sum is a different data set.
+    """
     from artisatomic.makerecombratefile import read_chianti_trparams
 
     trparamsfile = write_trparams(tmp_path, "fe_3", rows, count)
     with pytest.raises(ValueError, match=message):
         read_chianti_trparams(trparamsfile)
 
-    trparamsfile.write_text("    2\n  1.0000e+01  x\n  1.0000e+02  1.0000e-11\n-1\n", encoding="utf-8")
-    with pytest.raises(ValueError, match="has an item that is not a number"):
+
+@pytest.mark.parametrize(
+    ("text", "message"),
+    [
+        ("", "does not start with a count line and that count of rows of numbers"),
+        ("    2\n 1.0e+01 x\n 1.0e+02 1.0e-11\n-1\n", "does not start with a count line and that count of rows"),
+        ("    0\n-1\n", "does not have 0 rows"),
+        ("    2\n 1.0e+01 1.0e-10 5.0\n 1.0e+02 1.0e-11\n-1\n", "does not have 2 rows"),
+        ("    2\n 1.0e+01\n 1.0e+02 1.0e-11\n-1\n", "does not have 2 rows"),
+        ("    2\n 1.0e+01 1.0e-10\n inf 1.0e-11\n-1\n", "a value that is not a positive finite number"),
+        ("    2\n 1.0e+01 inf\n 1.0e+02 1.0e-11\n-1\n", "a value that is not a positive finite number"),
+        ("    2\n 0.0 1.0e-10\n 1.0e+02 1.0e-11\n-1\n", "a value that is not a positive finite number"),
+    ],
+)
+def test_read_chianti_trparams_stops_for_each_bad_item(tmp_path, text, message):
+    """Each check of the reader stops the run: the count line, the length of a row, and the range of a value."""
+    from artisatomic.makerecombratefile import read_chianti_trparams
+
+    trparamsfile = tmp_path / "fe_3.trparams"
+    trparamsfile.write_text(text, encoding="utf-8")
+    with pytest.raises(ValueError, match=message):
+        read_chianti_trparams(trparamsfile)
+
+
+def test_find_chianti_trparams_file_gives_a_link_with_no_target(tmp_path, monkeypatch):
+    """A link with no target must stop the run in the reader. The sum of ChiantiPy must not replace the file."""
+    from artisatomic.makerecombratefile import find_chianti_trparams_file
+    from artisatomic.makerecombratefile import read_chianti_trparams
+
+    iondir = tmp_path / "fe" / "fe_3"
+    iondir.mkdir(parents=True)
+    trparamsfile = iondir / "fe_3.trparams"
+    trparamsfile.symlink_to(iondir / "absent.trparams")
+    monkeypatch.setenv("XUVTOP", str(tmp_path))
+    assert find_chianti_trparams_file(26, 3) == trparamsfile
+    with pytest.raises(FileNotFoundError, match=r"fe_3\.trparams"):
         read_chianti_trparams(trparamsfile)
 
 
@@ -7793,16 +7838,21 @@ def test_interpolate_total_rates_is_linear_in_the_logarithms_and_does_not_extrap
     covered_logT, total = interpolate_total_rates(table, arr_logT)
     # arange() ends above 9.0 by a rounding error, and that grid point still has the rate of 1e9 K
     assert covered_logT.tolist() == arr_logT.tolist()
-    assert total[[0, 30, 60, 80]] == pytest.approx([1e-10, 4e-12, 2e-14, 2e-17], rel=1e-12)
+    assert total[[0, 30, 60, 80]] == pytest.approx([1e-10, 4e-12, 2e-14, 2e-17], rel=1e-12, abs=0)
     # T^-1.5 from 1e7 K to 1e9 K
-    assert total[70] == pytest.approx(2e-14 * 10**-1.5, rel=1e-12)
-    assert total[15] == pytest.approx(1e-10 * (4e-12 / 1e-10) ** 0.5, rel=1e-12)
+    assert total[70] == pytest.approx(2e-14 * 10**-1.5, rel=1e-12, abs=0)
+    assert total[15] == pytest.approx(1e-10 * (4e-12 / 1e-10) ** 0.5, rel=1e-12, abs=0)
 
     # a file gives a grid point with four digits: 1.2590e+01 stands for 10^1.1, and 1.9950e+06 for 10^6.3
     table = TotalRateTable(np.array([1.2590e1, 1e4, 1.9950e6]), np.array([1e-10, 4e-12, 2e-14]), [])
     covered_logT, total = interpolate_total_rates(table, arr_logT)
-    assert covered_logT == pytest.approx(np.arange(1.1, 6.35, 0.1))
-    assert (total[0], total[-1]) == pytest.approx((1e-10, 2e-14))
+    assert covered_logT.tolist() == arr_logT[1:54].tolist()
+    assert (total[0], total[-1]) == pytest.approx((1e-10, 2e-14), rel=1e-12, abs=0)
+
+    # 1.2880e+01 is above 10^1.1 by 0.01 in log10(T), and 1.9500e+06 is below 10^6.3 by 0.01
+    table = TotalRateTable(np.array([1.2880e1, 1e4, 1.9500e6]), np.array([1e-10, 4e-12, 2e-14]), [])
+    covered_logT, _total = interpolate_total_rates(table, arr_logT)
+    assert covered_logT.tolist() == arr_logT[2:53].tolist()
 
 
 def run_makerecombratefile(tmp_path: Path, monkeypatch, ch: type | None, uppermost_ion_stage: int) -> list[str]:
@@ -7829,7 +7879,7 @@ def run_makerecombratefile(tmp_path: Path, monkeypatch, ch: type | None, uppermo
     )
     monkeypatch.setattr(makerecombratefile, "import_chianti_core", import_chianti_core)
     outputfolder = tmp_path / "artis_files"
-    outputfolder.mkdir()
+    outputfolder.mkdir(exist_ok=True)
     monkeypatch.setattr("sys.argv", ["makeartisrecombratefile", "-output_folder", str(outputfolder)])
     makerecombratefile.main()
     return (outputfolder / "recombrates.txt").read_text(encoding="utf-8").splitlines()
@@ -7839,11 +7889,16 @@ def test_makerecombratefile_takes_the_trparams_rates_in_place_of_the_chiantipy_s
     """An ion with a .trparams file takes the total rates of that file, as the CHIANTI routine recomb_rate.pro does.
 
     The order of the sources is the Nahar file, the .trparams file, and the sum of ChiantiPy. The
-    command prints the source of each ion.
+    command prints the source of each ion in recombrates.txt.
     """
     xuvtop = tmp_path / "dbase"
     for ionname in ("fe_2", "fe_3"):
-        write_trparams(xuvtop, ionname, trparams_test_rows)
+        trparamsfile = write_trparams(xuvtop, ionname, trparams_test_rows)
+    # the command prints a comment line in ASCII, so a stdout with an ASCII encoding does not stop the run
+    trparamsfile.write_text(
+        trparamsfile.read_text(encoding="utf-8").replace("\n-1\n%file:", "\n-1\n%the rates of Fl\u00f6rs\n%file:"),
+        encoding="utf-8",
+    )
     monkeypatch.setenv("XUVTOP", str(xuvtop))
     naharpath = tmp_path / "atomic-data-nahar"
     naharpath.mkdir()
@@ -7859,15 +7914,18 @@ def test_makerecombratefile_takes_the_trparams_rates_in_place_of_the_chiantipy_s
     fe3 = lines[lines.index("26 3 81") + 1 : lines.index("26 4 81")]
     assert fe3[0].split()[:2] == ["1.0", "-1.0"]
     assert [float(fe3[index].split()[2]) for index in (0, 30, 60, 70, 80)] == pytest.approx(
-        [1e-10, 4e-12, 2e-14, 2e-14 * 10**-1.5, 2e-17], rel=1e-12
+        [1e-10, 4e-12, 2e-14, 2e-14 * 10**-1.5, 2e-17], rel=1e-12, abs=0
     )
     # the stand-in gives 1e-10 / T + 1e-11 / T for fe_4
-    assert float(lines[lines.index("26 4 81") + 1].split()[2]) == pytest.approx(1.1e-11)
+    assert float(lines[lines.index("26 4 81") + 1].split()[2]) == pytest.approx(1.1e-11, rel=1e-12, abs=0)
 
     output = capsys.readouterr().out
     assert f"  source: Nahar file {naharpath / 'fe1.rrc.txt'}" in output
-    assert f"  source: CHIANTI total recombination rates, file {xuvtop / 'fe' / 'fe_3' / 'fe_3.trparams'}" in output
+    assert (
+        f"  source: {xuvtop / 'fe' / 'fe_3' / 'fe_3.trparams'}, the CHIANTI file of total recombination rates" in output
+    )
     assert "    recombination rates: the reference of the test" in output
+    assert "    the rates of Flors" in output
     assert "fe_2.trparams" not in output
     assert "  source: ChiantiPy, the sum of the radiative and the dielectronic rate" in output
     assert (
@@ -7891,11 +7949,12 @@ def test_makerecombratefile_needs_no_chiantipy_when_each_ion_has_a_trparams_file
     assert [line for line in lines if line.startswith("26 ")] == ["26 2 81", "26 3 41"]
     fe3 = lines[lines.index("26 3 41") + 1 :]
     assert (fe3[0].split()[0], fe3[-1].split()[0]) == ("2.0", "6.0")
-    assert (float(fe3[0].split()[2]), float(fe3[-1].split()[2])) == pytest.approx((1e-11, 1e-13))
+    assert (float(fe3[0].split()[2]), float(fe3[-1].split()[2])) == pytest.approx((1e-11, 1e-13), rel=1e-12, abs=0)
     output = capsys.readouterr().out
     assert (
         "WARNING: fe_3.trparams gives rates from 1.0000e+02 K to 1.0000e+06 K only. recombrates.txt has no rates"
-        " for Z=26 Fe ion stage 3 at 40 temperatures of the grid." in output
+        " for Z=26 Fe ion stage 3 at 40 temperatures of the grid. The block has rows from 10^2.0 K to 10^6.0 K."
+        " ARTIS stops for this ion if RECOMBCALIBRATION_T_ELEC is outside that range." in output
     )
 
 
@@ -7905,9 +7964,27 @@ def test_makerecombratefile_stops_for_a_bad_trparams_file(tmp_path, monkeypatch)
     write_trparams(xuvtop, "fe_2", trparams_test_rows, count=3)
     monkeypatch.setenv("XUVTOP", str(xuvtop))
     ch = fake_chianti(rrparams={"fe_2": {"rrtype": 1}}, drparams={"fe_2": {"drtype": 1}})
+    outputfolder = tmp_path / "artis_files"
+    outputfolder.mkdir()
+    (outputfolder / "recombrates.txt").write_text("the rates of an earlier run\n", encoding="utf-8")
     with pytest.raises(ValueError, match="does not have 3 rows"):
         run_makerecombratefile(tmp_path, monkeypatch, ch, uppermost_ion_stage=2)
+    assert [path.name for path in outputfolder.iterdir()] == ["recombrates.txt"]
+    assert (outputfolder / "recombrates.txt").read_text(encoding="utf-8") == "the rates of an earlier run\n"
+
+
+def test_makerecombratefile_stops_for_a_trparams_table_between_two_grid_points(tmp_path, monkeypatch, capsys):
+    """A table that covers no temperature of the grid stops the run, because ARTIS stops for a block with no row."""
+    xuvtop = tmp_path / "dbase"
+    write_trparams(xuvtop, "fe_2", [(1.1e4, 4e-12), (1.2e4, 3e-12)])
+    monkeypatch.setenv("XUVTOP", str(xuvtop))
+    with pytest.raises(
+        ValueError,
+        match=r"gives rates from 1\.1000e\+04 K to 1\.2000e\+04 K only, and no temperature of the grid is in that range",
+    ):
+        run_makerecombratefile(tmp_path, monkeypatch, None, uppermost_ion_stage=2)
     assert not (tmp_path / "artis_files" / "recombrates.txt").exists()
+    assert "WARNING" not in capsys.readouterr().out
 
 
 def test_find_nahar_file_skips_a_sync_copy(tmp_path, capsys):

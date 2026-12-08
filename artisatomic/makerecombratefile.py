@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 # PYTHON_ARGCOMPLETE_OK
-"""Write recombrates.txt from the Nahar total recombination rate files."""
+"""Write recombrates.txt from the Nahar total recombination rate files.
+
+The program reads compositiondata.txt in the output folder. Run makeartisatomicfiles before this program.
+"""
 
 import argparse
 import importlib
@@ -16,6 +19,7 @@ from artistools.atomic import get_composition_data
 from artisatomic.base import elsymbols
 from artisatomic.base import open_for_atomic_write
 from artisatomic.base import PYDIR
+from artisatomic.base import to_ascii
 
 
 class RecombRow(t.NamedTuple):
@@ -99,6 +103,8 @@ def find_chianti_trparams_file(atomic_number: int, upperionstage: int) -> Path |
 
     The environment variable XUVTOP gives the folder of the CHIANTI database, as it does for
     ChiantiPy. With no such variable, the function finds no file.
+
+    If the name is a link with no target or a folder, read_chianti_trparams() stops the run.
     """
     xuvtop = os.environ.get("XUVTOP", "")
     if not xuvtop:
@@ -106,7 +112,7 @@ def find_chianti_trparams_file(atomic_number: int, upperionstage: int) -> Path |
     elsymbol = elsymbols[atomic_number].lower()
     ionname = f"{elsymbol}_{upperionstage}"
     trparamsfile = Path(xuvtop) / elsymbol / ionname / f"{ionname}.trparams"
-    return trparamsfile if trparamsfile.is_file() else None
+    return trparamsfile if trparamsfile.exists(follow_symlinks=False) else None
 
 
 def read_chianti_trparams(filename: Path) -> TotalRateTable:
@@ -117,8 +123,7 @@ def read_chianti_trparams(filename: Path) -> TotalRateTable:
     line with -1.
 
     The function stops for a file with a different structure. The caller must not replace such a
-    file with the sum of the radiative and the dielectronic rate, because the sum is a different
-    data set.
+    file with the sum of the radiative and the dielectronic rate. The sum is a different data set.
     """
     with filename.open(encoding="utf-8", errors="replace") as filein:
         lines = [line.strip() for line in filein]
@@ -127,7 +132,7 @@ def read_chianti_trparams(filename: Path) -> TotalRateTable:
         rowcount = int(lines[0])
         rows = [[float(item) for item in line.split()] for line in lines[1 : 1 + rowcount]]
     except (IndexError, ValueError) as err:
-        msg = f"{filename}: the count line or a row has an item that is not a number"
+        msg = f"{filename} does not start with a count line and that count of rows of numbers"
         raise ValueError(msg) from err
     if (
         rowcount < 1
@@ -148,9 +153,7 @@ def read_chianti_trparams(filename: Path) -> TotalRateTable:
         and np.all(np.diff(temperatures) > 0.0)
         and np.all(rates > 0.0)
     ):
-        msg = (
-            f"{filename} has a temperature that is not above the temperature before it, or a rate that is not positive"
-        )
+        msg = f"{filename} has a value that is not a positive finite number, or temperatures that do not increase"
         raise ValueError(msg)
 
     comment = []
@@ -163,7 +166,8 @@ def read_chianti_trparams(filename: Path) -> TotalRateTable:
 
 
 # A .trparams file gives a grid point with four digits, for example 1.9950e+01 for 10^1.3. The first
-# temperature of a table can thus be above the grid point that it stands for, by 6e-5 in log10(T) at most.
+# temperature can thus be above its grid point, and the last temperature below its grid point, by 6e-5
+# in log10(T) at most.
 trparams_logtemperature_tolerance = 1e-3
 
 
@@ -176,7 +180,8 @@ def interpolate_total_rates(table: TotalRateTable, arr_logT: np.ndarray) -> tupl
     cubic spline in the same two logarithms, which gives a different result only between two
     points of a table.
 
-    The function does not extrapolate. It gives no rate for a grid point outside the table.
+    The function does not extrapolate. A grid point that is more than trparams_logtemperature_tolerance
+    outside the table gets no rate. A nearer grid point gets the end value of the table.
     """
     table_logT = np.log10(table.temperatures)
     covered = (arr_logT >= table_logT[0] - trparams_logtemperature_tolerance) & (
@@ -204,9 +209,14 @@ def import_chianti_core(firstion: str) -> t.Any:
     try:
         return importlib.import_module("ChiantiPy.core")
     except ModuleNotFoundError as err:
+        xuvtop_advice = (
+            ""
+            if os.environ.get("XUVTOP", "")
+            else " The environment variable XUVTOP is not set. Set it to the folder of the CHIANTI database."
+        )
         msg = (
-            f"No Nahar file and no CHIANTI .trparams file for {firstion}, so the rates come from ChiantiPy. The module"
-            f" {err.name} is not installed. Install the chianti extra:"
+            f"The program found no Nahar file and no CHIANTI .trparams file for {firstion}, so the rates come from"
+            f" ChiantiPy. The module {err.name} is not installed.{xuvtop_advice} Install the chianti extra:"
             " uv sync --frozen --extra chianti"
         )
         raise ModuleNotFoundError(msg) from err
@@ -289,14 +299,14 @@ def main():
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
         description=__doc__,
         epilog=(
-            "The program reads compositiondata.txt in the output folder. Run makeartisatomicfiles before this"
-            " program. An ion with no Nahar file takes the CHIANTI rates if its atomic number is 30 or less."
-            " The program reads the CHIANTI file of total recombination rates (.trparams) of the ion, if the"
-            " folder of the environment variable XUVTOP has one. Each other ion takes the sum of the radiative"
-            " and the dielectronic rate of ChiantiPy, which needs the chianti extra (uv sync --frozen --extra"
-            " chianti). The program prints the source of each ion. recombrates.txt has no rates for each other"
-            " ion with no Nahar file, and ARTIS then uses its own rates for that ion. The same applies to an"
-            " ion for which CHIANTI has no radiative recombination parameters and no .trparams file."
+            "An ion with no Nahar file takes the CHIANTI rates if its atomic number is 30 or less. The program"
+            " reads the CHIANTI file of total recombination rates (.trparams) of the ion, if the folder of the"
+            " environment variable XUVTOP has one. Each other ion takes the sum of the radiative and the"
+            " dielectronic rate of ChiantiPy, which needs the chianti extra (uv sync --frozen --extra chianti)."
+            " The program prints the source of each ion in recombrates.txt. recombrates.txt has no rates for an"
+            " ion with an atomic number above 30 and no Nahar file, and ARTIS uses its own rates for it. The"
+            " same applies to an ion for which CHIANTI has no radiative recombination parameters and no"
+            " .trparams file."
         ),
     )
     # the same default as makeartisatomicfiles, relative to the working directory, so the two
@@ -313,14 +323,14 @@ def main():
     artis_files_path = Path(args.output_folder)
 
     # the Nahar files are in no checkout of this repository. Without this line, an absent
-    # directory sends every ion to Chianti and the output gives no sign of it
+    # directory sends every ion to CHIANTI and the output gives no sign of it
     naharpath = PYDIR.parent / "atomic-data-nahar"
     if naharpath.is_dir():
         print(f"Nahar data directory: {naharpath}")
     else:
         print(
             f"Nahar data directory {naharpath} not found. Each ion with an atomic number of"
-            f" {max_chianti_atomic_number} or less takes its rates from Chianti, if Chianti has them."
+            f" {max_chianti_atomic_number} or less takes its rates from CHIANTI, if CHIANTI has them."
         )
 
     dfcomposition = get_composition_data(artis_files_path / "compositiondata.txt")
@@ -364,7 +374,7 @@ def main():
     )
     ch = import_chianti_core(firstchiantipyion) if firstchiantipyion is not None else None
 
-    # the earlier recombrates.txt stays if a reader or Chianti fails
+    # the earlier recombrates.txt stays if a reader or ChiantiPy fails
     ions_without_rate: dict[str, list[str]] = {}
     ions_without_dielectronic_rate: list[str] = []
     sourcecounts = {"Nahar files": 0, "CHIANTI .trparams files": 0, "ChiantiPy": 0}
@@ -383,21 +393,27 @@ def main():
                 frecombrates.writelines(f"{row.logT} {row.RRC_low_n} {row.RRC_total}\n" for row in recombrates)
                 sourcecounts["Nahar files"] += 1
             elif trparamsfilename is not None:
-                print(f"  source: CHIANTI total recombination rates, file {trparamsfilename}")
+                print(f"  source: {trparamsfilename}, the CHIANTI file of total recombination rates")
                 table = read_chianti_trparams(trparamsfilename)
                 for commentline in table.comment:
-                    print(f"    {commentline}")
+                    print(f"    {to_ascii(commentline)}")
                 covered_logT, total = interpolate_total_rates(table, arr_logT_e)
+                tablerange = f"from {table.temperatures[0]:.4e} K to {table.temperatures[-1]:.4e} K"
+                # ARTIS needs a row at RECOMBCALIBRATION_T_ELEC, or a row on each side of it. That
+                # temperature is a build option of ARTIS, which this program cannot read.
+                if len(covered_logT) == 0:
+                    msg = (
+                        f"{trparamsfilename} gives rates {tablerange} only, and no temperature of the grid is in"
+                        " that range"
+                    )
+                    raise ValueError(msg)
                 if len(covered_logT) < len(arr_logT_e):
                     print(
-                        f"WARNING: {trparamsfilename.name} gives rates from {table.temperatures[0]:.4e} K to"
-                        f" {table.temperatures[-1]:.4e} K only. recombrates.txt has no rates for {ionname} at"
-                        f" {len(arr_logT_e) - len(covered_logT)} temperatures of the grid."
+                        f"WARNING: {trparamsfilename.name} gives rates {tablerange} only. recombrates.txt has no"
+                        f" rates for {ionname} at {len(arr_logT_e) - len(covered_logT)} temperatures of the grid."
+                        f" The block has rows from 10^{covered_logT[0]:.1f} K to 10^{covered_logT[-1]:.1f} K."
+                        " ARTIS stops for this ion if RECOMBCALIBRATION_T_ELEC is outside that range."
                     )
-                if len(covered_logT) == 0:
-                    # ARTIS stops for an ion with no temperature in its block
-                    msg = f"{trparamsfilename} gives no rates from 1e1 K to 1e9 K"
-                    raise ValueError(msg)
                 write_rate_block(frecombrates, atomic_number, upperionstage, covered_logT, total)
                 sourcecounts["CHIANTI .trparams files"] += 1
             else:
@@ -405,7 +421,6 @@ def main():
                     # import_chianti_core() ran for the first ion with no file, so this cannot occur
                     msg = "ChiantiPy is not imported, but an ion needs its rates"
                     raise RuntimeError(msg)
-                print("  source: ChiantiPy, the sum of the radiative and the dielectronic rate")
                 rates = chianti_total_rates(ch, atomic_number, upperionstage, 10**arr_logT_e)
                 if rates.total is None:
                     print(
@@ -414,6 +429,12 @@ def main():
                     )
                     ions_without_rate.setdefault(rates.no_radiative_reason, []).append(ionname)
                     continue
+                ratekind = (
+                    "the radiative rate only"
+                    if rates.no_dielectronic_reason
+                    else "the sum of the radiative and the dielectronic rate"
+                )
+                print(f"  source: ChiantiPy, {ratekind}")
                 if rates.no_dielectronic_reason:
                     print(
                         f"WARNING: {rates.no_dielectronic_reason} for {ionname}."

@@ -46,9 +46,9 @@ For example, `fe2.rrc.txt` holds the rates of the recombination to Fe II. The co
 that holds a space or a bracket.
 
 An ion with no Nahar file and an atomic number of 30 or less takes its rates from the CHIANTI
-database, which is a different download. The environment variable `XUVTOP` gives the folder of the
-database to the command and to ChiantiPy. The command prints the source of each ion, and the count
-of the ions from each source.
+database. The CHIANTI database is a different download. The environment variable `XUVTOP` gives the
+folder of the database to the command and to ChiantiPy. The command prints the source of each ion
+in recombrates.txt, and the count of the ions from each source.
 
 CHIANTI has a file of total recombination rates (`.trparams`) for some ions. The name of the file
 is the ion before the recombination. For example, `fe_3.trparams` holds the rates of the
@@ -56,6 +56,12 @@ recombination from Fe III to Fe II. The command reads that file, and does not us
 ion. It interpolates the table onto 81 temperatures from 10 K to 1e9 K, with a step of 0.1 in
 log10(T). The interpolation is linear in log(T) and log(rate), and the command does not extrapolate
 a table.
+
+The command prints the comment lines of each `.trparams` file that it reads. It stops for a file
+with a bad table, and the recombrates.txt of the earlier run stays. A table that covers only a part
+of the grid gives a block with fewer rows, and the command gives a warning. ARTIS needs a row at
+its temperature `RECOMBCALIBRATION_T_ELEC`, or a row on each side of it, and stops if the block has
+neither. The command also stops if a table covers no temperature of the grid.
 
 Each other ion takes the sum of the radiative and the dielectronic rate of ChiantiPy, if CHIANTI
 has radiative recombination parameters for it. The command gives a warning that names each ion
@@ -81,7 +87,7 @@ of a unified calculation of the radiative and the dielectronic recombination:
 | `fe_5.trparams` | Fe V to Fe IV | Nahar, S. N., Bautista, M. A., Pradhan, A. K., 1998, Physical Review A, 58, 4593-4602, doi:10.1103/PhysRevA.58.4593 |
 | `fe_6.trparams` | Fe VI to Fe V | Nahar, S. N., Bautista, M. A., 1999, The Astrophysical Journal Supplement Series, 120, 327-334, doi:10.1086/313185 |
 | `ni_3.trparams` | Ni III to Ni II | Nahar, S. N., Bautista, M. A., 2001, The Astrophysical Journal Supplement Series, 137, 201-207, doi:10.1086/322540 |
-| `s_3.trparams` | S III to S II | Nahar, S. N., 1996, The Astrophysical Journal Supplement Series, 106, 213-214, doi:10.1086/192336. This erratum corrects Nahar, S. N., 1995, The Astrophysical Journal Supplement Series, 101, 423, doi:10.1086/192248 |
+| `s_3.trparams` | S III to S II | Nahar, S. N., 1996, The Astrophysical Journal Supplement Series, 106, 213-214, doi:10.1086/192336. This erratum corrects Nahar, S. N., 1995, The Astrophysical Journal Supplement Series, 101, 423-434, doi:10.1086/192248 |
 
 ## makeartischargetransferfile
 
