@@ -5460,16 +5460,22 @@ def test_photfilereader_short_block_and_unknown_type(tmp_path):
         "20                                      !Type of cross-section\n"
         "2                                       !Number of cross-section points\n"
         "1.0 4.0\n1.5 3.0\n"
+        "D                                       !Configuration name\n"
+        "22                                      !Type of cross-section\n"
+        "2                                       !Number of cross-section points\n"
+        "1.0 4.0\n1.5 3.0\n"
     )
     photfile = tmp_path / "phot_test"
     photfile.write_text(header + body)
 
     flog = io.StringIO()
-    levelindices = {"A": 0, "B": 1, "C": 2}
-    reader = PhotFileReader(56, 2, 1, [911.0, 455.5, 300.0], levelindices, levelindices, flog)
+    levelindices = {"A": 0, "B": 1, "C": 2, "D": 3}
+    reader = PhotFileReader(56, 2, 1, [911.0, 455.5, 300.0, 250.0], levelindices, levelindices, flog)
     reader.read_file(0, photfile, photfile.name)
 
-    assert reader.unknown_phixs_types == [10]
+    # CMFGEN has no branch for type 22 (Sc II), so its table gives no cross section
+    assert reader.unknown_phixs_types == [10, 22]
+    assert reader.phixs_type_levels[22] == {"D"}
     assert reader.phixs_type_levels[10] == {"A"}
     assert reader.phixs_type_levels[20] == {"B", "C"}
     assert set(reader.phixstables[0]) == {"B", "C"}
