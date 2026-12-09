@@ -156,7 +156,8 @@ ARTIS joins the values of a table with straight lines. In classic mode, ARTIS ho
 constant up to the next frequency. The values keep the recombination rate of that mode constant at
 T={optimaltemperature} K (option -optimaltemperature). The integral of that rate goes from the
 threshold to the last frequency of the table, as in ARTIS. In classic mode, the last value of a
-table is the average over one step above the last frequency, where ARTIS uses that value.
+table is the average over one step above the last frequency. ARTIS takes no cross section above
+the last frequency of a table, so it does not use that value.
 {hydrogenicrule}
 For each target of a level, artisatomic sums the cross sections in the reduced table for that target.
 It keeps each target whose sum is more than {targetcut:.0%} of the total for the level.
