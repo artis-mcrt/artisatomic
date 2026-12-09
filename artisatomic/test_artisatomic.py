@@ -8774,7 +8774,7 @@ def test_reduce_phixs_tables_worker_is_accurate_where_a_bin_is_many_kt_wide(inte
     """Each output value matches an independent dense integral over its basis function.
 
     The intervals are 52 kT wide (150 eV threshold, -optimaltemperature 1000). The last classic value is the
-    average over the interval above the last point, where ARTIS uses it.
+    average over the interval above the last point.
     """
     xgrid = output_xgrid(100, 0.03)
     temperature = 1000.0
