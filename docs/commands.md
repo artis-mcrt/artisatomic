@@ -25,7 +25,7 @@ The reduction preserves the recombination integral of each source table at `-opt
 ARTIS integrates from the threshold to the last point of a table, and the reduction uses the same range.
 In linear mode, each value is an average of the source with the weight of the linear basis function of its point.
 In classic mode, each value is an average of the source over the interval from its point to the next point.
-The last classic value is for the interval above the last point. ARTIS also scales the nu^-3 tail with it.
+The last classic value is for the interval above the last point. ARTIS takes no cross section above the last point, so it does not use that value.
 
 A coarse grid still changes the shape of the cross section and the rates at other temperatures.
 The combination of routes with different shapes can also change the rate of a target.
