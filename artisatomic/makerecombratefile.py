@@ -68,14 +68,20 @@ def read_nahar_rrcfile(filename) -> list[RecombRow]:
     return records
 
 
+def nahar_file_prefix(atomic_number: int, lowerionstage: int) -> str:
+    """Give the start of the name of a Nahar file. The name has the ion stage of the ion after the recombination."""
+    return f"{elsymbols[atomic_number].lower()}{lowerionstage}"
+
+
 def find_nahar_file(naharpath: Path, atomic_number: int, lowerionstage: int) -> Path | None:
     """Give the Nahar file of the recombination to the ion stage lowerionstage, or None if there is none.
 
     The glob also finds a copy that a sync client made, for example "fe2.rrc (1).txt". Such a copy
     can have an earlier version of the data, so the function skips a name with a space or a
-    bracket, with a warning. sorted() makes the choice deterministic when more than one file remains.
+    bracket, with a warning. If more than one file remains, the function takes the first name in
+    sorted order, with a warning.
     """
-    prefix = f"{elsymbols[atomic_number].lower()}{lowerionstage}"
+    prefix = nahar_file_prefix(atomic_number, lowerionstage)
     name_regex = re.compile(rf"{re.escape(prefix)}\.rrc[A-Za-z0-9._-]*\.txt")
     rrcfiles = []
     for rrcfile in sorted(naharpath.glob(f"{prefix}.rrc*.txt")):
@@ -83,6 +89,11 @@ def find_nahar_file(naharpath: Path, atomic_number: int, lowerionstage: int) -> 
             print(f"WARNING: The program skipped the file {rrcfile.name}, because the name is not {prefix}.rrc*.txt")
             continue
         rrcfiles.append(rrcfile)
+    if len(rrcfiles) > 1:
+        print(
+            f"WARNING: {len(rrcfiles)} files have the name {prefix}.rrc*.txt. The program uses {rrcfiles[0].name}"
+            f" and not {', '.join(rrcfile.name for rrcfile in rrcfiles[1:])}."
+        )
     return rrcfiles[0] if rrcfiles else None
 
 
@@ -353,8 +364,9 @@ def main():
             ionsources.append((atomic_number, lowerionstage, naharfilename, None))
         elif atomic_number > max_chianti_atomic_number:
             print(
-                f"WARNING: Z={atomic_number} {elsymbols[atomic_number]} ion stage {lowerionstage + 1} has no Nahar file,"
-                " and CHIANTI has no data above Z = 30. recombrates.txt gives no rates for this ion."
+                f"WARNING: Z={atomic_number} {elsymbols[atomic_number]} ion stage {lowerionstage + 1} has no Nahar file"
+                f" ({nahar_file_prefix(atomic_number, lowerionstage)}.rrc*.txt), and CHIANTI has no data above Z = 30."
+                " recombrates.txt gives no rates for this ion."
             )
         else:
             trparamsfilename = find_chianti_trparams_file(atomic_number, lowerionstage + 1)
@@ -363,6 +375,7 @@ def main():
     firstchiantipyion = next(
         (
             f"Z={atomic_number} {elsymbols[atomic_number]} ion stage {lowerionstage + 1}"
+            f" ({nahar_file_prefix(atomic_number, lowerionstage)}.rrc*.txt)"
             for atomic_number, lowerionstage, naharfilename, trparamsfilename in ionsources
             if naharfilename is None and trparamsfilename is None
         ),
