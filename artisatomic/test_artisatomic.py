@@ -4406,7 +4406,7 @@ def test_readfloers25data_extend_ion_list_skips_hidden_files(tmp_path, monkeypat
 
     for name in ("70YbII_levels_calib.txt", "._70YbII_levels_calib.txt", "._57LaIII_levels_uncalib.txt"):
         (tmp_path / name).write_text("", encoding="utf-8")
-    monkeypatch.setattr(readfloers25data, "get_basepath", lambda withforbidden: tmp_path)  # ruff: ignore[unused-lambda-argument]
+    monkeypatch.setattr(readfloers25data, "get_basepath", lambda withforbidden: tmp_path)  # ruff: ignore[unused-lambda-parameter]
     # Without the test mode, the search of the private folder runs first, and the folder of this
     # test is the public folder and the private folder. The result must not depend on the mode.
     monkeypatch.setattr(readfloers25data, "TESTMODE", True)
