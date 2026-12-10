@@ -33,7 +33,7 @@ repos:
           - id: ruff-format
 
     - repo: https://github.com/astral-sh/uv-pre-commit
-      rev: 0.13.12
+      rev: 0.13.14
       hooks:
           - id: uv-lock
           # the command of the Setup section of AGENTS.md: the project in editable mode, and no extra
