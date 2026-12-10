@@ -228,12 +228,15 @@ def read_transitions_file(filepath: Path) -> tuple[pl.DataFrame, list[str]]:
     The Type column decides the forbidden flag, so this function keeps a row for each line and
     does not merge the rows yet. It drops the Type strings, because a large file has millions of
     rows. It also gives the transition types of the file.
+
+    The column wavelengthfits says if the wavelength of a row agrees with the transition energy of
+    that row. The two values disagree in a row that holds the data of two different lines.
     """
-    dffile = read_dashed_table(filepath, usecols=["Lower", "Upper", "A", "Type"])
+    dffile = read_dashed_table(filepath, usecols=["Lower", "Upper", "A", "Type", "E_Transition", "WV_Transition"])
 
     # a null means an unreadable cell, and it must not decide a flag or become a zero rate.
     # Not an assert: input validation must survive python -O.
-    check_no_nulls(dffile.select("Lower", "Upper", "A", "Type"), str(filepath))
+    check_no_nulls(dffile, str(filepath))
 
     # the forbidden flag below trusts the Type column, so an unknown type must stop the run
     # rather than count as forbidden. A file has few distinct types, so test those and not each row.
@@ -243,12 +246,18 @@ def read_transitions_file(filepath: Path) -> tuple[pl.DataFrame, list[str]]:
             msg = f"Unknown transition type {transitiontype!r} in {filepath}"
             raise ValueError(msg)
 
+    # The files give the transition energy in cm^-1 and the wavelength in Angstrom, each with two
+    # decimal places. The tolerance permits that rounding of the two values.
+    energy = pl.col("E_Transition").cast(pl.Float64).abs()
+    energy_of_wavelength = 1e8 / pl.col("WV_Transition").cast(pl.Float64).abs()
+
     # Int32 holds every level index of the data set, and it halves the memory of the two columns
     dftransitions = dffile.select(
         lowerlevel=pl.col("Lower").cast(pl.Int32),
         upperlevel=pl.col("Upper").cast(pl.Int32),
         A=pl.col("A").cast(pl.Float64),
         forbidden=pl.col("Type") != "E1",
+        wavelengthfits=(energy_of_wavelength - energy).abs() <= 0.1 + 2e-10 * energy * energy,
     )
 
     # read_levels_and_transitions() adds the A values of the rows that share a level pair, so a
@@ -325,7 +334,8 @@ def read_levels_and_transitions(
     (levels of one configuration differ by J), so level names combine the configuration, J and
     the file's index. The function checks the level indices, because a gap would silently
     misattach transitions. The function discards a transition to a level that the levels file
-    does not list, with a warning in the log.
+    does not list, with a warning in the log. It also discards a transition whose wavelength
+    disagrees with its transition energy.
     """
     calibstr = "calib" if calibrated else "uncalib"
     ionstr = f"{atomic_number}{elsymbols[atomic_number]}{roman_numerals[ion_stage]}"
@@ -429,8 +439,21 @@ def read_levels_and_transitions(
 
     log_and_print(flog, f"The reader got {dftransitions.height} transitions.")
 
-    # some transitions files reference levels that the levels file does not list, for example
-    # the private Ce III set. Discard those rows with a warning: they cannot attach to a level.
+    # The M1 file and the E2 file of the private Ce III set have rows whose wavelength and A value
+    # belong to a different level pair. Such a row would put that A value on the level pair of its
+    # two indices.
+    nmisfits = dftransitions.filter(~pl.col("wavelengthfits")).height
+    if nmisfits > 0:
+        log_comment(
+            flog,
+            ("transitiondata",),
+            f"WARNING: The reader discarded {nmisfits} transitions whose wavelength disagrees with their transition"
+            " energy. Such a row holds the data of a different level pair.",
+        )
+    dftransitions = dftransitions.filter("wavelengthfits").drop("wavelengthfits")
+
+    # a transitions file can reference a level that the levels file does not list. Discard such
+    # a row with a warning: it cannot attach to a level.
     inrange = pl.col("lowerlevel").is_between(0, dflevels.height - 1) & pl.col("upperlevel").is_between(
         0, dflevels.height - 1
     )

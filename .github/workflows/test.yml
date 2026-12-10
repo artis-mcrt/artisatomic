@@ -266,7 +266,7 @@ jobs:
                   cat artisatomicionhandlers_used.json
                   echo
                   md5sum adata.txt compositiondata.txt phixsdata_v2.txt transitiondata.txt
-                  md5sum -c ../checksums.txt
+                  md5sum --strict -c ../checksums.txt
 
             # after the checksum, so an artifact-service failure cannot fail the leg before the
             # assertion this job exists for has run
@@ -319,7 +319,7 @@ jobs:
                   head -70 *.txt
                   echo
                   md5sum *.txt
-                  md5sum -c ../checksums.txt
+                  md5sum --strict -c ../checksums.txt
 
             - name: Upload coverage data
               uses: actions/upload-artifact@v7

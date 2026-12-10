@@ -301,10 +301,11 @@ def hillier_ion_folder(atomic_number, ion_stage):
 def get_level_parity(config: str) -> int:
     """Parity of a Hillier level name: 0 even, 1 odd, -1 no definite parity.
 
-    A trailing 'e' or 'o' in the name is the parity, and almost every name has one. It agrees
-    with every level name in the CMFGEN set whose term is otherwise readable. It is also the only
+    A trailing 'e' or 'o' in the name is the parity, and almost every name has one. It is the only
     thing that reads the intermediate-coupling names correctly. In '3d5(4D)4po[3]' the term
-    letter belongs to the parent term '(4D)' and not to the level.
+    letter belongs to the parent term '(4D)' and not to the level. Some names have a wrong
+    suffix, for example four 6h and 7h levels of Ar I. log_deltaj_contradictions() reports the
+    strong lines that such a name makes forbidden.
 
     Names with no suffix fall back to the sum of l over the occupied orbitals. That leaves the
     levels that merge sub-levels of both parities and so have no parity to read:
@@ -904,7 +905,8 @@ phixs_type_labels = {
     9: "Verner & Yakovlev (1995, A&AS, 109, 125-133) ground state fits (multiple shells)",
     20: "Opacity Project: smoothed [number of data pairs]",
     21: "Opacity Project: scaled, smoothed [number of data pairs]",
-    22: "energy is in units of threshold, cross section in Megabarns? [number of data points]",
+    22: "energy in units of the threshold, cross section in megabarns [number of data points]."
+    " CMFGEN has no branch for this type (sub_phot_gen.f) and gives zero, so the levels get no table",
 }
 
 
@@ -1010,7 +1012,7 @@ class PhotFileReader:
     A file is a header, then one block for each level. A block starts with three marker
     lines: "!Configuration name", "!Type of cross-section" and "!Number of cross-section
     points". The data rows follow, and a blank line ends the block. The rows of a fit type
-    hold one coefficient each. The rows of a tabulated type (20, 21, 22) hold an energy in
+    hold one coefficient each. The rows of a tabulated type (20, 21) hold an energy in
     units of the threshold and a cross section in Megabarns.
 
     One polars pass cuts every line into its tokens and parses the first two as floats. 94% of
@@ -1446,7 +1448,7 @@ class PhotFileReader:
         The check does not apply to type 0, which gives no table. Its row can hold two numbers
         (CARB/II/14jul98/c2phot_a.dat), and take_data_rows() counts only a row with one number.
         """
-        if not self.lowerlevelname or self.crosssectiontype in {-1, 0, 20, 21, 22} or not self.type_is_known():
+        if not self.lowerlevelname or self.crosssectiontype in {-1, 0, 20, 21} or not self.type_is_known():
             return
         numbers_in_row = 8 if self.crosssectiontype == 9 else 1
         count = len(self.fitcoefficients) * numbers_in_row
@@ -1459,8 +1461,11 @@ class PhotFileReader:
             raise ValueError(msg)
 
     def type_is_known(self) -> bool:
-        """Whether the current cross section type is one that this reader reads or evaluates."""
-        return self.crosssectiontype in phixs_fit_functions or self.crosssectiontype in {0, 2, 3, 8, 9, 20, 21, 22}
+        """Whether the current cross section type is one that this reader reads or evaluates.
+
+        Type 22 is not one. Only the Sc II file has it, and CMFGEN gives zero for it.
+        """
+        return self.crosssectiontype in phixs_fit_functions or self.crosssectiontype in {0, 2, 3, 8, 9, 20, 21}
 
     def note_unknown_type(self) -> None:
         """Record a cross section type that this reader does not evaluate, and drop its block."""
@@ -1607,7 +1612,7 @@ class PhotFileReader:
         seg_ncols = self.ncols[start:end]
         seg_f0 = self.f0[start:end]
 
-        if self.crosssectiontype in {20, 21, 22}:
+        if self.crosssectiontype in {20, 21}:
             self.take_tabulated_rows(seg_ncols, seg_f0, self.f1[start:end])
         elif self.crosssectiontype == 9:
             if self.numpointsexpected > 0:
@@ -1622,7 +1627,7 @@ class PhotFileReader:
                 self.take_fit_coefficient(float(value))
 
     def take_tabulated_rows(self, seg_ncols: np.ndarray, seg_f0: np.ndarray, seg_f1: np.ndarray) -> None:
-        """Add the two-column rows of a tabulated block (types 20, 21, 22) to the pending points."""
+        """Add the two-column rows of a tabulated block (types 20, 21) to the pending points."""
         if not self.lowerlevelname:
             return
         ispoint = (seg_ncols == 2) & ~np.isnan(seg_f0) & ~np.isnan(seg_f1)
@@ -2027,9 +2032,8 @@ def read_phixs_tables(atomic_number, ion_stage, dfenergy_levels: pl.DataFrame, a
             log_comment(
                 flog,
                 ("phixsdata",),
-                f"WARNING: {len(reader.phixs_type_levels[crosssectiontype])} level names have tables of the unknown"
-                f" cross section"
-                f" type {crosssectiontype}: {typelabel}.",
+                f"WARNING: {len(reader.phixs_type_levels[crosssectiontype])} level names have tables of the cross"
+                f" section type {crosssectiontype}, which the reader does not evaluate: {typelabel}.",
             )
         else:
             log_comment(
@@ -2052,6 +2056,23 @@ def read_phixs_tables(atomic_number, ion_stage, dfenergy_levels: pl.DataFrame, a
     levelindices_of_matchname: defaultdict[str, list[int]] = defaultdict(list)
     for levelindex, levelname in enumerate(levelnames):
         levelindices_of_matchname[levelname if reader.j_splitting_on else levelname.split("[")[0]].append(levelindex)
+
+    # CMFGEN stops for a level of its model atom with no block (rdphot_gen_v2.f, lines 732-737)
+    names_in_files = set().union(*reader.phixs_type_levels.values())
+    levelnames_with_no_block = [
+        levelnames[levelindex]
+        for matchname, levelindices in levelindices_of_matchname.items()
+        if matchname not in names_in_files
+        for levelindex in levelindices
+    ]
+    if levelnames_with_no_block:
+        count = len(levelnames_with_no_block)
+        log_comment(
+            flog,
+            ("phixsdata",),
+            f"WARNING: {count_text(count, 'level')} {'has' if count == 1 else 'have'} no block in a photoionisation"
+            f" file, so {'it gets' if count == 1 else 'they get'} no table. The first is {levelnames_with_no_block[0]}.",
+        )
 
     for lowerlevelname_a, phixstable in reduced_phixs_dict.items():
         for levelindex in levelindices_of_matchname[lowerlevelname_a]:
@@ -2743,6 +2764,15 @@ def read_coldata(atomic_number, ion_stage, dfenergy_levels: pl.DataFrame, args, 
 
             if header_row != []:
                 namefrom, nameto, upsilonvalues = split_coldata_row(row)
+                if [namefrom, nameto] == row[:2]:
+                    log_detail(
+                        flog,
+                        ("transitiondata",),
+                        "collision row with no dash",
+                        f"WARNING: The collision data file gives {namefrom} and {nameto} with no dash between the"
+                        " two names. The reader takes the values of the row. CMFGEN finds no level pair in such a row"
+                        " (gen_omega_rd_v2.f) and takes no value.",
+                    )
                 # a row with the count of the header keeps its tokens. Thus a plain value from 1 to 9 stays a value.
                 if splittensdigits and len(upsilonvalues) > num_expected_t_values:
                     joinedvalues = join_split_tens_digits(upsilonvalues)
