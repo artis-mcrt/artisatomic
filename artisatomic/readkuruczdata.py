@@ -669,8 +669,9 @@ def merge_levels_at_near_energies(dfgfall: pl.DataFrame, flog) -> pl.DataFrame:
 
     Energies with the same label and J are one level if each is at most level_energy_tolerance_percm
     above the energy before it. The level gets the energy that most lines give, and the lowest of
-    these for equal counts. Two lines of such a level to one other level stay two transitions if
-    their loggf values differ, as for all lines of a level pair.
+    these for equal counts. A level that the file gives at 0 cm^-1 keeps that energy, because the ion
+    needs a level at 0. Two lines of such a level to one other level stay two transitions if their
+    loggf values differ, as for all lines of a level pair.
     """
     sides = ("lower", "upper")
     energies = (
@@ -691,7 +692,7 @@ def merge_levels_at_near_energies(dfgfall: pl.DataFrame, flog) -> pl.DataFrame:
         )
         .with_columns(
             mergedenergy=pl.col("energy")
-            .sort_by("nlines", "energy", descending=[True, False])
+            .sort_by(pl.col("energy") != 0.0, "nlines", "energy", descending=[False, True, False])
             .first()
             .over("label", "j", "group")
         )
@@ -719,8 +720,8 @@ def merge_levels_at_near_energies(dfgfall: pl.DataFrame, flog) -> pl.DataFrame:
         ("adata", "transitiondata"),
         f"The file gives {'1 level' if nlevels == 1 else f'{nlevels:d} levels'} at two or more energies, each"
         f" {level_energy_tolerance_percm:g} cm^-1 or less above the energy before it. The reader gives each such"
-        f" level the energy that most lines give. For example, {example['label']!r} J = {example['j']} at"
-        f" {example['energy']} cm^-1 gets {example['mergedenergy']} cm^-1.",
+        f" level the energy that most lines give, and a level at 0 cm^-1 keeps that energy. For example,"
+        f" {example['label']!r} J = {example['j']} at {example['energy']} cm^-1 gets {example['mergedenergy']} cm^-1.",
     )
     return dfgfall
 
