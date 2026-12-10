@@ -2373,7 +2373,7 @@ def get_leibowitz_phixstable(lambda_angstrom, a, b, c, d, e, f, *, grid_end: flo
 
 # only applies to helium. CMFGEN's HEI_PHOT_OPAC is the source of the fit (raw_subphot.f line 218).
 # The fit does not use the h parameter.
-def get_hummer_phixstable(lambda_angstrom, a, b, c, d, e, f, g, h, *, grid_end: float = 0.0):  # ruff: ignore[unused-function-argument]
+def get_hummer_phixstable(lambda_angstrom, a, b, c, d, e, f, g, h, *, grid_end: float = 0.0):  # ruff: ignore[unused-function-parameter]
     """Evaluate Hummer's fit to the He I opacity cross sections (CMFGEN type 6).
 
     Returns (energy in Rydberg, cross section in Megabarns) pairs. A cubic in log10(E/E_th)
