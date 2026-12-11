@@ -8990,8 +8990,7 @@ def test_write_phixs_data_rejects_a_value_that_is_not_a_number():
 def test_match_hydrogenic_phixs_gives_no_table_when_the_ground_level_has_none():
     """A ground level name with no principal quantum number gives the whole ion no table.
 
-    ARTIS stops for an ion with a table for an excited level and none for the ground level. The
-    Kurucz Co III ground level 'd7 a4F' is such a case.
+    ARTIS stops for an ion with a table for an excited level and none for the ground level.
     """
     rhd.read_hyd_phixsdata()
     dflevels = pl.DataFrame(
@@ -9016,6 +9015,65 @@ def test_match_hydrogenic_phixs_gives_no_table_when_the_ground_level_has_none():
     assert targetfractions == []
     assert thresholds.size == 0
     assert flog.comments["adata"][0].startswith("WARNING: the ground level gets no hydrogenic photoionisation table")
+    assert flog.comments["phixsdata"] == []
+
+
+def test_match_hydrogenic_phixs_records_an_ion_whose_handler_has_no_parser():
+    """An ion of a handler with no parser of the principal quantum number gets a comment line in adata.txt."""
+    dflevels = pl.DataFrame({"levelid": [0], "energyabovegsinpercm": [0.0], "g": [1.0], "levelname": ["level 1"]})
+    flog = IonLog(io.StringIO(), {"adata": [], "phixsdata": []})
+    crosssections, targetfractions, _ = match_hydrogenic_phixs(
+        atomic_number=58,
+        energy_levels=dflevels,
+        ionization_energy_ev=4 * ryd_to_ev,
+        ion_handler="mons",
+        get_level_valence_n=None,
+        args=phixs_args(),
+        flog=flog,
+    )
+    assert crosssections.size == 0
+    assert targetfractions == []
+    comment = (
+        "WARNING: This ion has no photoionisation table. Its data source gives no cross section, and the mons handler"
+        " has no parser for the principal quantum number that the hydrogenic estimate needs."
+    )
+    assert flog.comments["adata"] == [comment]
+    assert flog.comments["phixsdata"] == []
+
+
+def test_match_hydrogenic_phixs_records_an_ion_with_no_level_that_gets_a_table():
+    """An ion gets a comment line in adata.txt if no level of the ion gets a hydrogenic table.
+
+    read_ion_data() gives the Kurucz parser the count of electrons of the ion. The parser reads no
+    principal quantum number from the two lower level names of Co II (26 electrons).
+    """
+    rhd.read_hyd_phixsdata()
+    dflevels = pl.DataFrame(
+        {
+            "levelid": [0, 1, 2],
+            "energyabovegsinpercm": [0.0, 1000.0, 1e7],
+            "g": [10.0, 2.0, 2.0],
+            "levelname": ["N(1S)2H 1,enpercm=0.0,j=4.5", "d7 a4F,enpercm=1000.0,j=0.5", "s1s  1S,enpercm=1e7,j=0.5"],
+        }
+    )
+    flog = IonLog(io.StringIO(), {"adata": [], "phixsdata": []})
+    _, targetfractions, thresholds = match_hydrogenic_phixs(
+        atomic_number=27,
+        energy_levels=dflevels,
+        ionization_energy_ev=4 * ryd_to_ev,
+        ion_handler="kurucz",
+        get_level_valence_n=functools.partial(readkuruczdata.get_level_valence_n, nelectrons=26),
+        args=phixs_args(),
+        flog=flog,
+    )
+    assert targetfractions == [[], [], []]
+    assert np.isnan(thresholds).all()
+    comment = (
+        "WARNING: This ion has no photoionisation table. Its data source gives no cross section, and the hydrogenic"
+        " estimate gives no table to the lowest 3 levels. 1 level is at or above the ionisation energy. 2 level names"
+        " have no principal quantum number. 0 levels have a principal quantum number outside the hydrogenic tables."
+    )
+    assert flog.comments["adata"] == [comment]
     assert flog.comments["phixsdata"] == []
 
 

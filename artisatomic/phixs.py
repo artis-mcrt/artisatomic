@@ -10,6 +10,7 @@ import numpy.typing as npt
 import polars as pl
 
 from artisatomic import readhillierdata
+from artisatomic.base import count_text
 from artisatomic.base import elsymbols
 from artisatomic.base import h_over_kb_in_K_sec
 from artisatomic.base import hc_in_ev_angstrom
@@ -59,10 +60,12 @@ def match_hydrogenic_phixs(
     outside that range also gets no estimate, and the function does not read past the table.
     """
     if get_level_valence_n is None:
-        log_and_print(
+        log_comment(
             flog,
-            f"WARNING: no hydrogenic photoionisation cross sections, because no parser gives the principal"
-            f" quantum number of a {ion_handler} level",
+            ("adata",),
+            "WARNING: This ion has no photoionisation table. Its data source gives no cross section, and the"
+            f" {ion_handler} handler has no parser for the principal quantum number that the hydrogenic estimate"
+            " needs.",
         )
         return np.empty((0, args.nphixspoints)), [], np.empty(0)
 
@@ -121,6 +124,20 @@ def match_hydrogenic_phixs(
         # (Kramers 1923, Phil. Mag., 46, 836-871, doi:10.1080/14786442308565244)
         phixstables[levelindex] = readhillierdata.get_hydrogenic_n_phixstable(lambda_angstrom=lambda_angstrom, n=n)
         photoionization_targetfractions[levelindex] = [(0, 1.0)]  # the upper ion's ground state
+
+    if not phixstables:
+        log_comment(
+            flog,
+            ("adata",),
+            "WARNING: This ion has no photoionisation table. Its data source gives no cross section, and the"
+            f" hydrogenic estimate gives no table to the lowest {count_text(lowest_levels.height, 'level')}."
+            f" {count_text(levels_above_ionization, 'level')} {'is' if levels_above_ionization == 1 else 'are'}"
+            " at or above the ionisation energy."
+            f" {count_text(levels_without_n, 'level name')} {'has' if levels_without_n == 1 else 'have'}"
+            " no principal quantum number."
+            f" {count_text(levels_outside_tables, 'level')} {'has' if levels_outside_tables == 1 else 'have'}"
+            " a principal quantum number outside the hydrogenic tables.",
+        )
 
     # ARTIS stops for an ion with a table for an excited level and none for the ground level
     # (input.cc). The ground level is the first of the levels in energy order.
