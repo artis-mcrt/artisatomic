@@ -2636,6 +2636,11 @@ def read_coldata(atomic_number, ion_stage, dfenergy_levels: pl.DataFrame, args, 
         level_ids_of_level_name.setdefault(levelnamenoJ, []).append(levelid)
 
     upsilondict: dict[tuple[int, int], float] = {}
+    # CMFGEN keeps one sum for each level pair in the order of the two levels in the line (LOC_INDX in
+    # gen_omega_rd_v2.f). A line adds its value to the sum of its order. For a pair that the file gives in
+    # the two orders, OMEGA_GEN_V2 takes the sum of the order that the file gives later for the first time.
+    upsilon_of_order: dict[tuple[int, int], float] = {}
+    order_of_pair: dict[tuple[int, int], tuple[int, int]] = {}
     # the levels that the oscillator file gives with no J, for a collision line that names a J of such a level
     unsplit_level_names = {levelname for levelname in levelnames if "[" not in levelname}
     # the level pairs that a line of a J of an unsplit level gives, whose lines CMFGEN adds
@@ -2858,6 +2863,9 @@ def read_coldata(atomic_number, ion_stage, dfenergy_levels: pl.DataFrame, args, 
                         f"-> {nameto} {level_ids_of_level_name[nameto]}.",
                     )
                     namefrom, nameto = nameto, namefrom
+                    swapped = True
+                else:
+                    swapped = False
 
                 if len(level_ids_of_level_name[namefrom]) > 1 or len(level_ids_of_level_name[nameto]) > 1:
                     termnamed_lines += 1
@@ -2889,24 +2897,36 @@ def read_coldata(atomic_number, ion_stage, dfenergy_levels: pl.DataFrame, args, 
                         # levels of the two terms can interleave, so order the key and do not
                         # drop the pairs that come out reversed.
                         key = (min(id_lower, id_upper), max(id_lower, id_upper))
-                        # the sum applies if this line or an earlier line of the pair names a J of an unsplit level
-                        if key in upsilondict and upsilondict[key] >= 0.0 and (to_unsplit_level or key in summed_pairs):
-                            upsilondict[key] += upsilonscaled
+                        order = (id_upper, id_lower) if swapped else (id_lower, id_upper)
+                        # the summary line after the loop reports the lines that name a J of an unsplit level
+                        if to_unsplit_level:
                             summed_pairs.add(key)
-                        elif key in upsilondict and upsilondict[key] >= 0.0:
-                            log_detail(
-                                flog,
-                                ("transitiondata",),
-                                "duplicate collisional transition",
-                                f"WARNING: The collision data file has a second line for the transition {namefrom} <->"
-                                f" {nameto} ({key[0]} -> {key[1]}). The reader keeps the existing collision"
-                                f" strength {upsilondict[key]:.2e} and ignores the new value"
-                                f" {upsilonscaled:.2e}.",
-                            )
+                        if order in upsilon_of_order:
+                            if key not in summed_pairs:
+                                log_detail(
+                                    flog,
+                                    ("transitiondata",),
+                                    "repeated collisional transition",
+                                    f"WARNING: The collision data file has a second line for the transition {namefrom}"
+                                    f" <-> {nameto} ({key[0]} -> {key[1]}). The reader adds the new value"
+                                    f" {upsilonscaled:.2e} to the collision strength {upsilon_of_order[order]:.2e},"
+                                    " as CMFGEN does.",
+                                )
+                            upsilon_of_order[order] += upsilonscaled
                         else:
-                            upsilondict[key] = upsilonscaled
-                            if to_unsplit_level:
-                                summed_pairs.add(key)
+                            if key in order_of_pair and key not in summed_pairs:
+                                log_detail(
+                                    flog,
+                                    ("transitiondata",),
+                                    "collisional transition in the two orders",
+                                    f"WARNING: The collision data file gives the transition {namefrom} <-> {nameto}"
+                                    f" ({key[0]} -> {key[1]}) in the two orders of its levels. The reader takes the"
+                                    f" new value {upsilonscaled:.2e} in place of the collision strength"
+                                    f" {upsilondict[key]:.2e}, as CMFGEN does.",
+                                )
+                            upsilon_of_order[order] = upsilonscaled
+                            order_of_pair[key] = order
+                        upsilondict[key] = upsilon_of_order[order_of_pair[key]]
 
     if nlines_to_unsplit_levels > 0:
         log_comment(
