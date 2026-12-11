@@ -9433,6 +9433,72 @@ def test_kurucz_drop_lines_of_a_second_ground_j():
     assert readkuruczdata.drop_lines_of_a_second_ground_j(result, io.StringIO()).equals(result)
 
 
+def test_kurucz_merge_levels_at_near_energies():
+    """A level at two near energies gets the energy of most lines (Y I 'd25s a4P' J = 0.5 at 15221.633 and 15221.663)."""
+    dfgfall = kurucz_rows(
+        energyabovegsinpercm_lower=[15221.633, 15221.633, 15221.663, 15221.663, 15221.9, 15221.663],
+        j_lower=[0.5, 0.5, 0.5, 1.5, 0.5, 0.5],
+        energyabovegsinpercm_upper=[30000.0, 31000.0, 32000.0, 33000.0, 34000.0, 35000.0],
+        j_upper=[1.5, 1.5, 1.5, 1.5, 1.5, 1.5],
+    ).with_columns(label_lower=pl.Series(["a", "a", "a", "a", "a", "c"]))
+    flog = IonLog(io.StringIO(), {"adata": [], "transitiondata": []})
+    result = readkuruczdata.merge_levels_at_near_energies(dfgfall, flog)
+    # the rows with another J, with an energy 0.237 cm^-1 above, and with another label keep their energy
+    assert result["energyabovegsinpercm_lower"].to_list() == [
+        15221.633,
+        15221.633,
+        15221.633,
+        15221.663,
+        15221.9,
+        15221.663,
+    ]
+    assert result.drop("energyabovegsinpercm_lower").equals(dfgfall.drop("energyabovegsinpercm_lower"))
+    expected = (
+        "The file gives 1 level at two or more energies, each 0.05 cm^-1 or less above the energy before it. The reader"
+        " gives each such level the energy that most lines give, and a level at 0 cm^-1 keeps that energy. For example,"
+        " 'a' J = 0.5 at 15221.663 cm^-1 gets 15221.633 cm^-1."
+    )
+    assert flog.comments["adata"] == [expected]
+    assert flog.comments["transitiondata"] == [expected]
+    # a level that is the upper level of one line and the lower level of another line gets one energy
+    chain = kurucz_rows(
+        energyabovegsinpercm_lower=[0.0, 0.0, 100.004],
+        j_lower=[1.0, 1.0, 1.0],
+        energyabovegsinpercm_upper=[100.0, 100.0, 500.0],
+        j_upper=[1.0, 1.0, 1.0],
+    ).with_columns(label_lower=pl.Series(["a", "a", "b"]))
+    merged = readkuruczdata.merge_levels_at_near_energies(chain, io.StringIO())
+    assert merged["energyabovegsinpercm_lower"].to_list() == [0.0, 0.0, 100.0]
+    # the upper energy changes if more lines give the level at its lower energy
+    extra = chain.tail(1)
+    morelower = pl.concat([chain, *(extra.with_columns(energyabovegsinpercm_upper=pl.lit(e)) for e in (600.0, 700.0))])
+    merged = readkuruczdata.merge_levels_at_near_energies(morelower, io.StringIO())
+    assert merged["energyabovegsinpercm_upper"].to_list() == [100.004, 100.004, 500.0, 600.0, 700.0]
+    # a gap of exactly 0.050 cm^-1 merges, also where the float difference is 0.0500000000011
+    gap = chain.with_columns(energyabovegsinpercm_upper=pl.Series([15221.633, 15221.633, 9e4]))
+    gap = gap.with_columns(energyabovegsinpercm_lower=pl.Series([0.0, 0.0, 15221.683]))
+    merged = readkuruczdata.merge_levels_at_near_energies(gap, io.StringIO())
+    assert merged["energyabovegsinpercm_lower"].to_list() == [0.0, 0.0, 15221.633]
+    # a level with no J keeps its energies, and the log reports no merge
+    nullj = chain.with_columns(j_upper=pl.lit(None, dtype=pl.Float64), j_lower=pl.lit(None, dtype=pl.Float64))
+    flognull = IonLog(io.StringIO(), {"adata": [], "transitiondata": []})
+    assert readkuruczdata.merge_levels_at_near_energies(nullj, flognull).equals(nullj)
+    assert flognull.comments["adata"] == []
+    # equal counts of lines keep the lowest energy, and a file with no such level stays as it is
+    tie = chain.filter(pl.col("energyabovegsinpercm_upper") == 500.0).vstack(chain.head(1))
+    assert readkuruczdata.merge_levels_at_near_energies(tie, io.StringIO())["energyabovegsinpercm_lower"][0] == 100.0
+    assert readkuruczdata.merge_levels_at_near_energies(result, io.StringIO()).equals(result)
+    # a level at 0 cm^-1 keeps that energy, also if more lines give another energy (Sc I has lines from 0.01 cm^-1)
+    ground = kurucz_rows(
+        energyabovegsinpercm_lower=[0.0, 0.01, 0.01],
+        j_lower=[1.5, 1.5, 1.5],
+        energyabovegsinpercm_upper=[100.0, 200.0, 300.0],
+        j_upper=[1.5, 1.5, 1.5],
+    )
+    merged = readkuruczdata.merge_levels_at_near_energies(ground, io.StringIO())
+    assert merged["energyabovegsinpercm_lower"].to_list() == [0.0, 0.0, 0.0]
+
+
 def test_kurucz_reader_rejects_a_file_of_another_ion(monkeypatch):
     """A gfall file of another ion stops the read, and does not give its levels to the requested ion."""
     srii = readkuruczdata.find_gfall(38, 1)
