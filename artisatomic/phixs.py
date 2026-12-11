@@ -229,6 +229,133 @@ def combine_phixs_routes[TargetType](
     )
 
 
+def recombination_point_weights(
+    xgrid: npt.NDArray[np.float64],
+    threshold_ryd: float,
+    optimaltemperature: float,
+    interpolation: t.Literal["linear", "classic"],
+) -> npt.NDArray[np.float64]:
+    """Give the weight of each output point in the recombination integral of ARTIS for one threshold.
+
+    The integral is that of x^2 exp(-h nu_threshold (x - 1) / k T) times the cross section function
+    that ARTIS builds from the points, with x = nu / nu_threshold. It goes from the threshold to the
+    last point. The weights times a reduced table give the integral of the data source, because
+    reduce_phixs_tables_worker() makes each value an average with the same weight.
+
+    In linear mode, the weight of a point is the integral of its basis function. In classic mode,
+    it is the integral from the point to the next point, and the last point has no weight.
+    xgrid is the grid of output_xgrid(), which holds one point more than the output.
+    """
+    points = xgrid[:-1]
+    a = h_over_kb_in_K_sec * ryd_to_hz / optimaltemperature * threshold_ryd
+    start = points[:-1]
+    width = np.diff(points)
+    moment0, moment1, _ = weight_moments(start, width, a) * np.exp(-a * (start - 1.0))
+    weights = np.zeros(len(points))
+    if interpolation == "classic":
+        weights[:-1] = moment0
+    else:
+        weights[:-1] = moment0 - moment1 / width
+        weights[1:] += moment1 / width
+    return weights
+
+
+class PhixsRoutesByRate[TargetType](t.NamedTuple):
+    """The one output table of a level and its targets, from combine_phixs_routes_by_rate()."""
+
+    table: npt.NDArray[np.float64]
+    # the kept targets with their fractions
+    fractions: list[tuple[TargetType, float]]
+    # each open target that the cut removes, with the fraction that it had when the cut removed it
+    dropped: list[tuple[TargetType, float]]
+
+
+def combine_phixs_routes_by_rate[TargetType](
+    routes: list[tuple[TargetType, npt.NDArray[np.float64], float]],
+    optimaltemperature: float,
+    phixsnuincrement: float,
+    interpolation: t.Literal["linear", "classic"],
+    fractioncut: float = PHIXS_TARGET_FRACTION_CUT,
+) -> PhixsRoutesByRate[TargetType]:
+    """Combine the routes of one level into one table, so that each target keeps its recombination rate.
+
+    combine_phixs_routes() takes the fractions from the plain sums of the reduced tables. That
+    rule gives a target a wrong rate where the routes have different shapes. This rule keeps
+    the rate of each target near its threshold, and the error goes to the frequencies far above it.
+
+    Each route is a target, its reduced table, and its threshold in Rydberg. The output format
+    carries one table for each level. ARTIS reads that table at the ratio of the frequency to the
+    threshold of each target, then applies the fraction of the target. Each reduced table is on
+    the ratio grid of its own route, which is the grid that ARTIS reads for that target.
+
+    The table has the shape of the sum of the reduced tables. The fraction of a target times the
+    table has the recombination integral of the reduced table of that target, at
+    optimaltemperature (see recombination_point_weights()). One scale factor of the table makes
+    the fractions sum to 1. Each target thus keeps its recombination rate, and the shape of its
+    cross section changes. For one route, the result is the reduced table and the fraction 1.
+
+    A route with a table of zeros is closed. The cut removes each target whose fraction is
+    fractioncut or less, but never a target with the largest fraction. The function then makes the
+    table and the fractions again from the routes that stay. It repeats the cut until each target
+    that stays has a fraction above fractioncut. A fraction does not depend on the unit of the
+    weight, but it depends on the threshold of its route.
+
+    An open route has a recombination integral of zero if it has a cross section only at points
+    with a weight of zero. Such a target gets the fraction 0, and the cut removes it. If each open
+    route has an integral of zero, the plain sums of the reduced tables take the place of the
+    integrals.
+
+    With no open route the table is zero and the fraction list is empty.
+    """
+    if not routes:
+        msg = "combine_phixs_routes_by_rate() needs at least one route"
+        raise ValueError(msg)
+    openroutes = [(target, reduced, threshold_ryd) for target, reduced, threshold_ryd in routes if reduced.any()]
+    if not openroutes:
+        return PhixsRoutesByRate(np.zeros_like(routes[0][1]), [], [])
+    xgrid = output_xgrid(len(routes[0][1]), phixsnuincrement)
+    weights = [
+        recombination_point_weights(xgrid, threshold_ryd, optimaltemperature, interpolation)
+        for _, _, threshold_ryd in openroutes
+    ]
+    integrals = [float(weight @ reduced) for weight, (_, reduced, _) in zip(weights, openroutes, strict=True)]
+    if not any(integrals):
+        weights = [np.ones_like(reduced) for _, reduced, _ in openroutes]
+        integrals = [float(reduced.sum()) for _, reduced, _ in openroutes]
+
+    kept = list(range(len(openroutes)))
+    dropped: dict[int, float] = {}
+    while True:
+        # a new array: the caller hands out the reduced tables, so this function must not mutate them
+        shape = np.sum([openroutes[index][1] for index in kept], axis=0)
+        if len(kept) == 1:
+            # The two dot products of one route can differ in the last bit, so no division here.
+            table, fractions = shape, [1.0]
+            break
+        # a positive integral of a route gives a positive integral of the sum
+        fractions = [
+            integrals[index] / float(weights[index] @ shape) if integrals[index] > 0.0 else 0.0 for index in kept
+        ]
+        scale = sum(fractions)
+        fractions = [fraction / scale for fraction in fractions]
+        largest = max(fractions)
+        below = {
+            index: fraction
+            for index, fraction in zip(kept, fractions, strict=True)
+            if fraction != largest and fraction <= fractioncut
+        }
+        if not below:
+            table = shape * scale
+            break
+        dropped |= below
+        kept = [index for index in kept if index not in below]
+    return PhixsRoutesByRate(
+        table,
+        [(openroutes[index][0], fraction) for index, fraction in zip(kept, fractions, strict=True)],
+        [(openroutes[index][0], fraction) for index, fraction in sorted(dropped.items())],
+    )
+
+
 def reduce_phixs_tables[KeyType](
     dicttables: dict[KeyType, npt.NDArray[np.float64]],
     optimaltemperature: float,
