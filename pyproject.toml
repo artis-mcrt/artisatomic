@@ -52,7 +52,7 @@ dev = [
     "prek>=0.4.14",
     "pyrefly>=1.5.0",
     "pytest>=9.1.0",
-    "ruff>=0.17.5",
+    "ruff>=0.17.7",
     "ty>=1.0.0",
     "types-requests>=2.32.0.20241016",
 ]
@@ -116,8 +116,8 @@ ignore = [
     # every float comparison here is deliberate: a divide-by-zero guard, a validation of an exact
     # value read from a data file, or a test for a cross section that is zero everywhere
     "float-equality-comparison",
-    "missing-type-function-argument",
-    "missing-return-type-public-function",
+    "unannotated-parameter",
+    "missing-return-annotation-for-public-function",
     "any-type",
     "complex-structure",
     "missing-trailing-comma",
@@ -125,28 +125,28 @@ ignore = [
     "line-too-long",
     # a Google-style Returns:/Yields:/Raises: section is nearly always a restatement of the summary
     # line for these functions, so say it once in prose instead
-    "docstring-missing-returns",
-    "docstring-missing-yields",
-    "docstring-missing-exception",
+    "missing-docstring-returns-section",
+    "missing-docstring-yields-section",
+    "undocumented-raised-exception",
     "ambiguous-variable-name",
     "FBT",
-    "invalid-function-name",
-    "invalid-argument-name",
+    "non-lowercase-function-name",
+    "non-lowercase-parameter-name",
     "non-lowercase-variable-in-function",
     "mixed-case-variable-in-global-scope",
     "import-outside-top-level",
     "too-many-locals",
-    "too-many-positional-arguments",
+    "too-many-positional-parameters",
     "too-many-nested-blocks",
     "too-many-branches",
-    "too-many-arguments",
+    "too-many-parameters",
     "too-many-statements",
     "magic-value-comparison",
     "print",
 ]
 fixable = ["ALL"]
 unfixable = [
-    "unused-noqa",
+    "unused-suppression-comment",
     "expr-or-true",
     "expr-and-false",
     "empty-type-checking-block",
@@ -157,7 +157,7 @@ unfixable = [
 # Sphinx runs docs/conf.py as a script, so the folder is not a package
 "docs/conf.py" = ["implicit-namespace-package"]
 # pytest reads a plain assert, and the helper functions of the tests need no return type
-"artisatomic/test_*.py" = ["assert", "missing-return-type-private-function"]
+"artisatomic/test_*.py" = ["assert", "missing-return-annotation-for-private-function"]
 
 [tool.ruff.lint.pydocstyle]
 # Resolves the D203/D211 and D212/D213 conflicts that selecting the whole D group creates, and

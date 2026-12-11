@@ -302,7 +302,7 @@ def find_levels_file(atomic_number: int, ion_stage: int, *, calibrated: bool, wi
     return levels_file
 
 
-def description_calibrated_withforbidden(atomic_number: int, ion_stage: int) -> str:  # ruff: ignore[unused-function-argument]
+def description_calibrated_withforbidden(atomic_number: int, ion_stage: int) -> str:  # ruff: ignore[unused-function-parameter]
     """Give the "source:" line of the floers25calibwithforbidden handler.
 
     In the test mode the handler reads test_sample, which holds only public data.

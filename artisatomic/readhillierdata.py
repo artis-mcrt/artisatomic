@@ -2373,7 +2373,7 @@ def get_leibowitz_phixstable(lambda_angstrom, a, b, c, d, e, f, *, grid_end: flo
 
 # only applies to helium. CMFGEN's HEI_PHOT_OPAC is the source of the fit (raw_subphot.f line 218).
 # The fit does not use the h parameter.
-def get_hummer_phixstable(lambda_angstrom, a, b, c, d, e, f, g, h, *, grid_end: float = 0.0):  # ruff: ignore[unused-function-argument]
+def get_hummer_phixstable(lambda_angstrom, a, b, c, d, e, f, g, h, *, grid_end: float = 0.0):  # ruff: ignore[unused-function-parameter]
     """Evaluate Hummer's fit to the He I opacity cross sections (CMFGEN type 6).
 
     Returns (energy in Rydberg, cross section in Megabarns) pairs. A cubic in log10(E/E_th)
@@ -2495,6 +2495,10 @@ def get_level_valence_n(levelname: str) -> int | None:
         previous_end, previous_n, previous_l = orbital.end(), n, l
     return n
 
+
+# The ions with no collision data file in ions_data, although CMFGEN has such a file. The file holds the
+# values of the isoelectronic ion that this table names.
+coldata_of_other_ion = {(9, 2): "Ne III", (9, 3): "Ne IV"}
 
 # The collision data files whose temperature header gives log10(T/K), and not T/1e4 K. CMFGEN reads
 # them as T/1e4 K also (gen_omega_rd_v2.f). Ne V, Na VI, Mg VII, Al VI and Al VIII give 3.0 to 5.0.
@@ -2619,7 +2623,17 @@ def read_coldata(atomic_number, ion_stage, dfenergy_levels: pl.DataFrame, args, 
     if (atomic_number, ion_stage) in bare_nuclei:
         return pl.DataFrame(schema=upsilon_schema)
     if not coldatafilename:
-        log_comment(flog, ("transitiondata",), "CMFGEN has no collision data file for this ion.")
+        otherion = coldata_of_other_ion.get((atomic_number, ion_stage))
+        log_comment(
+            flog,
+            ("transitiondata",),
+            "The reader reads no collision data file for this ion."
+            + (
+                f" The collision data file of CMFGEN for this ion holds the values of {otherion}."
+                if otherion is not None
+                else ""
+            ),
+        )
         return pl.DataFrame(schema=upsilon_schema)
 
     levelnames: list[str] = dfenergy_levels["levelname"].to_list()
