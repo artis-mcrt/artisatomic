@@ -3270,53 +3270,139 @@ def test_read_adf04_file_index_columns(tmp_path):
     assert "The reader skipped 4 collision rows that it could not parse." in flog.getvalue()
 
 
+five_column_line = "The reader takes each file index of a collision row from 5 columns (2i5)."
+other_layout_line = "collision rows are in the other layout"
+
+
+def read_adf04_rows(
+    tmp_path: Path, rows: t.Sequence[str], levelcount: int, temperature: float = 5800.0, **parts: t.Any
+) -> tuple[pl.DataFrame, pl.DataFrame, str]:
+    """Read a minimal H I adf04 file. Return the upsilon values, the collision rows and the comment lines of transitiondata.txt."""
+    levels = [f"{i:5d} 1S                 (2)0( 0.5) {i - 1:12d}." for i in range(1, levelcount + 1)]
+    flog = IonLog(io.StringIO())
+    filepath = write_hydrogen_adf04(tmp_path, rows, levels=levels, **parts)
+    _, _, dfupsilon, collisiondf = readadasdata.read_adf04(filepath, flog, temperature, 1, 1)
+    return dfupsilon, collisiondf, "\n".join(flog.comments["transitiondata"])
+
+
 def test_read_adf04_reads_a_file_index_in_five_columns(tmp_path):
     """Some files give each file index of a collision row in 5 columns, so each value is 2 columns to the right."""
-    levels = [f"{i:5d} 1S                 (2)0( 0.5) {i - 1:12d}." for i in range(1, 124)]
     # the A-value, the upsilon at each of the two temperatures, and a last value that touches the upsilon before it
     values = {
         (2, 1): " 6.27+08 4.29-01 5.29-01-3.01-02",
         (12, 3): " 1.00-30 1.11+00 9.99-01 0.00+00",
         (123, 45): " 4.60-03 2.35+00 2.36+00 0.00+00",
     }
-
-    def read(rows: list[str], temperature: float) -> tuple[pl.DataFrame, pl.DataFrame, str]:
-        flog = io.StringIO()
-        filepath = write_hydrogen_adf04(tmp_path, rows, levels=levels)
-        _, _, dfupsilon, collisiondf = readadasdata.read_adf04(filepath, flog, temperature, 1, 1)
-        return dfupsilon, collisiondf, flog.getvalue()
-
     rows = {
         width: [f"{upper:{width}d}{lower:{width}d}{text}" for (upper, lower), text in values.items()]
         for width in (4, 5)
     }
     assert rows[5][1] == "   12    3 1.00-30 1.11+00 9.99-01 0.00+00"
-    # the line with the temperatures of such a file is in the columns of the specification
+    collision_schema = {"upper": pl.Int64, "lower": pl.Int64, "avalue": pl.Float64, "upsilon": pl.Float64}
+    # the line with the temperatures of such a file is in the fixed columns of the specification
     for temperature, upsilons in ((5800.0, (0.429, 1.11, 2.35)), (11600.0, (0.529, 0.999, 2.36))):
-        dfupsilon, collisiondf, log = read(rows[5], temperature)
-        assert "Each collision row gives a file index in 5 columns." in log
-        assert "could not parse" not in log
+        dfupsilon, collisiondf, comments = read_adf04_rows(tmp_path, rows[5], 123, temperature)
+        assert five_column_line in comments
+        assert "could not parse" not in comments
+        assert other_layout_line not in comments
         assert upsilon_dict(dfupsilon) == dict(
             zip(((0, 1), (2, 11), (44, 122)), (pytest.approx(upsilon) for upsilon in upsilons), strict=True)
         )
+        # 1e-30 has no tolerance: the caller makes a radiative line only from an A-value above 2e-30
         assert collisiondf.select("upper", "lower", "avalue").rows() == [
             (2, 1, pytest.approx(6.27e8)),
-            (12, 3, pytest.approx(1e-30)),
+            (12, 3, 1e-30),
             (123, 45, pytest.approx(4.6e-3)),
         ]
-        dfupsilon_spec, collisiondf_spec, log_spec = read(rows[4], temperature)
-        assert "in 5 columns" not in log_spec
+        dfupsilon_spec, collisiondf_spec, comments_spec = read_adf04_rows(tmp_path, rows[4], 123, temperature)
+        assert five_column_line not in comments_spec
+        # DataFrame.equals() does not compare the data type of a number
+        assert collisiondf.schema == collision_schema
+        assert collisiondf_spec.schema == collision_schema
         assert dfupsilon.equals(dfupsilon_spec)
         assert collisiondf.equals(collisiondf_spec)
 
-    # The width is a property of the file. The reader does not read a row of the other width.
-    dfupsilon, _, log = read([*rows[5], "   7   5 6.27+08 3.00-01 9.00-01"], 5800.0)
+    # The layout is a property of the file. The reader does not read a row of the other layout, and it says so.
+    specification_row = "   7   5 6.27+08 3.00-01 9.00-01"
+    dfupsilon, _, comments = read_adf04_rows(tmp_path, [*rows[5], specification_row], 123)
     assert sorted(upsilon_dict(dfupsilon)) == [(0, 1), (2, 11), (44, 122)]
-    assert "The reader skipped 1 collision rows that it could not parse." in log
-    # the columns of the specification win if each width has the same count of rows
-    dfupsilon, _, log = read([rows[5][0], "   7   5 6.27+08 3.00-01 9.00-01"], 5800.0)
+    assert five_column_line in comments
+    assert "WARNING: 1 collision rows are in the other layout, with each file index in 4 columns." in comments
+    assert "The reader skipped 1 collision rows that it could not parse." in comments
+    # the layout of the specification wins if each layout has the same count of rows
+    dfupsilon, _, comments = read_adf04_rows(tmp_path, [rows[5][0], specification_row], 123)
     assert upsilon_dict(dfupsilon) == {(4, 6): pytest.approx(0.3)}
-    assert "in 5 columns" not in log
+    assert five_column_line not in comments
+    assert "WARNING: 1 collision rows are in the other layout, with each file index in 5 columns." in comments
+
+
+def test_read_adf04_reads_asterisks_and_short_rows_in_five_columns(tmp_path):
+    """A 5-column row with asterisks, or with no value at the selected temperature, reads as in the specification layout."""
+    # asterisks at the selected temperature, asterisks in place of the A-value, a row that stops after its A-value
+    values = {
+        (2, 1): " 6.27+08******** 5.29-01",
+        (3, 1): "******** 4.29-01 5.29-01",
+        (4, 1): " 6.27+08",
+        (5, 2): " 1.00-30 1.11+00 9.99-01",
+    }
+    frames = {}
+    for width in (4, 5):
+        rows = [f"{upper:{width}d}{lower:{width}d}{text}" for (upper, lower), text in values.items()]
+        dfupsilon, collisiondf, comments = read_adf04_rows(tmp_path, rows, 5)
+        assert upsilon_dict(dfupsilon) == {(0, 2): pytest.approx(0.429), (1, 4): pytest.approx(1.11)}
+        assert collisiondf.rows() == [
+            (2, 1, pytest.approx(6.27e8), None),
+            (3, 1, None, pytest.approx(0.429)),
+            (4, 1, pytest.approx(6.27e8), None),
+            (5, 2, 1e-30, pytest.approx(1.11)),
+        ]
+        assert (five_column_line in comments) == (width == 5)
+        assert "1 collision rows have asterisks in place of the A-value, so they give no radiative line." in comments
+        assert "The first has the file indices 1 -> 3." in comments
+        assert "1 collision rows have asterisks in place of the value at the selected temperature" in comments
+        assert "The first has the file indices 1 -> 2." in comments
+        assert "1 collision rows have no value at the selected temperature." in comments
+        assert "could not parse" not in comments
+        frames[width] = (dfupsilon, collisiondf)
+    assert frames[5][0].equals(frames[4][0])
+    assert frames[5][1].equals(frames[4][1])
+
+
+def test_read_adf04_layout_needs_a_complete_a_value(tmp_path):
+    """A row is in a layout only if the columns of that layout give its file indices and a complete A-value."""
+    specification_rows = ["   2   1 6.27+08 4.29-01 5.29-01", "   3   1 6.27+08 3.00-01 5.29-01"]
+    # These rows have file indices in 5 columns and values in 9 columns, so they are in no layout.
+    # They are the larger group, and the reader still reads the rows of the specification layout.
+    for other_rows in (
+        [f"{upper:5d}    1 6.27E+08 4.29E-01 5.29E-01" for upper in (5, 6, 7)],
+        [f"{upper:5d}    1 6.27E+08" for upper in (5, 6, 7)],
+    ):
+        dfupsilon, collisiondf, comments = read_adf04_rows(tmp_path, [*other_rows, *specification_rows], 30)
+        assert upsilon_dict(dfupsilon) == {(0, 1): pytest.approx(0.429), (0, 2): pytest.approx(0.3)}
+        assert collisiondf.select("upper", "lower").rows() == [(2, 1), (3, 1)]
+        assert five_column_line not in comments
+        assert other_layout_line not in comments
+        assert "The reader skipped 3 collision rows that it could not parse." in comments
+
+    # A file with only such rows stops at each temperature. A cut of its values into 8 columns
+    # gives a number at some of the temperatures, and that number is wrong.
+    texts = ["6.27+08", *(f"{digit}.00-01" for digit in range(1, 10)), "1.00+00", "0.00+00"]
+    row = "    1    2" + "".join(f"  {text}" for text in texts)
+    kelvins = [1000.0 * step for step in range(1, 11)]
+    temperatures = " 1.00    3      " + "".join(f" {step}.00+03" for step in range(1, 10)) + " 1.00+04"
+    for kelvin in kelvins:
+        with pytest.raises(ValueError, match="could not parse any of the 1 collision rows"):
+            read_adf04_rows(tmp_path, [row], 2, kelvin, temperatures=temperatures)
+
+    # A row with two file indices of 5 digits also gives two file indices in the columns of the
+    # specification. Its A-value is complete only in the 5-column layout.
+    pairs = [(10012, 10001), (10023, 10002), (10034, 10003)]
+    rows = [f"{upper:5d}{lower:5d} 6.27+08 4.29-01 5.29-01" for upper, lower in pairs]
+    dfupsilon, collisiondf, comments = read_adf04_rows(tmp_path, rows, 10050)
+    assert collisiondf.select("upper", "lower").rows() == pairs
+    assert sorted(upsilon_dict(dfupsilon)) == [(lower - 1, upper - 1) for upper, lower in pairs]
+    assert five_column_line in comments
+    assert other_layout_line not in comments
 
 
 def test_read_adf04_skips_the_rows_of_a_different_process(tmp_path):
@@ -3341,6 +3427,8 @@ def test_read_adf04_keeps_the_first_upsilon_of_a_pair(tmp_path):
     assert upsilons == {(0, 1): pytest.approx(0.429)}
     assert "2 collision rows of 1_1.adf04 repeat the level pair of an earlier row" in flog.getvalue()
     assert "The first repeat has the file indices 2 -> 1." in flog.getvalue()
+    # the reader parsed each repeated row, so it does not count them as unreadable rows
+    assert "could not parse" not in flog.getvalue()
 
 
 def test_read_adf04_stops_at_a_collision_pair_outside_the_levels(tmp_path):
