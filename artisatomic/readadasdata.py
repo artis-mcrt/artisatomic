@@ -664,6 +664,22 @@ def read_adf04(
             )
             .collect()
         )
+        # A level pair keeps its first row, so that its A-value and its upsilon come from one row.
+        # ARTIS adds the A-values of two rows of one pair, so a repeated row would double the line.
+        isfirst = pl.struct(
+            first=pl.min_horizontal("lower", "upper"), second=pl.max_horizontal("lower", "upper")
+        ).is_first_distinct()
+        repeated_rows = collisiondf.filter(~isfirst)
+        if not repeated_rows.is_empty():
+            upper, lower = repeated_rows.select("upper", "lower").row(0)
+            log_comment(
+                flog,
+                ("transitiondata",),
+                f"WARNING: {repeated_rows.height:d} collision rows of {Path(filepath).name} repeat the level pair of an"
+                f" earlier row. The reader keeps the first row of each pair. The first repeat has the file indices"
+                f" {lower} -> {upper}.",
+            )
+            collisiondf = collisiondf.filter(isfirst)
         overflow_rows = collisiondf.filter("overflow")
         avalue_overflow_rows = collisiondf.filter("avalue_overflow")
         collisiondf = collisiondf.drop("overflow", "avalue_overflow")
@@ -692,23 +708,8 @@ def read_adf04(
             goodrows.select("lower", "upper", "upsilon"), len(energylevels), "collision strength", filepath
         )
 
-        isfirst = pl.struct("lower", "upper").is_first_distinct()
-        firstupsilons = upsilons.filter(isfirst)
-        if firstupsilons.height < upsilons.height:
-            duplicates = upsilons.filter(~isfirst).join(
-                firstupsilons.rename({"upsilon": "kept"}), on=["lower", "upper"], how="left", maintain_order="left"
-            )
-            # the log messages keep the file indices, because they are about the file's contents
-            for lower, upper, upsilon, kept in duplicates.iter_rows():
-                log_detail(
-                    flog,
-                    ("transitiondata",),
-                    "duplicate upsilon",
-                    f"Duplicate upsilon value for transition {lower:d} to {upper:d}. The reader keeps"
-                    f" {kept:5.2e} and ignores {upsilon:5.2e}",
-                )
         # the file index starts at one; level ids are zero-based in memory
-        dfupsilon = firstupsilons.select(
+        dfupsilon = upsilons.select(
             lowerlevel=pl.col("lower") - 1, upperlevel=pl.col("upper") - 1, upsilon=pl.col("upsilon")
         )
 
@@ -895,18 +896,6 @@ def read_adas_levels_and_transitions(atomic_number, ion_stage, flog, args):
         adas_transitions = adas_transitions_frame(
             len(adas_energylevels), collisiondf.filter(pl.col("avalue") > 2e-30), atom_filepath
         )
-        # The upsilons of a level pair keep the first row (read_adf04()), so the A values do also. ARTIS
-        # adds the A values of two rows of one pair, so a repeated row would double the line.
-        isfirst = pl.struct("lowerlevel", "upperlevel").is_first_distinct()
-        nrepeated = adas_transitions.height - adas_transitions.filter(isfirst).height
-        if nrepeated:
-            log_comment(
-                flog,
-                ("transitiondata",),
-                f"WARNING: {atom_filepath.name} gives the A value of a level pair on more than one row for"
-                f" {nrepeated:d} rows. The reader keeps the first row of each pair, as for the collision strengths.",
-            )
-            adas_transitions = adas_transitions.filter(isfirst)
 
     else:
         msg = f"No ADAS data available for Z={atomic_number} ion_stage {ion_stage} (no file {atom_filepath})"
