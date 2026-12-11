@@ -422,6 +422,9 @@ def log_deltaj_contradictions(flog, dftransitions_ion: pl.DataFrame, ionstr: str
     between two levels of the same parity stays forbidden by the Laporte rule, so the function
     reports such transitions with their own line.
 
+    A data set that gives f can also have a strong line that breaks only the Laporte rule. A level
+    name with a wrong parity is one cause. The last line reports those transitions.
+
     CMFGEN's provisional F III set is the known example. It splits a term by a nominal 0.8 cm-1
     and shares the term's f over all the J pairs. A delta J = 2 line can then carry f = 0.116.
     """
@@ -459,6 +462,24 @@ def log_deltaj_contradictions(flog, dftransitions_ion: pl.DataFrame, ionstr: str
                 f" (largest {largest:.3g}). The level names and the"
                 f" {strengthcol} values of this data set disagree. {outcome}",
             )
+
+    # An A value has no such limit, because a forbidden line of a high ion stage can have a large A.
+    if not hasf or "breaksdeltaj" not in dftransitions_ion.columns:
+        return
+    breaksnorule = pl.col("breaksdeltaj").not_()
+    if "breakslsrule" in dftransitions_ion.columns:
+        breaksnorule &= pl.col("breakslsrule").not_()
+    rows = dftransitions_ion.filter(sameparity & breaksnorule & strength_asserts_e1(dftransitions_ion))
+    if not rows.is_empty():
+        log_comment(
+            flog,
+            ("transitiondata",),
+            f"WARNING: {count_text(rows.height, 'transition')} of {ionstr}"
+            f" {'joins' if rows.height == 1 else 'join'} two levels of the same parity but"
+            f" {'carries' if rows.height == 1 else 'carry'} f > {minstrength:g}"
+            f" (largest {rows['f'].abs().max():.3g}). The parities of the level names and the f values of"
+            " this data set disagree. The output writes each such transition as forbidden.",
+        )
 
 
 def resolve_coll_str(dftransitions_ion: pl.DataFrame) -> pl.DataFrame:
@@ -817,22 +838,29 @@ def log_repeated_level_pairs(flog, dftransitions_ion: pl.DataFrame) -> None:
     set lists two times. A reader removes such exact repeats. This function reports the rest, so
     that a reader of the output file knows that ARTIS merges them.
 
+    The line also names the level with the most repeats. A reader can give one level to two levels
+    of the source that have the same key. Each line of the second level then repeats a pair of
+    the first. The Dy III level at 30966 cm^-1 of DREAM and the 3sng levels of Al II in the Kurucz
+    file are examples.
+
     The frame must be in the order of the level pairs, as the writer sorts it.
     """
     if dftransitions_ion.is_empty():
         return
-    nrepeated = dftransitions_ion.select(
-        (
-            (pl.col("lowerlevel") == pl.col("lowerlevel").shift())
-            & (pl.col("upperlevel") == pl.col("upperlevel").shift())
-        ).sum()
-    ).item()
-    if nrepeated:
+    repeats = dftransitions_ion.filter(
+        (pl.col("lowerlevel") == pl.col("lowerlevel").shift()) & (pl.col("upperlevel") == pl.col("upperlevel").shift())
+    )
+    if not repeats.is_empty():
+        # sort=True puts the largest count first, and the sort before it makes the lowest id win a tie
+        levelid, levelrepeats = (
+            pl.concat([repeats["lowerlevel"], repeats["upperlevel"]]).sort().value_counts(sort=True).row(0)
+        )
         log_comment(
             flog,
             ("transitiondata",),
             f"WARNING: the count of transitions that name the same pair of levels as the transition before them is"
-            f" {nrepeated:d}. ARTIS adds the A values of such transitions into one transition.",
+            f" {repeats.height:d}. ARTIS adds the A values of such transitions into one transition. Level"
+            f" {levelid + 1:d} has the most such transitions, with {levelrepeats:d}.",
         )
 
 

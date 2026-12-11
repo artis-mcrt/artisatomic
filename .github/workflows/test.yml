@@ -26,7 +26,7 @@ jobs:
                   fetch-depth: 0
 
             - name: Setup uv
-              uses: astral-sh/setup-uv@v10.4.0
+              uses: astral-sh/setup-uv@v10.4.2
               with:
                   activate-environment: true
 
@@ -78,7 +78,7 @@ jobs:
                   fetch-depth: 0
 
             - name: Setup uv
-              uses: astral-sh/setup-uv@v10.4.0
+              uses: astral-sh/setup-uv@v10.4.2
 
             # readthedocs.org builds with the same options and the same Python version from .readthedocs.yaml,
             # so the two builds give the same warnings. Both stop on a warning.
@@ -94,7 +94,7 @@ jobs:
                   fetch-depth: 0
 
             - name: Setup uv
-              uses: astral-sh/setup-uv@v10.4.0
+              uses: astral-sh/setup-uv@v10.4.2
               with:
                   activate-environment: true
 
@@ -157,7 +157,7 @@ jobs:
               uses: actions/checkout@v7
 
             - name: Setup uv
-              uses: astral-sh/setup-uv@v10.4.0
+              uses: astral-sh/setup-uv@v10.4.2
               with:
                   activate-environment: true
 
@@ -213,7 +213,7 @@ jobs:
                   fetch-depth: 0
 
             - name: Setup uv
-              uses: astral-sh/setup-uv@v10.4.0
+              uses: astral-sh/setup-uv@v10.4.2
               with:
                   activate-environment: true
 
@@ -266,7 +266,7 @@ jobs:
                   cat artisatomicionhandlers_used.json
                   echo
                   md5sum adata.txt compositiondata.txt phixsdata_v2.txt transitiondata.txt
-                  md5sum -c ../checksums.txt
+                  md5sum --strict -c ../checksums.txt
 
             # after the checksum, so an artifact-service failure cannot fail the leg before the
             # assertion this job exists for has run
@@ -302,7 +302,7 @@ jobs:
                   fetch-depth: 0
 
             - name: Setup uv
-              uses: astral-sh/setup-uv@v10.4.0
+              uses: astral-sh/setup-uv@v10.4.2
               with:
                   activate-environment: true
 
@@ -319,7 +319,7 @@ jobs:
                   head -70 *.txt
                   echo
                   md5sum *.txt
-                  md5sum -c ../checksums.txt
+                  md5sum --strict -c ../checksums.txt
 
             - name: Upload coverage data
               uses: actions/upload-artifact@v7
