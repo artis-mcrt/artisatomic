@@ -10,6 +10,7 @@ import numpy.typing as npt
 import polars as pl
 
 from artisatomic import readhillierdata
+from artisatomic.base import count_text
 from artisatomic.base import elsymbols
 from artisatomic.base import h_over_kb_in_K_sec
 from artisatomic.base import hc_in_ev_angstrom
@@ -128,10 +129,14 @@ def match_hydrogenic_phixs(
         log_comment(
             flog,
             ("adata",),
-            "WARNING: This ion has no photoionisation table. Its data source gives no cross section, and none of"
-            f" the lowest {lowest_levels.height} levels got a hydrogenic table: {levels_above_ionization} are at or"
-            f" above the ionisation energy, {levels_without_n} have a level name with no principal quantum number,"
-            f" and {levels_outside_tables} have an n outside the hydrogenic tables.",
+            "WARNING: This ion has no photoionisation table. Its data source gives no cross section, and the"
+            f" hydrogenic estimate gives no table to the lowest {count_text(lowest_levels.height, 'level')}."
+            f" {count_text(levels_above_ionization, 'level')} {'is' if levels_above_ionization == 1 else 'are'}"
+            " at or above the ionisation energy."
+            f" {count_text(levels_without_n, 'level name')} {'has' if levels_without_n == 1 else 'have'}"
+            " no principal quantum number."
+            f" {count_text(levels_outside_tables, 'level')} {'has' if levels_outside_tables == 1 else 'have'}"
+            " a principal quantum number outside the hydrogenic tables.",
         )
 
     # ARTIS stops for an ion with a table for an excited level and none for the ground level

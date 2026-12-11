@@ -8853,8 +8853,7 @@ def test_write_phixs_data_rejects_a_value_that_is_not_a_number():
 def test_match_hydrogenic_phixs_gives_no_table_when_the_ground_level_has_none():
     """A ground level name with no principal quantum number gives the whole ion no table.
 
-    ARTIS stops for an ion with a table for an excited level and none for the ground level. The
-    Kurucz Co III ground level 'd7 a4F' is such a case.
+    ARTIS stops for an ion with a table for an excited level and none for the ground level.
     """
     rhd.read_hyd_phixsdata()
     dflevels = pl.DataFrame(
@@ -8906,7 +8905,11 @@ def test_match_hydrogenic_phixs_records_an_ion_whose_handler_has_no_parser():
 
 
 def test_match_hydrogenic_phixs_records_an_ion_with_no_level_that_gets_a_table():
-    """An ion gets a comment line in adata.txt if the parser reads the n of none of its levels."""
+    """An ion gets a comment line in adata.txt if no level of the ion gets a hydrogenic table.
+
+    read_ion_data() gives the Kurucz parser the count of electrons of the ion. The parser reads no
+    principal quantum number from the two lower level names of Co II (26 electrons).
+    """
     rhd.read_hyd_phixsdata()
     dflevels = pl.DataFrame(
         {
@@ -8922,16 +8925,16 @@ def test_match_hydrogenic_phixs_records_an_ion_with_no_level_that_gets_a_table()
         energy_levels=dflevels,
         ionization_energy_ev=4 * ryd_to_ev,
         ion_handler="kurucz",
-        get_level_valence_n=readkuruczdata.get_level_valence_n,
+        get_level_valence_n=functools.partial(readkuruczdata.get_level_valence_n, nelectrons=26),
         args=phixs_args(),
         flog=flog,
     )
     assert targetfractions == [[], [], []]
     assert np.isnan(thresholds).all()
     comment = (
-        "WARNING: This ion has no photoionisation table. Its data source gives no cross section, and none of the"
-        " lowest 3 levels got a hydrogenic table: 1 are at or above the ionisation energy, 2 have a level name with no"
-        " principal quantum number, and 0 have an n outside the hydrogenic tables."
+        "WARNING: This ion has no photoionisation table. Its data source gives no cross section, and the hydrogenic"
+        " estimate gives no table to the lowest 3 levels. 1 level is at or above the ionisation energy. 2 level names"
+        " have no principal quantum number. 0 levels have a principal quantum number outside the hydrogenic tables."
     )
     assert flog.comments["adata"] == [comment]
     assert flog.comments["phixsdata"] == []
