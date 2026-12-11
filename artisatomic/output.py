@@ -102,7 +102,9 @@ forbidden     1 for a forbidden transition, 0 for a permitted (electric dipole) 
               The cmfgen handlers apply the delta J rule and the LS rules only where f <= {minf:g}.
               The other handlers apply them only where A <= {mina:g} s^-1. A rule applies only where the
               data set gives the values that it needs. The floers25 handlers take the flag from the type
-              of each line of the data set. The flag is also 1 for each transition with coll_str -2.
+              of each line of the data set. The tanakajplt handler gives the flag 0 to each transition,
+              because its data set lists only electric dipole transitions. The flag is also 1 for each
+              transition with coll_str -2.
 
 NUMBERS START AT 1
 ion_stage, lower and upper start at 1, and not at 0. The numbers -1 and -2 in coll_str are not level numbers.
