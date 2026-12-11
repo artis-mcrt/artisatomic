@@ -8112,16 +8112,273 @@ def test_readkuruczdata_combines_isotope_and_hyperfine_components(tmp_path, monk
 
 
 def read_gfall_lines(
-    tmp_path, monkeypatch, lines: list[str], *, atomic_number: int = 3, flog: t.Any = None
+    tmp_path, monkeypatch, lines: list[str], *, atomic_number: int = 3, ion_stage: int = 1, flog: t.Any = None
 ) -> tuple[pl.DataFrame, pl.DataFrame]:
-    """Read gfall lines as the Kurucz file of a neutral atom (Li I by default). Give the levels and the transitions."""
+    """Read gfall lines as the Kurucz file of an ion (Li I by default). Give the levels and the transitions."""
     (tmp_path / "zztar").mkdir(exist_ok=True)
-    (tmp_path / "zztar" / f"gf{atomic_number:02d}00.all").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    filename = f"gf{atomic_number:02d}{ion_stage - 1:02d}.all"
+    (tmp_path / "zztar" / filename).write_text("\n".join(lines) + "\n", encoding="utf-8")
     monkeypatch.setattr(readkuruczdata, "kuruczdatapath", tmp_path)
     _, dflevels, dftransitions = readkuruczdata.read_levels_and_transitions(
-        atomic_number, 1, io.StringIO() if flog is None else flog
+        atomic_number, ion_stage, io.StringIO() if flog is None else flog
     )
     return dflevels, dftransitions
+
+
+# These rows come from zztar/gf0801.all (O II). The first two start at the odd ground level, and the
+# third is a permitted line of 2p3 2D. The last four are the lines between the odd levels 2p3 2D and
+# 2p3 2P. "5s'  2D" has a prime, so the label gives no parity. "5d   2D" gives an even parity.
+oii_permitted_rows = [
+    "    35.9531 -6.760  8.01       0.000  1.5 2p3 *4S     278140.000  2.5 5s'  2D     0.00  0.00  0.00KP   0 0  0 0.000  0 0.000    0    0              0    0",
+    "    37.6143 -1.430  8.01       0.000  1.5 2p3 *4S     265856.000  2.5 5d   2D     0.00  0.00  0.00KP   0 0  0 0.000  0 0.000    0    0              0    0",
+    "    39.7884 -1.610  8.01   26810.700  2.5 2p3 *2D     278140.000  2.5 5s'  2D     0.00  0.00  0.00KP   0 0  0 0.000  0 0.000    0    0              0    0",
+]
+oii_forbidden_rows = [
+    "   731.9860 -9.009  8.01   26810.700  2.5 2p3 *2D      40468.400  0.5 2p3 *2P    -0.79  0.00  0.00NBS  0 0  0 0.000  0 0.000    0    0              0    0",
+    "   732.0664 -8.432  8.01   26810.700  2.5 2p3 *2D      40466.900  1.5 2p3 *2P    -0.75  0.00  0.00NBS  0 0  0 0.000  0 0.000    0    0              0    0",
+    "   733.0488 -8.792  8.01   26830.500  1.5 2p3 *2D      40468.400  0.5 2p3 *2P    -0.79  0.00  0.00NBS  0 0  0 0.000  0 0.000    0    0              0    0",
+    "   733.1294 -8.706  8.01   26830.500  1.5 2p3 *2D      40466.900  1.5 2p3 *2P    -0.75  0.00  0.00NBS  0 0  0 0.000  0 0.000    0    0              0    0",
+]
+
+
+def oii_forbidden_flags(
+    tmp_path, monkeypatch, rows: list[str]
+) -> tuple[dict[tuple[float, float], tuple[bool, float]], pl.DataFrame, str]:
+    """Read O II rows. Give the forbidden flag and coll_str of each line between 2p3 2D and 2p3 2P.
+
+    The key of a line is the energy of its lower level and of its upper level. The function also
+    gives the levels and the comment lines of transitiondata.txt.
+    """
+    from artisatomic.base import IonLog
+    from artisatomic.output import resolve_coll_str
+
+    flog = IonLog(io.StringIO())
+    dflevels, dftransitions = read_gfall_lines(tmp_path, monkeypatch, rows, atomic_number=8, ion_stage=2, flog=flog)
+    energyof = dict(zip(dflevels["levelid"].to_list(), dflevels["energyabovegsinpercm"].to_list(), strict=True))
+    # the writer joins the collision strengths, and O II of Kurucz has none
+    resolved = resolve_coll_str(
+        add_level_ids_forbidden(dflevels, dftransitions).with_columns(upsilon=pl.lit(None, dtype=pl.Float64))
+    )
+    flags = {
+        (energyof[lower], energyof[upper]): (forbidden, coll_str)
+        for lower, upper, forbidden, coll_str in resolved.select(
+            "lowerlevel", "upperlevel", "forbidden", "coll_str"
+        ).iter_rows()
+    }
+    doublet = {key: value for key, value in flags.items() if key[0] in {26810.7, 26830.5} and key[1] < 50000.0}
+    assert len(doublet) == 4
+    assert all(value == (False, -1.0) for key, value in flags.items() if key not in doublet)
+    return doublet, dflevels, "\n".join(flog.comments["transitiondata"])
+
+
+def test_readkuruczdata_keeps_the_parity_of_the_o2_levels(tmp_path, monkeypatch):
+    """The four O II lines between the odd levels 2p3 2D and 2p3 2P are forbidden, with coll_str = -2.
+
+    The "*" marks give an odd parity to the four levels, so the parities make each line forbidden.
+    With null parities, only the line from J = 5/2 to J = 1/2 is forbidden, because it breaks the
+    delta J rule.
+    """
+    doublet, dflevels, comments = oii_forbidden_flags(tmp_path, monkeypatch, oii_permitted_rows + oii_forbidden_rows)
+    assert doublet == {
+        (26810.7, 40468.4): (True, -2.0),
+        (26810.7, 40466.9): (True, -2.0),
+        (26830.5, 40468.4): (True, -2.0),
+        (26830.5, 40466.9): (True, -2.0),
+    }
+    parityof = dict(zip(dflevels["energyabovegsinpercm"].to_list(), dflevels["parity"].to_list(), strict=True))
+    assert parityof == {
+        0.0: 1,
+        26810.7: 1,
+        26830.5: 1,
+        40466.9: 1,
+        40468.4: 1,
+        265856.0: 0,
+        278140.0: None,
+    }
+    assert "The labels give a parity to 6 of 7 levels." in comments
+
+
+def test_readkuruczdata_gives_no_parity_to_a_level_with_conflicting_labels(tmp_path, monkeypatch):
+    """A level with an odd label and an even label has no clear parity, so the parity makes none of its lines forbidden."""
+    # the level at 40468.4 cm^-1 with a second spelling, on a line from the ground level
+    conflict = (
+        oii_forbidden_rows[0].replace("26810.700  2.5 2p3 *2D", "    0.000  1.5 2p3 *4S").replace("2p3 *2P", "s2p4 2P")
+    )
+    assert len(conflict) == len(oii_forbidden_rows[0])
+    assert conflict != oii_forbidden_rows[0]
+    doublet, dflevels, _ = oii_forbidden_flags(
+        tmp_path, monkeypatch, [*oii_permitted_rows, conflict, *oii_forbidden_rows]
+    )
+    assert dflevels.height == 7
+    assert dflevels.filter(energyabovegsinpercm=40468.4)["parity"].to_list() == [None]
+    assert dflevels.filter(energyabovegsinpercm=40466.9)["parity"].to_list() == [1]
+    # the line from J = 5/2 to J = 1/2 breaks the delta J rule, so it is forbidden with no parity also
+    assert doublet == {
+        (26810.7, 40468.4): (True, -2.0),
+        (26810.7, 40466.9): (True, -2.0),
+        (26830.5, 40468.4): (False, -1.0),
+        (26830.5, 40466.9): (True, -2.0),
+    }
+
+
+def test_kurucz_level_parities_read_the_mark_in_the_term_only():
+    """The reader reads the odd-parity mark in the term of a label only.
+
+    A file with no "*" in a term is thus a file with no mark, and it keeps an odd parity from the orbitals.
+    """
+
+    def parities(labels: list[str]) -> list[int | None]:
+        count = len(labels)
+        dfgfall = pl.DataFrame(
+            {
+                "energyabovegsinpercm_lower": [0.0] * count,
+                "j_lower": [0.0] * count,
+                "labelkey_lower": [""] * count,
+                "label_lower": ["5s2 1S"] * count,
+                "energyabovegsinpercm_upper": [1000.0 * (index + 1) for index in range(count)],
+                "j_upper": [1.0] * count,
+                "labelkey_upper": [""] * count,
+                "label_upper": labels,
+            }
+        )
+        return readkuruczdata.level_parities(dfgfall).sort("energyabovegsinpercm")["parity"].to_list()[1:]
+
+    # "s5p 3P" is 5s 5p, which is odd by its orbitals
+    assert readkuruczdata.kurucz_label_parity("s5p 3P") == 1
+    # no label has a mark in its term: the "*" of the Y II label is outside its term
+    assert parities(["s5p 3P", "*(2P)3D 93"])[0] == 1
+    # a mark in the term of one label: an odd parity from the orbitals of a label with no mark has no use
+    assert parities(["s5p 3P", "5s6p *3P"]) == [None, 1]
+
+
+def test_readkuruczdata_removes_a_parity_that_a_strong_line_contradicts(tmp_path, monkeypatch):
+    """Two levels of the same label parity lose the parity, if a strong line that obeys the delta J rule joins them.
+
+    The reader takes such a line as an electric dipole line, which changes the parity. gfall has some
+    wrong odd-parity marks. For example, Lu II marks the even 6s 7s as "s7s *3S".
+    """
+    # the upper level of the permitted rows with an odd-parity mark that is wrong
+    rows = [row.replace("5s'  2D", "5s  *2D") for row in oii_permitted_rows] + oii_forbidden_rows
+    assert rows[:3] != oii_permitted_rows
+    doublet, dflevels, comments = oii_forbidden_flags(tmp_path, monkeypatch, rows)
+    parityof = dict(zip(dflevels["energyabovegsinpercm"].to_list(), dflevels["parity"].to_list(), strict=True))
+    # the line from 26810.7 to 278140 cm^-1 has f = 4.1e-3
+    assert (parityof[26810.7], parityof[278140.0]) == (None, None)
+    assert (parityof[0.0], parityof[26830.5], parityof[40466.9]) == (1, 1, 1)
+    # the line from J = 5/2 to J = 1/2 breaks the delta J rule, so it is forbidden with no parity also
+    assert doublet == {
+        (26810.7, 40468.4): (True, -2.0),
+        (26810.7, 40466.9): (False, -1.0),
+        (26830.5, 40468.4): (True, -2.0),
+        (26830.5, 40466.9): (True, -2.0),
+    }
+    assert (
+        "The labels give a parity to 7 of 7 levels. The reader removed the parity of 2 of them. It found 1 line"
+        " with f above 0.0001 between two levels of the same label parity. The count has only lines that obey the"
+        " delta J rule. The reader takes such a line as an electric dipole line, which changes the parity, so it"
+        " uses neither label." in comments
+    )
+
+
+# These rows come from zztar/gf8001.all (Hg II), which has no odd-parity mark. The second row is the electric
+# quadrupole line from 5d10 6s to 5d9 6s2 at 281.5 nm. gfall gives it a guessed loggf of -3.0, so f = 5.0e-4,
+# and A = 1.4e5 s^-1.
+hgii_rows = [
+    "   194.2313 -0.140 80.01       0.000  0.5 6s  2S       51485.000  0.5 6p  2P      0.00  0.00  0.00MIG  0 0  0 0.000  0 0.000    0    0              0    0",
+    "   281.4962 -3.000 80.01       0.000  0.5 6s  2S       35514.000  2.5 6s2 2D      0.00  0.00  0.00GUES 0 0  0 0.000  0 0.000    0    0              0    0",
+]
+
+
+def test_readkuruczdata_keeps_the_parities_on_a_strong_line_that_breaks_the_delta_j_rule(tmp_path, monkeypatch):
+    """A strong line from J = 1/2 to J = 5/2 removes no parity, and the two even parities make it forbidden.
+
+    A line with a change of J of 2 is not an electric dipole line, so it says nothing about the two labels.
+    """
+    dflevels, dftransitions = read_gfall_lines(tmp_path, monkeypatch, hgii_rows, atomic_number=80, ion_stage=2)
+    parityof = dict(zip(dflevels["energyabovegsinpercm"].to_list(), dflevels["parity"].to_list(), strict=True))
+    assert parityof == {0.0: 0, 35514.0: 0, 51485.0: 1}
+    energyof = dict(zip(dflevels["levelid"].to_list(), dflevels["energyabovegsinpercm"].to_list(), strict=True))
+    forbiddenof = {
+        energyof[upper]: forbidden
+        for upper, forbidden in add_level_ids_forbidden(dflevels, dftransitions)
+        .select("upperlevel", "forbidden")
+        .iter_rows()
+    }
+    assert forbiddenof == {35514.0: True, 51485.0: False}
+
+
+# These rows come from zztar/gf0603.all (C IV). The line from 2s 2S to 3d 2D is an electric quadrupole line
+# with A = 6.3e5 s^-1 and f = 1.8e-5.
+civ_rows = [
+    "   154.8187 -0.423  6.03       0.000  0.5 2s  2S       64591.700  1.5 2p *2P      8.42  0.00  0.00WAR  0 0  0 0.000  0 0.000    0    0              0    0",
+    "    30.7806 -4.443  6.03       0.000  0.5 2s  2S      324879.800  1.5 3d  2D     10.24  0.00  0.00WAR  0 0  0 0.000  0 0.000    0    0              0    0",
+]
+# These rows come from zztar/gf1400.all (Si I), which has no odd-parity mark. "10f 3G" leaves out the 3p
+# core, so its orbitals give odd for the even 3p 10f. The line to it has A = 4.2e4 s^-1 and f = 3.5e-4.
+sii_rows = [
+    "   125.5272 -0.358 14.00       0.000  0.0 3p2 3P       79664.000  1.0 s3p3 3S     9.75 -6.71 -8.10K    199  0 0.000  0 0.000    0    0      3       0    0",
+    "   671.9609 -2.500 14.00   50054.800  4.0 p3d  3F      64932.510  5.0 10f  3G     0.00  0.00  0.00GUES9999  0 0.000  0 0.000    0    0              0    0",
+]
+
+
+def test_readkuruczdata_finds_a_strong_line_by_f(tmp_path, monkeypatch):
+    """The f of a line, and not its A, decides if the line contradicts the parities of its two labels.
+
+    A is proportional to f divided by the square of the wavelength. A short wavelength thus gives a weak
+    line a large A, and a long wavelength gives a strong line a small A.
+    """
+    from artisatomic.base import min_a_asserts_e1
+
+    def parities_and_flags(
+        atomic_number: int, ion_stage: int, rows: list[str]
+    ) -> tuple[dict[float, int | None], dict[tuple[float, float], tuple[bool, float]]]:
+        dflevels, dftransitions = read_gfall_lines(
+            tmp_path, monkeypatch, rows, atomic_number=atomic_number, ion_stage=ion_stage
+        )
+        parityof = dict(zip(dflevels["energyabovegsinpercm"].to_list(), dflevels["parity"].to_list(), strict=True))
+        energyof = dict(zip(dflevels["levelid"].to_list(), dflevels["energyabovegsinpercm"].to_list(), strict=True))
+        flags = {
+            (energyof[lower], energyof[upper]): (forbidden, a)
+            for lower, upper, forbidden, a in add_level_ids_forbidden(dflevels, dftransitions)
+            .select("lowerlevel", "upperlevel", "forbidden", "A")
+            .iter_rows()
+        }
+        return parityof, flags
+
+    # the C IV line is weak, so the two even labels keep their parity, and the line is forbidden
+    parityof, flags = parities_and_flags(6, 4, civ_rows)
+    assert parityof == {0.0: 0, 64591.7: 1, 324879.8: 0}
+    forbidden, a = flags[0.0, 324879.8]
+    assert forbidden
+    assert a > min_a_asserts_e1
+    assert not flags[0.0, 64591.7][0]
+
+    # the Si I line is strong, so the two odd labels lose their parity, and the line is permitted
+    parityof, flags = parities_and_flags(14, 1, sii_rows)
+    assert parityof == {0.0: 0, 50054.8: None, 64932.51: None, 79664.0: 1}
+    forbidden, a = flags[50054.8, 64932.51]
+    assert not forbidden
+    assert a < min_a_asserts_e1
+
+
+# These rows come from zztar/gf0903.all (F IV). The second row has gf = 4.8e-4, so f = 1.6e-4, and
+# gf / (2 J_upper + 1) = 9.6e-5. The third row has gf = 1.4e-4, so f = 4.7e-5.
+fiv_rows = [
+    "    38.8515 -0.510  9.03       0.000  0.0 2p2  3P     257390.000  1.0 s2p3 *1P    0.00  0.00  0.00KP   0 0  0 0.000  0 0.000    0    0              0    0",
+    "    30.0631 -3.320  9.03  257390.000  1.0 s2p3 *1P    590024.000  2.0 p4d  *3P    0.00  0.00  0.00KP   0 0  0 0.000  0 0.000    0    0              0    0",
+    "    22.6182 -3.850  9.03  147901.600  1.0 s2p3 *3D    590024.000  2.0 p4d  *3P    0.00  0.00  0.00KP   0 0  0 0.000  0 0.000    0    0              0    0",
+]
+
+
+def test_readkuruczdata_calculates_f_with_the_weight_of_the_lower_level(tmp_path, monkeypatch):
+    """The reader divides gf by the statistical weight of the lower level, so only the second F IV row is a strong line.
+
+    The test fixes the formula of f. It makes no statement about the mark of "p4d *3P", which is doubtful.
+    """
+    dflevels, _ = read_gfall_lines(tmp_path, monkeypatch, fiv_rows, atomic_number=9, ion_stage=4)
+    parityof = dict(zip(dflevels["energyabovegsinpercm"].to_list(), dflevels["parity"].to_list(), strict=True))
+    # With the weight of the upper level, no row is a strong line. With gf, the third row is a strong line also.
+    assert parityof == {0.0: 0, 147901.6: 1, 257390.0: None, 590024.0: None}
 
 
 # These five rows come from extendedatoms/gf3800z.lines. The terms 5s7i 1I and 5s7i 3I have equal energy and J.
@@ -8182,6 +8439,29 @@ def test_readkuruczdata_keeps_distinct_terms_with_equal_energy_and_j(tmp_path, m
         assert outgoing["A"].item() == pytest.approx(
             10**loggf_out / (gf_to_a_coefficient * 11 * (1e8 / (upperenergy - 43756.589)) ** 2)
         )
+
+
+# These two rows come from extendedatoms/gf3800z.lines also. The terms 5p6p 3D and 4d8d 3P have equal energy and J.
+sri_5p6p_row = (
+    "   229.7220 -1.390 38.00   58021.800  2.0 5p6p 3D      14504.334  1.0 5s5p 3P     7.53 -4.96 -7.29K12  0 0  "
+    "0 0.000  0 0.000                     1166 1500     0"
+)
+sri_4d8d_row = (
+    "   229.7220 -3.487 38.00   58021.800  2.0 4d8d 3P      14504.334  1.0 5s5p 3P     7.06 -3.98 -6.90K12  0 0  "
+    "0 0.000  0 0.000                     1180 1500     0"
+)
+
+
+def test_readkuruczdata_gives_each_level_at_one_energy_and_j_its_own_parity(tmp_path, monkeypatch):
+    """Two Sr I levels with equal energy and J do not share a parity: "4d8d 3P" is even, and "5p6p 3D" has none.
+
+    The digits of "5p6p" can mean 5p6 p or 5p 6p, and these two have different parities.
+    """
+    levels, _ = read_gfall_lines(tmp_path, monkeypatch, [sri_ground_row, sri_5p6p_row, sri_4d8d_row], atomic_number=38)
+    assert levels.height == 5
+    parityof = {name.split(",")[0]: parity for name, parity in levels.select("levelname", "parity").iter_rows()}
+    assert parityof["4d8d 3P"] == 0
+    assert parityof["5p6p 3D"] is None
 
 
 def test_readkuruczdata_logs_the_levels_that_it_keeps_separate(tmp_path, monkeypatch):

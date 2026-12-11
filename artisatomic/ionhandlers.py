@@ -156,7 +156,7 @@ def get_builtin_ion_handlers(
 
     # The read of the lighter elements can take an hour, so a missing file stops the run here. Only the
     # ions that the Kurucz handler keeps count: ADAS can take Sr I, and the limits can exclude an ion.
-    # The test mode reads the Kurucz sample, which holds the files of Sr I-II and Y I-II only.
+    # The test mode reads the Kurucz sample, which holds the files of O II, Sr I-II and Y I-II only.
     if not TESTMODE:
         for atomic_number, listions in ion_handlers:
             for ion_stage, handler in listions:
