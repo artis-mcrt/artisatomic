@@ -9314,6 +9314,19 @@ def test_read_coldata_takes_no_value_from_a_file_that_declares_no_transitions():
     assert any("declares 0 transitions but has 6 lines" in line for line in flog.comments["transitiondata"])
 
 
+@pytest.mark.parametrize(("ion_stage", "otherion"), [(2, "Ne III"), (3, "Ne IV")])
+def test_read_coldata_names_the_ion_of_the_fluorine_collision_file(ion_stage, otherion):
+    """The reader reads no collision data file for F II and F III, and the comment names the ion of the CMFGEN file."""
+    flog = IonLog(io.StringIO(), {"adata": [], "transitiondata": [], "phixsdata": []})
+    dfupsilon = readhillierdata.read_coldata(9, ion_stage, pl.DataFrame(), phixs_args(), flog)
+    assert dfupsilon.is_empty()
+    comment = (
+        "The reader reads no collision data file for this ion. The collision data file of CMFGEN for this ion holds"
+        f" the values of {otherion}."
+    )
+    assert flog.comments["transitiondata"] == [comment]
+
+
 def test_read_levels_keeps_a_level_that_only_the_collision_file_names():
     """Ca VIII 3s_3p(3P)3d_4Fo[7/2] has no radiative transition, but its collision data stays."""
     cmfgen_corpus_or_skip()
