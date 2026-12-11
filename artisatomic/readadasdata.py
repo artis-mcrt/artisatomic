@@ -237,7 +237,10 @@ def is_adf04_terminator(line: str) -> bool:
 # columns. The line with the temperatures is f5.1,i5,6x,14e8.2: ZEFF (the effective charge), ITYP
 # (the type of the collision data), and the temperatures from column 17.
 adf04_index_width = 4
-adf04_row_prefix_width = 2 * adf04_index_width
+# Some files are not in the columns of the specification: a collision row is 2i5,16e8.2. Each file
+# index has 5 columns, the row has no process code, and the values start 2 columns later. The line
+# with the temperatures of such a file is in the columns of the specification.
+adf04_wide_index_width = 5
 adf04_value_width = 8
 adf04_ityp_columns = slice(5, 10)
 adf04_temperature_offset = 16
@@ -286,6 +289,41 @@ def adf04_upper_file_index(levelcount: int) -> pl.Expr:
     if levelcount <= adf04_largest_i3:
         return index_after_code
     return pl.coalesce(adf04_file_index(0, adf04_index_width), index_after_code)
+
+
+def adf04_file_index_columns(index_width: int, levelcount: int) -> tuple[pl.Expr, pl.Expr]:
+    """Return the expressions for the upper and the lower file index of a collision row.
+
+    index_width is the number of columns of each file index. Only a row in the columns of the
+    specification has a process code.
+    """
+    lower = adf04_file_index(index_width, index_width)
+    if index_width == adf04_index_width:
+        return adf04_upper_file_index(levelcount), lower
+    return adf04_file_index(0, index_width), lower
+
+
+def adf04_index_width_of_rows(collision_lines: list[str], levelcount: int) -> int:
+    """Return the number of columns of each file index in the collision rows of a file.
+
+    The width is a property of the file, as the notation of the configurations is. A decision for
+    each row could read a row of one layout in the columns of the other layout. The function counts
+    the rows that have two file indices in each layout. A file index must end at the last of its
+    columns, so a row cannot count for the two layouts. The columns of the specification win if the
+    two counts are equal.
+    """
+    counts = (
+        pl.LazyFrame({"line": collision_lines}, schema={"line": pl.String})
+        .select(
+            pl.all_horizontal(index.is_not_null() for index in adf04_file_index_columns(index_width, levelcount))
+            .sum()
+            .alias(f"width{index_width}")
+            for index_width in (adf04_index_width, adf04_wide_index_width)
+        )
+        .collect()
+        .row(0)
+    )
+    return adf04_wide_index_width if counts[1] > counts[0] else adf04_index_width
 
 
 # The specification writes each value with a decimal point. Some files omit it. The lookahead
@@ -625,10 +663,20 @@ def read_adf04(
             f" file gives these temperatures [K]: {', '.join(f'{t:.10g}' for t in temperature_values)}.",
         )
 
+        index_width = adf04_index_width_of_rows(collision_lines, len(energylevels))
+        if index_width != adf04_index_width:
+            log_and_print(
+                flog,
+                f"Each collision row gives a file index in {index_width} columns. The adf04 specification gives"
+                f" {adf04_index_width} columns.",
+            )
+        row_prefix_width = 2 * index_width
+        upper_file_index, lower_file_index = adf04_file_index_columns(index_width, len(energylevels))
+
         # A split at whitespace fails where two values touch, for example "2.81-01-3.01-02".
         # A cut of only the wanted fields needs about a third of the memory of a cut of every
         # line into all of its columns.
-        upsilon_offset = adf04_row_prefix_width + adf04_value_width * (1 + nearest_index)
+        upsilon_offset = row_prefix_width + adf04_value_width * (1 + nearest_index)
         has_indices = pl.col("upper").is_not_null() & pl.col("lower").is_not_null()
         # A row that stops before the selected temperature has no upsilon there. It is a good
         # row, and the caller takes its A-value.
@@ -639,16 +687,16 @@ def read_adf04(
         # on the selected temperature.
         is_overflow = has_indices & upsilon_field.str.contains(r"^\*+$")
         # The A-value of such a row is a null, so the caller makes no radiative line from the row.
-        is_avalue_overflow = has_indices & fixed_width_column(adf04_row_prefix_width, adf04_value_width).str.contains(
+        is_avalue_overflow = has_indices & fixed_width_column(row_prefix_width, adf04_value_width).str.contains(
             r"^\*+$"
         )
         rowcount = len(collision_lines)
         collisiondf = (
             pl.LazyFrame({"line": collision_lines}, schema={"line": pl.String})
             .with_columns(
-                adf04_upper_file_index(len(energylevels)).alias("upper"),
-                adf04_file_index(adf04_index_width, adf04_index_width).alias("lower"),
-                adf04_float(adf04_row_prefix_width, adf04_value_width).alias("avalue"),
+                upper_file_index.alias("upper"),
+                lower_file_index.alias("lower"),
+                adf04_float(row_prefix_width, adf04_value_width).alias("avalue"),
                 adf04_float(upsilon_offset, adf04_value_width).alias("upsilon"),
             )
             # The caller makes a transition from each row of this frame, so a row that the reader
@@ -690,7 +738,8 @@ def read_adf04(
             msg = (
                 f"The reader could not parse any of the {rowcount} collision rows of {filepath}. Each row must have"
                 ' the process code " ", "1", "2" or "3" and the fixed columns of the adf04 specification'
-                " (a1,i3,i4,16e8.2)."
+                " (a1,i3,i4,16e8.2). The reader also accepts a row with each file index in 5 columns and no"
+                " process code (2i5,16e8.2)."
             )
             raise ValueError(msg)
 
