@@ -655,12 +655,16 @@ def test_resolve_photoion_targetfractions(tmp_path: Path):
     """Each non-top ion gets its targets resolved against the next ion up; the top ion gets none."""
     from artisatomic.iondata import resolve_photoion_targetfractions
 
-    # the lower ion names the upper ion's ground state as its only target configuration
-    lower = make_iondata(1, is_top_ion=False, targetconfigs=[[("gs2", 1.0)]])
+    # The lower ion names the second level of the upper ion as its only target configuration.
+    # Level id 0 is the result for a name with no match, so it cannot show that the name matched.
+    lower = make_iondata(1, is_top_ion=False, targetconfigs=[[("ex2", 1.0)]])
     upper = make_iondata(2, is_top_ion=True)
+    upper.dfenergylevels = pl.DataFrame(
+        {"levelid": [0, 1], "energyabovegsinpercm": [0.0, 100.0], "g": [9.0, 5.0], "levelname": ["gs2", "ex2"]}
+    )
     resolve_photoion_targetfractions([lower, upper], 26, tmp_path / "log.txt")
 
-    assert lower.photoionization_targetfractions == [[(0, 1.0)]]
+    assert lower.photoionization_targetfractions == [[(1, 1.0)]]
     # the top ion has no upper ion to photoionise to, so the resolver leaves it as the reader gave it
     assert upper.photoionization_targetfractions == []
 
@@ -1211,6 +1215,25 @@ def test_add_level_ids_forbidden_delta_j_yields_to_an_oscillator_strength():
     # labels are sound, so that line really is forbidden.
     weakf = dftransitions.with_columns(A=4.1, f=2.7e-10)
     assert add_level_ids_forbidden(dflevels, weakf)["forbidden"].to_list() == [True]
+
+
+def test_log_deltaj_contradictions_reports_a_strong_line_of_equal_parity():
+    """A wrong parity in a level name makes a strong line forbidden. Ar I of CMFGEN has such names."""
+    from artisatomic.output import log_deltaj_contradictions
+
+    dflevels = pl.DataFrame({"levelid": [0, 1, 2], "parity": [1, 1, 0], "j": [3.0, 4.0, 4.0]})
+    dftransitions = pl.DataFrame({"lowerlevel": [0, 0], "upperlevel": [1, 2], "A": [1.5e6, 1.5e6], "f": [1.57, 1.57]})
+    result = add_level_ids_forbidden(dflevels, dftransitions)
+    assert result["forbidden"].to_list() == [True, False]
+    flog = io.StringIO()
+    log_deltaj_contradictions(flog, result, "Ar I")
+    assert "1 transition of Ar I joins two levels of the same parity but carries f > 0.0001" in flog.getvalue()
+
+    # a weak line of equal parity is an ordinary forbidden line, and an A value alone proves nothing
+    for quiet in (dftransitions.with_columns(f=pl.lit(1.9e-5)), dftransitions.drop("f")):
+        flog = io.StringIO()
+        log_deltaj_contradictions(flog, add_level_ids_forbidden(dflevels, quiet), "Ar I")
+        assert not flog.getvalue()
 
 
 def test_log_deltaj_contradictions_judges_f_and_a_separately():
@@ -2872,6 +2895,15 @@ def test_reduce_phixs_tables_worker_rejects_unsorted_table():
         reduce_phixs_tables_worker(6000.0, output_xgrid(100, 0.03), tablein)
 
 
+@pytest.mark.parametrize("badenergy", [float("inf"), float("nan")])
+def test_reduce_phixs_tables_worker_rejects_an_energy_that_is_not_finite(badenergy):
+    """An infinite last energy passes the order test, and the averages of the last intervals are then wrong."""
+    energyryd = np.array([1.0, 2.0, badenergy])
+    tablein = np.column_stack([energyryd, np.ones_like(energyryd)])
+    with pytest.raises(ValueError, match="A source energy is not finite at row 3"):
+        reduce_phixs_tables_worker(6000.0, output_xgrid(100, 0.03), tablein)
+
+
 def test_reduce_phixs_tables_names_the_key_of_a_bad_table():
     """A negative cross section must raise, and the message must name the key of the table.
 
@@ -2940,7 +2972,9 @@ def test_read_adf04_stops_at_the_collision_terminator(tmp_path):
     lines = read_adf04_sample_lines()
     # an ADAS process-code row sits inside the collision block; the trailer follows the terminator
     processrow = "R  1  +1" + " 3.24-13" * 22 + "\n"
-    trailer = ["  -1\n", "  -1  -1\n", "C-----\n", "C PRODUCER: test\n", "   1   2 9.99+99\n"]
+    # A comment line ends the block also. The row after the terminator comes before the comment
+    # lines, so only the terminator keeps that row out of the block.
+    trailer = ["  -1\n", "  -1  -1\n", "   1   2 9.99+99\n", "C-----\n", "C PRODUCER: test\n"]
     assert lines[-2:] == ["  -1\n", "  -1  -1\n"]
     filepath = tmp_path / "27_3.adf04"
     filepath.write_text("".join([*lines[:-2], processrow, *trailer]))
@@ -2949,6 +2983,7 @@ def test_read_adf04_stops_at_the_collision_terminator(tmp_path):
     _, energylevels, dfupsilon, _ = readadasdata.read_adf04(filepath, flog, 5010.0, 27, 3)
     assert len(energylevels) == 262
     assert len(dfupsilon) == 235
+    assert "WARNING" not in flog.getvalue()
     assert "The reader skipped 1 collision rows that are not an electron impact excitation." in flog.getvalue()
     assert "The levels, the transitions and the collision strengths come from " in flog.getvalue()
 
@@ -3255,8 +3290,8 @@ def test_read_adf04_keeps_the_first_upsilon_of_a_pair(tmp_path):
     flog = io.StringIO()
     upsilons = upsilon_dict(readadasdata.read_adf04(write_hydrogen_adf04(tmp_path, rows), flog, 5000.0, 1, 1)[2])
     assert upsilons == {(0, 1): pytest.approx(0.429)}
-    assert "transition 1 to 2. The reader keeps 4.29e-01 and ignores 3.00e-01" in flog.getvalue()
-    assert "transition 1 to 2. The reader keeps 4.29e-01 and ignores 2.00e-01" in flog.getvalue()
+    assert "2 collision rows of 1_1.adf04 repeat the level pair of an earlier row" in flog.getvalue()
+    assert "The first repeat has the file indices 2 -> 1." in flog.getvalue()
 
 
 def test_read_adf04_stops_at_a_collision_pair_outside_the_levels(tmp_path):
@@ -3278,10 +3313,12 @@ def test_read_adf04_returns_only_the_rows_that_it_can_parse(tmp_path):
     rows = [
         "   2   1 1.00+08 5.00-01 5.00-01",
         "   2   1 1.234+05 1.000-01 2.000-01",  # 9 columns for each value: the A-value reads as 1.234
-        "   2   1 6.27+08 4.29-01",  # no upsilon at the second temperature
+        "   3   1 6.27+08 4.29-01",  # no upsilon at the second temperature
     ]
+    levels = (*hydrogen_levels, "    3 3S                 (2)0( 0.5)    97492.")
     flog = io.StringIO()
-    _, _, dfupsilon, collisiondf = readadasdata.read_adf04(write_hydrogen_adf04(tmp_path, rows), flog, 1e6, 1, 1)
+    filepath = write_hydrogen_adf04(tmp_path, rows, levels=levels)
+    _, _, dfupsilon, collisiondf = readadasdata.read_adf04(filepath, flog, 1e6, 1, 1)
     assert upsilon_dict(dfupsilon) == {(0, 1): pytest.approx(0.5)}
     assert collisiondf.columns == ["upper", "lower", "avalue", "upsilon"]
     assert collisiondf["avalue"].to_list() == [1e8, 6.27e8]
@@ -4152,6 +4189,9 @@ def test_get_level_valence_n():
     # extendedatoms labels write the first orbital with its n and no count: 5s 11p, not 5s1 1p
     assert readkuruczdata.get_level_valence_n("5s11p 1P,enpercm=44366.42,j=1.0") == 11
     assert readkuruczdata.get_level_valence_n("5s13s 1S,enpercm=44366.42,j=0.0") == 13
+    # O I: the prime and the double prime mark the series of the 2D and 2P parents
+    assert readkuruczdata.get_level_valence_n("3s' 1D,enpercm=102662.026,j=2.0", 8) == 3
+    assert readkuruczdata.get_level_valence_n('3s" 3P,enpercm=113921.391,j=1.0', 8) == 3
     assert readkuruczdata.get_level_valence_n("3d104s 2S,enpercm=0.0,j=0.5") == 4
     assert readtanakajpltdata.get_level_valence_n("2,even,{  4d- 3  4d+ 1  5s+ 1 }") == 5
     # the configuration column glues two orbitals: 4p 5s
@@ -4366,7 +4406,7 @@ def test_readfloers25data_extend_ion_list_skips_hidden_files(tmp_path, monkeypat
 
     for name in ("70YbII_levels_calib.txt", "._70YbII_levels_calib.txt", "._57LaIII_levels_uncalib.txt"):
         (tmp_path / name).write_text("", encoding="utf-8")
-    monkeypatch.setattr(readfloers25data, "get_basepath", lambda withforbidden: tmp_path)  # ruff: ignore[unused-lambda-argument]
+    monkeypatch.setattr(readfloers25data, "get_basepath", lambda withforbidden: tmp_path)  # ruff: ignore[unused-lambda-parameter]
     # Without the test mode, the search of the private folder runs first, and the folder of this
     # test is the public folder and the private folder. The result must not depend on the mode.
     monkeypatch.setattr(readfloers25data, "TESTMODE", True)
@@ -4574,11 +4614,13 @@ def test_get_photoiontargetfractions_keeps_the_ground_state_for_a_different_term
     from artisatomic import readhillierdata
 
     dfenergy_levels = pl.DataFrame({"levelid": [0], "levelname": ["3s2_3p6_4s_2Se[1/2]"], "g": [2.0]})
+    # The level with the other parity is not at level id 0 here. Level id 0 is also the result
+    # for a name with no match, so a match of that level would not show.
     dfenergy_levels_upperion = pl.DataFrame(
         {
             "levelid": [0, 1],
-            "levelname": ["3s2_3p6_1Se[0]", "3s2_3p5_4s_3Po[2]"],
-            "g": [1.0, 5.0],
+            "levelname": ["3s2_3p5_4s_3Po[2]", "3s2_3p6_1Se[0]"],
+            "g": [5.0, 1.0],
         }
     )
     targetconfigs: list[list[tuple[str, float]] | None] = [[("3s2_3p6_1So", 1.0)]]
@@ -5020,14 +5062,15 @@ def test_readfloers25data_pertype_merge_swap_and_forbidden(monkeypatch, tmp_path
     (tmp_path / "57LaII_levels_calib.txt").write_text(
         header + " Index Energy J Parity Configuration\n 0 0.0 0 0 5d1\n 1 100.0 1 1 5p1\n 2 200.0 2 0 4f1\n"
     )
-    transheader = header + " Lower Upper A Type\n"
-    (tmp_path / "57LaII_transitions_calib_E1.txt").write_text(transheader + " 0 1 1.0e+06 E1\n")
+    transheader = header + " Lower Upper A Type E_Transition WV_Transition\n"
+    (tmp_path / "57LaII_transitions_calib_E1.txt").write_text(transheader + " 0 1 1.0e+06 E1 1000.00 100000.00\n")
     # the row to level 9 references a level that the levels file does not list: discard it
     (tmp_path / "57LaII_transitions_calib_M1.txt").write_text(
-        transheader + " 0 1 2.0e+00 M1\n 0 2 2.0e+00 M1\n 0 9 4.0e+00 M1\n"
+        transheader
+        + " 0 1 2.0e+00 M1 1000.00 100000.00\n 0 2 2.0e+00 M1 1000.00 100000.00\n 0 9 4.0e+00 M1 1000.00 100000.00\n"
     )
     # the E2 row is in reverse order on purpose: it must swap and then merge with the M1 row
-    (tmp_path / "57LaII_transitions_calib_E2.txt").write_text(transheader + " 2 0 3.0e+00 E2\n")
+    (tmp_path / "57LaII_transitions_calib_E2.txt").write_text(transheader + " 2 0 3.0e+00 E2 1000.00 100000.00\n")
 
     from artisatomic import readfloers25data
 
@@ -5049,8 +5092,49 @@ def test_readfloers25data_pertype_merge_swap_and_forbidden(monkeypatch, tmp_path
     assert transition_count_of_level(dftransitions, dflevels.height) == [2, 1, 1]
 
     # an unknown transition type must stop the run rather than count as forbidden
-    (tmp_path / "57LaII_transitions_calib_E2.txt").write_text(transheader + " 2 0 3.0e+00 XX\n")
+    (tmp_path / "57LaII_transitions_calib_E2.txt").write_text(transheader + " 2 0 3.0e+00 XX 1000.00 100000.00\n")
     with pytest.raises(ValueError, match="Unknown transition type"):
+        readfloers25data.read_levels_and_transitions(57, 2, io.StringIO(), calibrated=True, withforbidden=True)
+
+
+def test_readfloers25data_discards_a_row_whose_wavelength_disagrees_with_its_energy(monkeypatch, tmp_path):
+    """A row whose wavelength and transition energy disagree must not put its A value on a level pair.
+
+    The M1 file and the E2 file of the private Ce III set have such rows. The wavelength and the A
+    value of the row belong to a different level pair than the two indices of the row. The tolerance
+    must permit the rounding of the two values to two decimal places.
+    """
+    from artisatomic import readfloers25data
+
+    header = "Test table\n--\n--\n--\n"
+    (tmp_path / "57LaII_levels_calib.txt").write_text(
+        header + " Index Energy J Parity Configuration\n 0 0.0 0 0 5d1\n 1 100.0 1 0 5p1\n 2 200.0 2 0 4f1\n"
+    )
+    (tmp_path / "57LaII_transitions_calib_M1.txt").write_text(
+        header
+        + " Lower Upper A Type E_Transition WV_Transition\n"
+        # 1e8 / 3695.24 = 27061.84, which the rounding of the wavelength explains
+        + " 0 1 2.0e+00 M1 27061.82 3695.24\n"
+        # 1e8 / 5000.00 = 20000.00, so this wavelength belongs to a different line
+        + " 0 2 4.0e+00 M1 27061.82 5000.00\n"
+        # a row in reverse order can have a negative transition energy
+        + " 2 1 8.0e+00 M1 -100.00 1000000.00\n"
+    )
+
+    monkeypatch.setattr(readfloers25data, "get_basepath", lambda **_kwargs: tmp_path)
+    flog = io.StringIO()
+    _, _, dftransitions = readfloers25data.read_levels_and_transitions(57, 2, flog, calibrated=True, withforbidden=True)
+
+    assert "The reader discarded 1 transitions whose wavelength disagrees with their transition energy" in (
+        flog.getvalue()
+    )
+    assert sorted(dftransitions.select("lowerlevel", "upperlevel", "A").iter_rows()) == [(0, 1, 2.0), (1, 2, 8.0)]
+
+    # a file with no wavelength column cannot have the check, so the reader stops
+    (tmp_path / "57LaII_transitions_calib_M1.txt").write_text(
+        header + " Lower Upper A Type E_Transition\n 0 1 2.0e+00 M1 27061.82\n"
+    )
+    with pytest.raises(ValueError, match=r"has no \['WV_Transition'\]"):
         readfloers25data.read_levels_and_transitions(57, 2, io.StringIO(), calibrated=True, withforbidden=True)
 
 
@@ -5074,8 +5158,8 @@ def test_readfloers25data_ragged_rows(monkeypatch, tmp_path):
         "     1      57       2   113810.70     9/2       0            5g1     2G          uncalib\n"
     )
     (tmp_path / "57LaII_levels_calib.txt").write_text(header + levelheader + levels)
-    transheader = header + " Lower Upper A Type\n"
-    (tmp_path / "57LaII_transitions_calib_E1.txt").write_text(transheader + " 0 1 1.0e+06 E1\n")
+    transheader = header + " Lower Upper A Type E_Transition WV_Transition\n"
+    (tmp_path / "57LaII_transitions_calib_E1.txt").write_text(transheader + " 0 1 1.0e+06 E1 1000.00 100000.00\n")
 
     monkeypatch.setattr(readfloers25data, "get_basepath", lambda **_kwargs: tmp_path)
     _, dflevels, _ = readfloers25data.read_levels_and_transitions(
@@ -5113,8 +5197,10 @@ def test_readfloers25data_degenerate_tables(monkeypatch, tmp_path):
     (tmp_path / "57LaII_levels_calib.txt").write_text(
         header + " Index Energy J Parity Configuration\n 0 0.0 0 0 5d1\n 1 100.0 1 1 5p1\n"
     )
-    transheader = " Lower Upper A Type\n"
-    (tmp_path / "57LaII_transitions_calib_E1.txt").write_text(header + transheader + " 0 1 1.0e+06 E1\n")
+    transheader = " Lower Upper A Type E_Transition WV_Transition\n"
+    (tmp_path / "57LaII_transitions_calib_E1.txt").write_text(
+        header + transheader + " 0 1 1.0e+06 E1 1000.00 100000.00\n"
+    )
     # the M1 file holds no data row, because the ion has no M1 line
     (tmp_path / "57LaII_transitions_calib_M1.txt").write_text(header + transheader)
     # the E2 file has a blank line between the third rule and the column names
@@ -5133,7 +5219,9 @@ def test_readfloers25data_degenerate_tables(monkeypatch, tmp_path):
     assert transition_count_of_level(dftransitions, dflevels.height) == [1, 1] + [0] * (dflevels.height - 2)
 
     # a file that names none of the columns that the reader takes must say so
-    (tmp_path / "57LaII_transitions_calib_M1.txt").write_text(header + " Lower Upper A\n 0 1 1.0e+00\n")
+    (tmp_path / "57LaII_transitions_calib_M1.txt").write_text(
+        header + " Lower Upper A E_Transition WV_Transition\n 0 1 1.0e+00 1000.00 100000.00\n"
+    )
     with pytest.raises(ValueError, match=r"has no \['Type'\]"):
         readfloers25data.read_levels_and_transitions(57, 2, io.StringIO(), calibrated=True, withforbidden=True)
 
@@ -5441,16 +5529,22 @@ def test_photfilereader_short_block_and_unknown_type(tmp_path):
         "20                                      !Type of cross-section\n"
         "2                                       !Number of cross-section points\n"
         "1.0 4.0\n1.5 3.0\n"
+        "D                                       !Configuration name\n"
+        "22                                      !Type of cross-section\n"
+        "2                                       !Number of cross-section points\n"
+        "1.0 4.0\n1.5 3.0\n"
     )
     photfile = tmp_path / "phot_test"
     photfile.write_text(header + body)
 
     flog = io.StringIO()
-    levelindices = {"A": 0, "B": 1, "C": 2}
-    reader = PhotFileReader(56, 2, 1, [911.0, 455.5, 300.0], levelindices, levelindices, flog)
+    levelindices = {"A": 0, "B": 1, "C": 2, "D": 3}
+    reader = PhotFileReader(56, 2, 1, [911.0, 455.5, 300.0, 250.0], levelindices, levelindices, flog)
     reader.read_file(0, photfile, photfile.name)
 
-    assert reader.unknown_phixs_types == [10]
+    # CMFGEN has no branch for type 22 (Sc II), so its table gives no cross section
+    assert reader.unknown_phixs_types == [10, 22]
+    assert reader.phixs_type_levels[22] == {"D"}
     assert reader.phixs_type_levels[10] == {"A"}
     assert reader.phixs_type_levels[20] == {"B", "C"}
     assert set(reader.phixstables[0]) == {"B", "C"}
@@ -7061,8 +7155,12 @@ def write_floers25_lanthanum_files(tmp_path: Path, transitionfiles: dict[str, st
         header + " Index Energy J Parity Configuration\n 0 0.0 0 0 5d1\n 1 100.0 1 1 5p1\n"
     )
     for suffix, transitiontypes in transitionfiles.items():
-        rows = "".join(f" 0 1 1.0e+06 {transitiontype}\n" for transitiontype in transitiontypes.split())
-        (tmp_path / f"57LaII_transitions_calib_{suffix}.txt").write_text(header + " Lower Upper A Type\n" + rows)
+        rows = "".join(
+            f" 0 1 1.0e+06 {transitiontype} 1000.00 100000.00\n" for transitiontype in transitiontypes.split()
+        )
+        (tmp_path / f"57LaII_transitions_calib_{suffix}.txt").write_text(
+            header + " Lower Upper A Type E_Transition WV_Transition\n" + rows
+        )
 
 
 def test_readfloers25data_skips_a_sync_copy_of_a_pertype_file(monkeypatch, tmp_path):
@@ -7549,12 +7647,20 @@ def test_makerecombratefile_omits_an_ion_with_no_chianti_radiative_parameters(tm
         "get_composition_data",
         lambda _path: pl.DataFrame({"Z": [2], "lowermost_ion_stage": [1], "uppermost_ion_stage": [3]}),
     )
-    monkeypatch.setattr(makerecombratefile, "import_chianti_core", lambda _firstion: FakeChianti)
+    firstions: list[str] = []
+
+    def import_fake_chianti(firstion: str) -> type[FakeChianti]:
+        firstions.append(firstion)
+        return FakeChianti
+
+    monkeypatch.setattr(makerecombratefile, "import_chianti_core", import_fake_chianti)
     outputfolder = tmp_path / "artis_files"
     outputfolder.mkdir()
     monkeypatch.setattr("sys.argv", ["makeartisrecombratefile", "-output_folder", str(outputfolder)])
     makerecombratefile.main()
 
+    # the name of a Nahar file has the ion stage after the recombination, so the message gives the name
+    assert firstions == ["Z=2 He ion stage 2 (he1.rrc*.txt)"]
     lines = (outputfolder / "recombrates.txt").read_text(encoding="utf-8").splitlines()
     assert lines[0] == "2 3 81"
     assert len(lines) == 82
@@ -7717,8 +7823,12 @@ def test_find_nahar_file_skips_a_sync_copy(tmp_path, capsys):
     for name in ("fe2.rrc (1).txt", "fe2.rrc.txt", "fe2.rrc.ls.txt", "fe21.rrc.txt"):
         (tmp_path / name).write_text("", encoding="utf-8")
     assert find_nahar_file(tmp_path, 26, 2) == tmp_path / "fe2.rrc.ls.txt"
-    assert "skipped the file fe2.rrc (1).txt" in capsys.readouterr().out
+    output = capsys.readouterr().out
+    assert "skipped the file fe2.rrc (1).txt" in output
+    assert "2 files have the name fe2.rrc*.txt. The program uses fe2.rrc.ls.txt and not fe2.rrc.txt." in output
     assert find_nahar_file(tmp_path, 26, 3) is None
+    assert find_nahar_file(tmp_path, 26, 21) == tmp_path / "fe21.rrc.txt"
+    assert not capsys.readouterr().out
 
 
 def write_qub_co2_phixs_files(folder: Path, level3scale: float) -> None:
@@ -8487,7 +8597,7 @@ def test_read_phixs_tables_uses_each_j_level_threshold(tmp_path, monkeypatch, j_
 
     The type 20 table has no fit that depends on the edge. The levels [1] and [2] have one threshold, so they
     share one downsample. The level [3] has no threshold and gets no table. With J splitting, each level
-    has its own table.
+    has its own table. The file has no block for the last level, and a WARNING line names that level.
     """
     names = ["3d_5De[0]", "3d_5De[1]", "3d_5De[2]", "3d_5De[3]"]
     wavelengths = [911.0, 1000.0, 1000.0, 0.0]
@@ -8519,9 +8629,14 @@ def test_read_phixs_tables_uses_each_j_level_threshold(tmp_path, monkeypatch, j_
         return list(map(function, tables, keys))
 
     monkeypatch.setattr("artisatomic.phixs.parallel_map", serial_map)
-    levels = pl.DataFrame({"levelname": names, "lambdaangstrom": wavelengths})
+    levels = pl.DataFrame({"levelname": [*names, "5g_5Ge[4]"], "lambdaangstrom": [*wavelengths, 2000.0]})
     args = phixs_args()
-    result = readhillierdata.read_phixs_tables(8, 1, levels, args, io.StringIO())
+    flog = io.StringIO()
+    result = readhillierdata.read_phixs_tables(8, 1, levels, args, flog)
+    assert "WARNING: 1 level has no block in a photoionisation file, so it gets no table. The first is 5g_5Ge[4]." in (
+        flog.getvalue()
+    )
+    assert np.all(result.crosssections[4] == 0.0)
     xgrid = output_xgrid(args.nphixspoints, args.phixsnuincrement)
     for levelid in (0, 1, 2):
         amplitude = levelid + 1 if j_splitting else 1
@@ -8656,13 +8771,21 @@ def test_log_repeated_level_pairs():
     """Two transitions of one level pair get one counted warning, because ARTIS adds their A values."""
     from artisatomic.output import log_repeated_level_pairs
 
-    dftransitions = pl.DataFrame({"lowerlevel": [0, 0, 0, 1], "upperlevel": [1, 1, 2, 2], "A": [1.0, 2.0, 3.0, 4.0]})
+    dftransitions = pl.DataFrame(
+        {
+            "lowerlevel": [0, 0, 0, 1, 1, 1, 1],
+            "upperlevel": [1, 1, 2, 2, 2, 3, 3],
+            "A": [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0],
+        }
+    )
     flog = IonLog(io.StringIO(), {"transitiondata": []})
     log_repeated_level_pairs(flog, dftransitions)
+    # the level id 1 is in each of the three repeated pairs, and the files count the levels from 1
     assert flog.comments["transitiondata"] == [
         (
             "WARNING: the count of transitions that name the same pair of levels as the transition before them is"
-            " 1. ARTIS adds the A values of such transitions into one transition."
+            " 3. ARTIS adds the A values of such transitions into one transition. Level 2 has the most such"
+            " transitions, with 3."
         )
     ]
 
@@ -8966,6 +9089,15 @@ def test_read_coldata_keeps_the_tokens_of_a_row_with_the_count_of_the_header(tmp
         assert "tens digit" not in log
 
 
+def test_read_coldata_reports_a_row_with_no_dash_between_the_names(tmp_path, monkeypatch):
+    """The Ni XIV file has only a space between the two names. The reader takes the row, and CMFGEN does not."""
+    dfupsilon, log = read_small_coldata(tmp_path, monkeypatch, ["A B     1.000     0.500     2.000"], 1e4, ion=(26, 2))
+    assert upsilon_dict(dfupsilon) == {(0, 1): pytest.approx(0.5)}
+    assert "gives A and B with no dash between the two names" in log
+    for row in ("A-B     1.000     0.500     2.000", "A - B   1.000     0.500     2.000"):
+        assert "no dash" not in read_small_coldata(tmp_path, monkeypatch, [row], 1e4, ion=(26, 2))[1]
+
+
 def test_read_coldata_joins_no_tokens_outside_the_split_tens_digit_ions(tmp_path, monkeypatch):
     """Only the P II file splits a value. In the file of a different ion, a plain digit is a value of its own."""
     assert (26, 2) not in readhillierdata.coldata_split_tens_digit_ions
@@ -9233,7 +9365,30 @@ def test_adas_reader_keeps_one_a_value_for_a_repeated_pair(tmp_path, monkeypatch
     result = readadasdata.read_adas_levels_and_transitions(1, 1, flog, phixs_args(electrontemperature=5000.0))
     dftransitions = result[2]
     assert dftransitions.height == 1
-    assert any("on more than one row for 1 rows" in line for line in flog.comments["transitiondata"])
+    assert any(
+        "1 collision rows of 1_1.adf04 repeat the level pair" in line for line in flog.comments["transitiondata"]
+    )
+
+
+@pytest.mark.parametrize(
+    ("firstrow", "avalues", "upsilons"),
+    [
+        # the first row has no A-value, so the pair has no radiative line
+        ("   2   1 0.00+00 4.29-01 5.29-01", [], {(0, 1): 0.429}),
+        # the first row has asterisks in place of the upsilon, so the pair has no collision strength
+        ("   2   1 6.27+08******** 5.29-01", [6.27e8], {}),
+    ],
+)
+def test_adas_reader_takes_the_a_value_and_the_upsilon_of_a_pair_from_one_row(
+    tmp_path, monkeypatch, firstrow, avalues, upsilons
+):
+    """A second row must not give the value that the first row of a level pair lacks."""
+    write_hydrogen_adf04(tmp_path, [firstrow, "   2   1 1.00+08 3.00-01 3.00-01"])
+    monkeypatch.setattr(readadasdata, "adaspath", tmp_path)
+    flog = IonLog(io.StringIO(), {"adata": [], "transitiondata": [], "phixsdata": []})
+    result = readadasdata.read_adas_levels_and_transitions(1, 1, flog, phixs_args(electrontemperature=5000.0))
+    assert result[2]["A"].to_list() == pytest.approx(avalues)
+    assert upsilon_dict(result[3]) == pytest.approx(upsilons)
 
 
 def test_adas_parity_and_valence_n_ignore_an_unclosed_parent_term():
