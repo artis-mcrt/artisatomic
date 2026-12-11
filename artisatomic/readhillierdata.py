@@ -2582,11 +2582,15 @@ def collision_file_level_names(atomic_number: int, ion_stage: int) -> set[str]:
         return set()
     names: set[str] = set()
     inside_table = False
+    number_expected_transitions = -1
+    nrows = 0
     with xopen_check_extension(filename) as fcoldata:
         for line in fcoldata:
             row = line.split()
             if not row:
                 continue
+            if len(row) >= 2 and " ".join(row[1:]).startswith("!Number of transitions"):
+                number_expected_transitions = int(row[0])
             if inside_table and re.match(r"^\*{5,}+", line.strip()):
                 break
             if line.startswith(("dln_OMEGA_dlnT = T/OMEGA* dOMEGAdt for HE2", "Johnson values")):
@@ -2595,6 +2599,9 @@ def collision_file_level_names(atomic_number: int, ion_stage: int) -> set[str]:
                 inside_table = True
                 continue
             if inside_table:
+                if 0 <= number_expected_transitions <= nrows:
+                    break
+                nrows += 1
                 namefrom, nameto, _ = split_coldata_row(row)
                 names.update((namefrom, nameto))
     return names
@@ -2658,6 +2665,8 @@ def read_coldata(atomic_number, ion_stage, dfenergy_levels: pl.DataFrame, args, 
         flog, ("transitiondata",), f"The collision strengths come from {path_in_data_folder(filename, hillier_folder)}."
     )
     coll_lines_in = 0
+    # CMFGEN reads only the declared count of lines (DO TRANS_CNT=1,NUM_TRANS in gen_omega_rd_v2.f)
+    lines_after_count = 0
     # the lines that name a term with more than one J level, so that their value applies to each level of the term
     termnamed_lines = 0
     number_expected_transitions = -1
@@ -2763,6 +2772,9 @@ def read_coldata(atomic_number, ion_stage, dfenergy_levels: pl.DataFrame, args, 
                     raise ValueError(msg)
 
             if header_row != []:
+                if 0 <= number_expected_transitions <= coll_lines_in:
+                    lines_after_count += 1
+                    continue
                 namefrom, nameto, upsilonvalues = split_coldata_row(row)
                 if [namefrom, nameto] == row[:2]:
                     log_detail(
@@ -2917,14 +2929,14 @@ def read_coldata(atomic_number, ion_stage, dfenergy_levels: pl.DataFrame, args, 
             " as CMFGEN does.",
         )
 
-    if number_expected_transitions == 0 and coll_lines_in > 0:
+    if number_expected_transitions == 0 and lines_after_count > 0:
         # CMFGEN takes no value from such a file (gen_omega_rd_v2.f). Co I gives six lines of 1.0
         # and the text "Set to zero for the time being".
         log_comment(
             flog,
             ("transitiondata",),
-            f"WARNING: The collision data file declares 0 transitions but has {coll_lines_in:d} lines. The reader takes"
-            " no collision strength from it, as CMFGEN does.",
+            f"WARNING: The collision data file declares 0 transitions but has {lines_after_count:d} lines. The reader"
+            " takes no collision strength from it, as CMFGEN does.",
         )
         return pl.DataFrame(schema=upsilon_schema)
 
@@ -2941,12 +2953,13 @@ def read_coldata(atomic_number, ion_stage, dfenergy_levels: pl.DataFrame, args, 
     elif coll_lines_in < number_expected_transitions:
         msg = f"the file declares {number_expected_transitions:d} transitions but has only {coll_lines_in:d}"
         raise ValueError(msg)
-    elif coll_lines_in > number_expected_transitions:
+    elif lines_after_count > 0:
         log_comment(
             flog,
             ("transitiondata",),
             f"WARNING: The collision data file declares {number_expected_transitions:d} transitions but has"
-            f" {coll_lines_in:d}.",
+            f" {coll_lines_in + lines_after_count:d} lines. The reader takes only the first"
+            f" {number_expected_transitions:d} lines, as CMFGEN does.",
         )
 
     return upsilon_frame(upsilondict)
