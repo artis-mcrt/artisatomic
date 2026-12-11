@@ -377,38 +377,40 @@ def main() -> None:
                 minionstage=args.minionstage, maxionstage=args.maxionstage, maxatomicnumber=args.maxatomicnumber
             )
 
+    # The checks below run before the read of the ions, which can take hours. Each one reports an
+    # error of the input, so the user gets one line and no traceback.
     if not any(ions for _, ions in ion_handlers):
         # Not an assert: an empty selection writes an empty database and does not fail. An ion
         # handlers file can give it, so this check validates input and must survive python -O.
-        msg = (
+        parser.error(
             "No ions selected. The ion limits exclude every ion, the ion handlers file names"
             " no ion, or no reader found any data."
         )
-        raise ValueError(msg)
 
     # The readers can offer an element that has a gap in its ion stages. -maxionstage 6 gives
     # Sr I-IV and Sr VI, because no data source here holds Sr V. write_compositionfile() rejects
-    # such a gap. This check runs first, because the read of the ions can take hours.
-    check_ion_stages_contiguous(ion_handlers)
+    # such a gap.
+    try:
+        check_ion_stages_contiguous(ion_handlers)
+    except ValueError as error:
+        parser.error(str(error))
 
     if args.listions:
         print(format_ion_handlers(ion_handlers), end="")
         return
 
-    # The run reads the CMFGEN files only after it wrote compositiondata.txt, and after it read the
-    # ions of each lower element.
-    if cmfgen_data_needed(ion_handlers, args):
-        from artisatomic import readhillierdata
-
-        readhillierdata.check_data_folder()
-
     outputfolder = Path(args.output_folder)
-    outputfolder.mkdir(exist_ok=True, parents=True)
-    # This check runs before the read of the ions, which can take hours. install_files() repeats
-    # it for the files that the run wrote.
     try:
+        # The run reads the CMFGEN files only after it wrote compositiondata.txt, and after it read the
+        # ions of each lower element.
+        if cmfgen_data_needed(ion_handlers, args):
+            from artisatomic import readhillierdata
+
+            readhillierdata.check_data_folder()
+        outputfolder.mkdir(exist_ok=True, parents=True)
+        # install_files() repeats this check for the files that the run wrote.
         check_no_folder_at_output_paths(outputfolder, output_file_names)
-    except IsADirectoryError as error:
+    except OSError as error:
         parser.error(str(error))
     remove_stale_work_folders(outputfolder)
 
