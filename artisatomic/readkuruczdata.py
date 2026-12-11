@@ -671,7 +671,7 @@ def merge_levels_at_near_energies(dfgfall: pl.DataFrame, flog) -> pl.DataFrame:
     above the energy before it. The level gets the energy that most lines give, and the lowest of
     these for equal counts. A level that the file gives at 0 cm^-1 keeps that energy, because the ion
     needs a level at 0. Two lines of such a level to one other level stay two transitions if their
-    loggf values differ, as for all lines of a level pair.
+    loggf values differ. All lines of a level pair follow this rule.
     """
     sides = ("lower", "upper")
     energies = (
@@ -681,11 +681,14 @@ def merge_levels_at_near_energies(dfgfall: pl.DataFrame, flog) -> pl.DataFrame:
             )
             for side in sides
         )
+        # the join below does not match a null J, so a level with no J keeps its energies
+        .filter(pl.col("j").is_not_null())
         .group_by("label", "j", "energy")
         .agg(nlines=pl.len())
         .sort("label", "j", "energy")
         .with_columns(
-            group=(pl.col("energy").diff() > level_energy_tolerance_percm)
+            # the file gives energies to 0.001 cm^-1, so a gap of 0.050 must not become 0.0500000000011
+            group=(pl.col("energy").diff().round(6) > level_energy_tolerance_percm)
             .fill_null(value=False)
             .cum_sum()
             .over("label", "j")

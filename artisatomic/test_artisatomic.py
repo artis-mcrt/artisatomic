@@ -9319,6 +9319,21 @@ def test_kurucz_merge_levels_at_near_energies():
     ).with_columns(label_lower=pl.Series(["a", "a", "b"]))
     merged = readkuruczdata.merge_levels_at_near_energies(chain, io.StringIO())
     assert merged["energyabovegsinpercm_lower"].to_list() == [0.0, 0.0, 100.0]
+    # the upper energy changes if more lines give the level at its lower energy
+    extra = chain.tail(1)
+    morelower = pl.concat([chain, *(extra.with_columns(energyabovegsinpercm_upper=pl.lit(e)) for e in (600.0, 700.0))])
+    merged = readkuruczdata.merge_levels_at_near_energies(morelower, io.StringIO())
+    assert merged["energyabovegsinpercm_upper"].to_list() == [100.004, 100.004, 500.0, 600.0, 700.0]
+    # a gap of exactly 0.050 cm^-1 merges, also where the float difference is 0.0500000000011
+    gap = chain.with_columns(energyabovegsinpercm_upper=pl.Series([15221.633, 15221.633, 9e4]))
+    gap = gap.with_columns(energyabovegsinpercm_lower=pl.Series([0.0, 0.0, 15221.683]))
+    merged = readkuruczdata.merge_levels_at_near_energies(gap, io.StringIO())
+    assert merged["energyabovegsinpercm_lower"].to_list() == [0.0, 0.0, 15221.633]
+    # a level with no J keeps its energies, and the log reports no merge
+    nullj = chain.with_columns(j_upper=pl.lit(None, dtype=pl.Float64), j_lower=pl.lit(None, dtype=pl.Float64))
+    flognull = IonLog(io.StringIO(), {"adata": [], "transitiondata": []})
+    assert readkuruczdata.merge_levels_at_near_energies(nullj, flognull).equals(nullj)
+    assert flognull.comments["adata"] == []
     # equal counts of lines keep the lowest energy, and a file with no such level stays as it is
     tie = chain.filter(pl.col("energyabovegsinpercm_upper") == 500.0).vstack(chain.head(1))
     assert readkuruczdata.merge_levels_at_near_energies(tie, io.StringIO())["energyabovegsinpercm_lower"][0] == 100.0
