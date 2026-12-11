@@ -717,27 +717,68 @@ def test_write_output_files_rejects_unresolved_targetfractions(tmp_path):
         write_output_files(26, [lower, make_iondata(2, is_top_ion=True)], tmpargs)
 
 
-def read_phixs_tables_of_one_level(monkeypatch, tables: list[np.ndarray], args) -> tuple[PhixsData, str]:
+def read_phixs_tables_of_one_level(
+    monkeypatch, tables: list[np.ndarray], args, tablename: str = "ground", flog: IonLog | None = None
+) -> tuple[PhixsData, str]:
     """Run read_phixs_tables() on one level with one synthetic raw table for each route.
 
-    The fake read_file() stores the tables, so no file is read. The ion gets one phot file for
-    each table. The result is the PhixsData record and the log text.
+    The fake read_file() stores the tables under tablename, so no file is read. The level has the
+    name "ground". The ion gets one phot file for each table. Give an IonLog to get the comment lines.
+    The result is the PhixsData record and the log text.
     """
     ionfiles = readhillierdata.ions_data[8, 1]
     photfilenames = tuple(f"phot_data_{chr(ord('A') + filenum)}" for filenum in range(len(tables)))
     monkeypatch.setitem(readhillierdata.ions_data, (8, 1), ionfiles._replace(photfilenames=photfilenames))
 
     def read_file(reader, filenum, _filename, _photfilename):
-        reader.phixstables[filenum] = {"ground": tables[filenum]}
+        reader.phixstables[filenum] = {tablename: tables[filenum]}
         reader.phixstargets[filenum] = f"target{filenum}"
+        reader.phixs_type_levels[0].add(tablename)
 
     monkeypatch.setattr(rhd.PhotFileReader, "read_file", read_file)
     monkeypatch.setattr(rhd, "read_hyd_phixsdata", lambda: None)
     levels = pl.DataFrame({"levelname": ["ground"], "lambdaangstrom": [hc_in_ev_angstrom / ryd_to_ev]})
-    flog = io.StringIO()
+    if flog is None:
+        flog = IonLog(io.StringIO())
     with contextlib.redirect_stdout(io.StringIO()):
         result = rhd.read_phixs_tables(8, 1, levels, args, flog)
-    return result, flog.getvalue()
+    assert isinstance(flog.stream, io.StringIO)
+    return result, flog.stream.getvalue()
+
+
+@pytest.mark.parametrize(
+    ("tablename", "zero_below_u", "expected"),
+    [
+        ("ground", 5.0, "1 cross section table is zero everywhere on the output energy grid. 0 level names have"),
+        ("other", 0.0, "0 cross section tables are zero everywhere on the output energy grid. 0 level names"),
+        ("ground", 0.0, None),
+    ],
+)
+def test_read_phixs_tables_records_an_ion_with_no_table_in_adata(monkeypatch, tablename, zero_below_u, expected):
+    """An ion whose phot files give no level a table gets a warning in the comment block of adata.txt.
+
+    The output grid ends at u = 4. A table that is zero below u = 5 is therefore zero on the grid.
+    A table under the name "other" has no level, and the level "ground" has no block. The ion of the
+    last case gets a table and no warning.
+    """
+    args = phixs_args()
+    assert output_xgrid(args.nphixspoints, args.phixsnuincrement)[-1] == pytest.approx(4.0)
+    u = np.linspace(1.0, 6.0, 501)
+    table = np.column_stack((u, np.where(u < zero_below_u, 0.0, u**-3)))
+    flog = IonLog(io.StringIO())
+    result, _log = read_phixs_tables_of_one_level(monkeypatch, [table], args, tablename=tablename, flog=flog)
+    assert result.targetconfigs is not None
+    warnings = [line for line in flog.comments["adata"] if line.startswith("WARNING")]
+    if expected is None:
+        assert result.targetconfigs[0] is not None
+        assert warnings == []
+        return
+    assert result.targetconfigs == [None]
+    assert len(warnings) == 1
+    assert warnings[0].startswith("WARNING: This ion has no photoionisation table.")
+    assert expected in warnings[0]
+    nblocks = 0 if tablename == "ground" else 1
+    assert f"{nblocks} level{'' if nblocks == 1 else 's'} {'has' if nblocks == 1 else 'have'} no block" in warnings[0]
 
 
 @pytest.mark.parametrize("threshold_ratio", [0.5, 2.0])
