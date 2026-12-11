@@ -15,7 +15,7 @@ testset=mons
 ARTISATOMIC_TESTMODE=1 uv run -m artisatomic \
     --ionhandlersfile "tests/$testset/artisatomicionhandlers.json" \
     --output-folder "tests/$testset/output"
-(cd "tests/$testset/output" && md5sum -c ../checksums.txt)
+(cd "tests/$testset/output" && md5sum --strict -c ../checksums.txt)
 ```
 
 If a checksum differs, compare the new file with the original file.
