@@ -309,8 +309,8 @@ def adf04_index_width_of_rows(collision_lines: list[str], levelcount: int) -> in
     The width is a property of the file, as the notation of the configurations is. A decision for
     each row could read a row of one layout in the columns of the other layout. The function counts
     the rows that have two file indices in each layout. A file index must end at the last of its
-    columns, so a row cannot count for the two layouts. The columns of the specification win if the
-    two counts are equal.
+    columns, so a row with a lower file index below 10000 cannot count for the two layouts. The
+    columns of the specification win if the two counts are equal.
     """
     counts = (
         pl.LazyFrame({"line": collision_lines}, schema={"line": pl.String})
