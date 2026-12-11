@@ -2093,6 +2093,25 @@ def read_phixs_tables(atomic_number, ion_stage, dfenergy_levels: pl.DataFrame, a
         photoionization_crosssections[levelindex] = phixstable
         photoionization_targetconfig_fractions[levelindex] = fractions
 
+    # The zero-filled array is not empty, so read_ion_data() gives no hydrogenic estimate. The
+    # phixsdata comments above go nowhere, because phixsdata_v2.txt gets no block for this ion.
+    if all(fractions is None for fractions in photoionization_targetconfig_fractions):
+        num_unknown_type = sum(len(reader.phixs_type_levels[typenum]) for typenum in reader.unknown_phixs_types)
+        num_no_block = len(levelnames_with_no_block)
+        log_comment(
+            flog,
+            ("adata",),
+            "WARNING: This ion has no photoionisation table. The CMFGEN photoionisation files give no table for a"
+            " level of this ion."
+            f" {count_text(num_levelnames_with_zero_crosssection, 'cross section table')}"
+            f" {'is' if num_levelnames_with_zero_crosssection == 1 else 'are'} zero everywhere on the output energy"
+            " grid."
+            f" {count_text(num_unknown_type, 'level name')} {'has' if num_unknown_type == 1 else 'have'} a cross"
+            " section type that the reader does not evaluate."
+            f" {count_text(num_no_block, 'level')} {'has' if num_no_block == 1 else 'have'} no block in a"
+            " photoionisation file.",
+        )
+
     return PhixsData(
         photoionization_crosssections,
         photoionization_thresholds_ev,

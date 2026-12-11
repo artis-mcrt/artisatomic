@@ -36,6 +36,8 @@ adata.txt, transitiondata.txt and phixsdata_v2.txt have a comment block before t
 
 A comment block does not repeat a number of the header line of the ion, for example the count of levels or the ionisation energy.
 
+The CMFGEN photoionisation files can give no cross section table to an ion below the top ion. The comment block of that ion in `adata.txt` then gives the reason.
+
 In `phixsdata_v2.txt`, only ions with a cross section table have a comment block. The comment blocks contain ASCII characters only.
 
 artisatomic writes only numbers in `compositiondata.txt` for compatibility with older ARTIS releases.
