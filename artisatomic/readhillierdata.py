@@ -2637,8 +2637,8 @@ def read_coldata(atomic_number, ion_stage, dfenergy_levels: pl.DataFrame, args, 
 
     upsilondict: dict[tuple[int, int], float] = {}
     # CMFGEN keeps one sum for each level pair in the order of the two levels in the line (LOC_INDX in
-    # gen_omega_rd_v2.f). A line adds its value to the sum of its order. For a pair that the file gives in
-    # the two orders, OMEGA_GEN_V2 takes the sum of the order that the file gives later for the first time.
+    # gen_omega_rd_v2.f). A line adds its value to the sum of its order. A pair can occur in the two orders.
+    # Then OMEGA_GEN_V3 uses the sum of the order whose first line comes later.
     upsilon_of_order: dict[tuple[int, int], float] = {}
     order_of_pair: dict[tuple[int, int], tuple[int, int]] = {}
     # the levels that the oscillator file gives with no J, for a collision line that names a J of such a level
@@ -2903,14 +2903,19 @@ def read_coldata(atomic_number, ion_stage, dfenergy_levels: pl.DataFrame, args, 
                             summed_pairs.add(key)
                         if order in upsilon_of_order:
                             if key not in summed_pairs:
+                                result = (
+                                    f" to the collision strength {upsilon_of_order[order]:.2e}, as CMFGEN does."
+                                    if order_of_pair[key] == order
+                                    else f" to the sum {upsilon_of_order[order]:.2e} of this order of the levels. The"
+                                    " collision strength comes from the other order, as CMFGEN does."
+                                )
                                 log_detail(
                                     flog,
                                     ("transitiondata",),
                                     "repeated collisional transition",
                                     f"WARNING: The collision data file has a second line for the transition {namefrom}"
                                     f" <-> {nameto} ({key[0]} -> {key[1]}). The reader adds the new value"
-                                    f" {upsilonscaled:.2e} to the collision strength {upsilon_of_order[order]:.2e},"
-                                    " as CMFGEN does.",
+                                    f" {upsilonscaled:.2e}{result}",
                                 )
                             upsilon_of_order[order] += upsilonscaled
                         else:
