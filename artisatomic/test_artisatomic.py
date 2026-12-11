@@ -3337,7 +3337,7 @@ def test_read_adf04_reads_a_file_index_in_five_columns(tmp_path):
 
 
 def test_read_adf04_reads_asterisks_and_short_rows_in_five_columns(tmp_path):
-    """A 5-column row with asterisks, or with no value at the selected temperature, reads as in the specification layout."""
+    """A 5-column row with asterisks, or with no value at the selected temperature, reads as a row of the specification."""
     # asterisks at the selected temperature, asterisks in place of the A-value, a row that stops after its A-value
     values = {
         (2, 1): " 6.27+08******** 5.29-01",
@@ -3372,7 +3372,7 @@ def test_read_adf04_layout_needs_a_complete_a_value(tmp_path):
     """A row is in a layout only if the columns of that layout give its file indices and a complete A-value."""
     specification_rows = ["   2   1 6.27+08 4.29-01 5.29-01", "   3   1 6.27+08 3.00-01 5.29-01"]
     # These rows have file indices in 5 columns and values in 9 columns, so they are in no layout.
-    # They are the larger group, and the reader still reads the rows of the specification layout.
+    # They are the larger group, and the reader still reads the rows in the layout of the specification.
     for other_rows in (
         [f"{upper:5d}    1 6.27E+08 4.29E-01 5.29E-01" for upper in (5, 6, 7)],
         [f"{upper:5d}    1 6.27E+08" for upper in (5, 6, 7)],
@@ -3394,8 +3394,8 @@ def test_read_adf04_layout_needs_a_complete_a_value(tmp_path):
         with pytest.raises(ValueError, match="could not parse any of the 1 collision rows"):
             read_adf04_rows(tmp_path, [row], 2, kelvin, temperatures=temperatures)
 
-    # A row with two file indices of 5 digits also gives two file indices in the columns of the
-    # specification. Its A-value is complete only in the 5-column layout.
+    # A row with two file indices of 5 digits also gives two file indices in the fixed columns of
+    # the specification. Its A-value is complete only in the 5-column layout.
     pairs = [(10012, 10001), (10023, 10002), (10034, 10003)]
     rows = [f"{upper:5d}{lower:5d} 6.27+08 4.29-01 5.29-01" for upper, lower in pairs]
     dfupsilon, collisiondf, comments = read_adf04_rows(tmp_path, rows, 10050)
