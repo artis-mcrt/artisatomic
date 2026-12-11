@@ -463,8 +463,8 @@ def reduce_phixs_tables_worker(
 
     In classic mode, ARTIS holds each value constant from its point to the next point. Each value
     is the average of the input over that interval. The recombination integral of ARTIS ends at the
-    last point also. ARTIS uses the last value above that point only, where it also scales the
-    nu^-3 tail.
+    last point also. The last value is the average over one step above the last point. ARTIS takes
+    no cross section above the last point, so it does not use that value.
 
     Each exponential has the low end of its interval or of its basis function as the reference
     energy. A constant factor cancels in an average, and the absolute weight underflows to zero for
@@ -494,6 +494,11 @@ def reduce_phixs_tables_worker(
     if invalid.size:
         row = int(invalid[0])
         msg = f"A source cross section is not finite and non-negative at row {row + 1}: {sigmas[row]}.{labeltext}{keytext}"
+        raise ValueError(msg)
+    invalid = np.flatnonzero(~np.isfinite(energies))
+    if invalid.size:
+        row = int(invalid[0])
+        msg = f"A source energy is not finite at row {row + 1}: {energies[row]}.{labeltext}{keytext}"
         raise ValueError(msg)
     # A zero threshold means that the level has no cross section.
     if threshold == 0.0:
