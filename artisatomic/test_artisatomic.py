@@ -7,6 +7,7 @@ import functools
 import hashlib
 import importlib
 import io
+import itertools
 import json
 import operator
 import pickle  # ruff: ignore[suspicious-pickle-import]  # the test writes a pandas HDFStore
@@ -9320,24 +9321,28 @@ def test_read_coldata_takes_no_value_from_a_file_that_declares_no_transitions():
     assert any("declares 0 transitions but has 6 lines" in line for line in flog.comments["transitiondata"])
 
 
-def test_read_coldata_takes_only_the_declared_count_of_lines():
+def test_collision_readers_take_all_lines_of_the_c1_file():
     """The C I collision file declares 3 transitions and gives 7 lines. CMFGEN reads only the first 3 lines."""
     cmfgen_corpus_or_skip()
     flog = IonLog(io.StringIO(), {"adata": [], "transitiondata": [], "phixsdata": []})
     _, dflevels, _ = readhillierdata.read_levels_and_transitions_from_file(6, 1, flog)
     upsilondict = upsilon_dict(readhillierdata.read_coldata(6, 1, dflevels, phixs_args(), flog))
-    # the three lines of the declared count give the pairs of the term 2s2_2p2_3Pe
-    assert sorted(upsilondict) == [(0, 1), (0, 2), (1, 2)]
-    assert all(upsilon > 0.0 for upsilon in upsilondict.values())
+    # the levels 0 to 5 are 3Pe[0], 3Pe[1], 3Pe[2], 1De[2], 1Se[0] and 5So[2]
+    pairs_with_value = {pair for pair, upsilon in upsilondict.items() if upsilon > 0.0}
+    assert pairs_with_value == {*itertools.combinations(range(5), 2), (0, 5), (1, 5), (2, 5)}
     warning = (
-        "WARNING: The collision data file declares 3 transitions but has 7 lines. The reader takes only the first 3"
-        " lines, as CMFGEN does."
+        "WARNING: The collision data file declares 3 transitions but has 7 lines. The reader takes all 7 lines, because"
+        " the declared count is out of date. CMFGEN takes only the first 3 lines."
     )
     assert warning in flog.comments["transitiondata"]
     assert readhillierdata.collision_file_level_names(6, 1) == {
         "2s2_2p2_3Pe[0]",
         "2s2_2p2_3Pe[1]",
         "2s2_2p2_3Pe[2]",
+        "2s2_2p2_3Pe",
+        "2s2_2p2_1De",
+        "2s2_2p2_1Se",
+        "2s_2p3_5So",
     }
 
 

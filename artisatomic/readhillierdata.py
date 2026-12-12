@@ -782,7 +782,7 @@ def read_levels_and_transitions_from_file(
         atomic_number, ion_stage, hillier_ionization_energy_ev, levelrows, flog
     )
 
-    # A level stays if a transition names it or if a row inside the declared count of the collision
+    # A level stays if a transition names it or if a row that read_coldata() takes from the collision
     # data file names it. A metastable level can have collision data and no radiative transition
     # (Ca VIII 3s_3p(3P)3d_4Fo[7/2]). The collision file can name a term with no J. read_coldata() shares
     # such a row over the J levels.
@@ -2510,6 +2510,11 @@ coldata_log10_temperature_ions = frozenset({(10, 5), (11, 6), (12, 7), (12, 8), 
 # In a different file, a plain digit in a row with extra values is a value of its own.
 coldata_split_tens_digit_ions = frozenset({(15, 2)})
 
+# The collision data files whose declared count is out of date, so the reader takes each of their lines.
+# CMFGEN takes only the declared count of lines (gen_omega_rd_v2.f). The C I file declares 3 transitions
+# and has 7 lines. Its older versions (CARB/I/12dec04) have 4 lines and declare 3 also.
+coldata_wrong_count_ions = frozenset({(6, 1)})
+
 
 def is_fortran_number(token: str) -> bool:
     """Whether fortran_float() reads the token, so that a value such as 6.01-04 is a value and not a name."""
@@ -2586,6 +2591,7 @@ def collision_file_level_names(atomic_number: int, ion_stage: int) -> set[str]:
     if filename is None or find_file_check_extension(filename) is None:
         return set()
     names: set[str] = set()
+    countapplies = (atomic_number, ion_stage) not in coldata_wrong_count_ions
     inside_table = False
     number_expected_transitions = -1
     nrows = 0
@@ -2594,7 +2600,7 @@ def collision_file_level_names(atomic_number: int, ion_stage: int) -> set[str]:
             row = line.split()
             if not row:
                 continue
-            if inside_table and 0 <= number_expected_transitions <= nrows:
+            if countapplies and inside_table and 0 <= number_expected_transitions <= nrows:
                 break
             if len(row) >= 2 and " ".join(row[1:]).startswith("!Number of transitions"):
                 number_expected_transitions = int(row[0])
@@ -2622,6 +2628,7 @@ def read_coldata(atomic_number, ion_stage, dfenergy_levels: pl.DataFrame, args, 
     """
     logtemperatures = (atomic_number, ion_stage) in coldata_log10_temperature_ions
     splittensdigits = (atomic_number, ion_stage) in coldata_split_tens_digit_ions
+    countapplies = (atomic_number, ion_stage) not in coldata_wrong_count_ions
 
     def temperature_k(label: str) -> float:
         # the header gives T/1e4 K, or log10(T/K) for the files of coldata_log10_temperature_ions
@@ -2716,7 +2723,7 @@ def read_coldata(atomic_number, ion_stage, dfenergy_levels: pl.DataFrame, args, 
 
             # CMFGEN reads only the declared count of lines (DO TRANS_CNT=1,NUM_TRANS in gen_omega_rd_v2.f),
             # so a header or a keyword after them has no effect
-            if header_row != [] and 0 <= number_expected_transitions <= coll_lines_in:
+            if countapplies and header_row != [] and 0 <= number_expected_transitions <= coll_lines_in:
                 lines_after_count += 1
                 continue
 
@@ -2977,6 +2984,14 @@ def read_coldata(atomic_number, ion_stage, dfenergy_levels: pl.DataFrame, args, 
             f"WARNING: The collision data file declares {count_text(number_expected_transitions, 'transition')} but has"
             f" {coll_lines_in + lines_after_count:d} lines. The reader takes only the first"
             f" {count_text(number_expected_transitions, 'line')}, as CMFGEN does.",
+        )
+    elif coll_lines_in > number_expected_transitions:
+        log_comment(
+            flog,
+            ("transitiondata",),
+            f"WARNING: The collision data file declares {count_text(number_expected_transitions, 'transition')} but has"
+            f" {coll_lines_in:d} lines. The reader takes all {coll_lines_in:d} lines, because the declared count is out"
+            f" of date. CMFGEN takes only the first {count_text(number_expected_transitions, 'line')}.",
         )
 
     return upsilon_frame(upsilondict)
