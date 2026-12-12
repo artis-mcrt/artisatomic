@@ -1062,8 +1062,10 @@ def test_read_coldata_term_to_j_redistribution():
         return dflevels["g"].to_list(), upsilondict, levelids_of_term, flog.getvalue()
 
     gvalues, upsilondict, levelids_of_term, log = read_ion(8, 3)
-    # the file declares 1224 transitions, and 945 of these lines name a term with more than one J level
-    assert "945 lines of the collision data file name a term and no J value" in log
+    assert (
+        "In 945 lines of the collision data file, a name with no J value gives a term with more than one J level."
+        in log
+    )
 
     lower_ids = levelids_of_term["2s2_2p2_3Pe"]  # J = 0, 1, 2 with g = 1, 3, 5
     upper_ids = levelids_of_term["2s_2p3_3Do"]
@@ -1091,11 +1093,11 @@ def test_read_coldata_term_to_j_redistribution():
     _, upsilondict_fe2, _, log = read_ion(26, 2)
     assert sum(1 for v in upsilondict_fe2.values() if v > 0.0) == 10601
     assert upsilondict_fe2[0, 1] == pytest.approx(3.23)
-    assert "name a term and no J value" not in log
+    assert "a term with more than one J level" not in log
 
     # the O II level list has levels with no J, but its collision data file names each level with its J
     _, _, _, log = read_ion(8, 2)
-    assert "name a term and no J value" not in log
+    assert "a term with more than one J level" not in log
 
 
 def test_add_level_ids_forbidden_rejects_an_unknown_level_id():
@@ -9319,6 +9321,16 @@ def test_read_coldata_takes_no_value_from_a_file_that_declares_no_transitions():
     dfupsilon = readhillierdata.read_coldata(27, 1, dflevels, phixs_args(), flog)
     assert dfupsilon.is_empty()
     assert any("declares 0 transitions but has 6 lines" in line for line in flog.comments["transitiondata"])
+    assert not any("values at" in line for line in flog.comments["transitiondata"])
+
+
+def test_read_coldata_says_that_a_file_with_no_transitions_gives_no_value(tmp_path, monkeypatch):
+    """A file that declares 0 transitions and has no rows gives a comment, and no temperature of the values."""
+    dfupsilon, log = read_small_coldata(tmp_path, monkeypatch, [], 1e4)
+    assert dfupsilon.is_empty()
+    assert "The collision data file declares 0 transitions and gives no collision strength." in log
+    assert "values at" not in log
+    assert "gives these temperatures" not in log
 
 
 def test_collision_readers_take_all_lines_of_the_c1_file():
@@ -9368,7 +9380,7 @@ def test_collision_readers_take_no_row_after_the_declared_count(
     dfupsilon, log = read_small_coldata(tmp_path, monkeypatch, rows, 1e4, count=count)
     assert sorted(upsilon_dict(dfupsilon)) == pairs
     assert logtext in log
-    assert log.count("The collision strengths are the values at") == 1
+    assert log.count("The collision strengths are the values at") == (0 if count == 0 else 1)
     monkeypatch.setattr(readhillierdata, "find_file_check_extension", lambda _filename: tmp_path / "col_data")
     assert readhillierdata.collision_file_level_names(15, 2) == names
 
