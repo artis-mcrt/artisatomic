@@ -9206,11 +9206,13 @@ def read_small_coldata(
     """Read a collision data file with three temperatures and the levels A, B and C. Give the frame and the log.
 
     The ion selects the rules of read_coldata(). The default is P II, whose file splits a value in two tokens.
-    The file declares the count of the rows if count is None.
+    The file declares the count of the rows if count is None. It has no count line if count is negative.
     """
+    if count is None:
+        count = len(rows)
     coldata = (
-        f"{len(rows) if count is None else count:d}                               !Number of transitions\n"
-        "3                               !Number of T values OMEGA tabulated at\n"
+        (f"{count:d}                               !Number of transitions\n" if count >= 0 else "")
+        + "3                               !Number of T values OMEGA tabulated at\n"
         "1.0                             !Scaling factor for OMEGA (non-FILE values).\n"
         "    Transition\\T      0.10D0    1.00D0    10.0D0\n"
     ) + "".join(f"{row}\n" for row in rows)
@@ -9388,7 +9390,6 @@ def test_collision_readers_take_no_row_after_the_declared_count(
 def test_collision_readers_take_each_row_of_a_file_with_no_count_line(tmp_path, monkeypatch):
     """A file with no '!Number of transitions' line gives each of its rows, with a warning."""
     rows = ["A-B  1.000  0.500  2.000", "A-C  1.000  0.500  2.000"]
-    # a negative count stands for no count line
     dfupsilon, log = read_small_coldata(tmp_path, monkeypatch, rows, 1e4, count=-1)
     assert sorted(upsilon_dict(dfupsilon)) == [(0, 1), (0, 2)]
     assert "has no '!Number of transitions' line" in log
