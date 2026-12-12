@@ -5811,12 +5811,13 @@ phot_type_line = "{} !Type of cross-section\n"
 phot_count_line = "{} !Number of cross-section points\n"
 phot_table_part = phot_type_line.format(21) + phot_count_line.format(3) + "1.0 2.0\n1.5 1.0\n2.0 0.5\n"
 phot_fit_part = phot_type_line.format(1) + phot_count_line.format(3) + "2.0\n1.0\n3.0\n"
+phot_other_table_part = phot_type_line.format(20) + phot_count_line.format(2) + "1.0 8.0\n3.0 4.0\n"
 phot_short_fit_part = phot_type_line.format(1) + phot_count_line.format(3) + "2.0\n1.0\n"
 phot_vy95_part = phot_type_line.format(9) + phot_count_line.format(8) + "1 0 20.0 10.0 1.0 2.0 4.0 1.0\n"
 
 
-def read_phot_blocks(tmp_path, blocks: str):
-    """Read a phot file with these level blocks, for an ion with the levels A and B."""
+def read_phot_blocks(tmp_path, blocks: str, lambda_b: float = 455.5, flog=None):
+    """Read a phot file with these level blocks, for an ion with the levels A and B. lambda_b is Lam(A) of B."""
     from artisatomic.readhillierdata import PhotFileReader
 
     header = (
@@ -5828,7 +5829,7 @@ def read_phot_blocks(tmp_path, blocks: str):
     photfile = tmp_path / "phot_test"
     photfile.write_text(header + blocks, encoding="utf-8")
     levelindices = {"A": 0, "B": 1}
-    reader = PhotFileReader(56, 2, 1, [911.0, 455.5], levelindices, levelindices, io.StringIO())
+    reader = PhotFileReader(56, 2, 1, [911.0, lambda_b], levelindices, levelindices, flog or io.StringIO())
     reader.read_file(0, photfile, photfile.name)
     return reader
 
@@ -5837,6 +5838,8 @@ def read_phot_blocks(tmp_path, blocks: str):
     ("firstpart", "secondpart", "error"),
     [
         (phot_table_part, phot_fit_part, None),
+        (phot_table_part, phot_other_table_part, None),
+        (phot_table_part, phot_count_line.format(2) + "1.0 8.0\n3.0 4.0\n", None),
         (phot_vy95_part, phot_fit_part, None),
         (phot_fit_part, phot_count_line.format(3) + "2.0\n1.0\n3.0\n", None),
         (phot_fit_part, phot_short_fit_part[:-4], None),
@@ -5863,11 +5866,75 @@ def test_photfilereader_keeps_the_first_set_of_lines_of_a_level(tmp_path, firstp
         return reader.leveltables[0]["B", 1] if firstpart == phot_vy95_part else reader.phixstables[0]["B"]
 
     firstsetonly = read_phot_blocks(tmp_path, blocks)
-    reader = read_phot_blocks(tmp_path, blocks + secondpart)
-    assert set(reader.phixstables[0]) == ({"A"} if firstpart == phot_vy95_part else {"A", "B"})
-    assert np.array_equal(table_of_b(reader), table_of_b(firstsetonly))
-    assert reader.flog.getvalue().count("WARNING: B in phot_test has a second '!") == 1
-    assert "keeps the first set of the level and ignores the lines up to the next level" in reader.flog.getvalue()
+    # a blank line does not end the level, so it does not change the result
+    for separator in ("", "\n"):
+        reader = read_phot_blocks(tmp_path, blocks + separator + secondpart)
+        assert set(reader.phixstables[0]) == ({"A"} if firstpart == phot_vy95_part else {"A", "B"})
+        assert np.array_equal(table_of_b(reader), table_of_b(firstsetonly))
+        log = reader.flog.getvalue()
+        assert log.count("WARNING: B in phot_test has a second '!") == 1
+        assert "keeps the first set of the level and ignores the lines up to the next level" in log
+        assert "more rows of numbers" not in log
+
+
+@pytest.mark.parametrize(
+    "markerlines",
+    [
+        phot_type_line.format(21) + phot_type_line.format(21) + phot_count_line.format(3),
+        phot_type_line.format(21) + phot_count_line.format(3) + phot_count_line.format(3),
+        phot_type_line.format(21) + phot_count_line.format(3) + "\n" + phot_type_line.format(21),
+    ],
+)
+def test_photfilereader_stops_at_a_second_marker_line_before_the_numbers(tmp_path, markerlines):
+    """A second type line or count line before the numbers stops the run, because the level has no first set to keep."""
+    with pytest.raises(ValueError, match=r"B in phot_test has a second '!.*' line before the numbers of its first set"):
+        read_phot_blocks(
+            tmp_path, phot_ground_block + "B !Configuration name\n" + markerlines + "1.0 2.0\n1.5 1.0\n2.0 0.5\n"
+        )
+
+
+def test_photfilereader_ignores_a_second_set_after_a_type_that_it_does_not_evaluate(tmp_path):
+    """A second set after a block of an unknown type gives no table, and the warning names the level."""
+    blocks = phot_ground_block + phot_block("B", 22, 2, "1.0 8.0\n3.0 4.0\n") + phot_fit_part
+    reader = read_phot_blocks(tmp_path, blocks)
+    assert set(reader.phixstables[0]) == {"A"}
+    assert dict(reader.phixs_type_levels) == {1: {"A"}, 22: {"B"}}
+    assert "WARNING: B in phot_test has a second '!Type of cross-section' line" in reader.flog.getvalue()
+
+
+def test_photfilereader_reads_a_block_with_blank_lines(tmp_path):
+    """CMFGEN skips a blank line after each marker line and between the numbers of a fit, and so does the reader."""
+    fit_without_blank_lines = read_phot_blocks(tmp_path, phot_block("B", 1, 3, "2.0\n1.0\n3.0\n"))
+    blocks = "\n".join(
+        ["B !Configuration name\n", phot_type_line.format(1), phot_count_line.format(3), "2.0\n", "1.0\n3.0\n"]
+    )
+    fit = read_phot_blocks(tmp_path, blocks)
+    assert np.array_equal(fit.phixstables[0]["B"], fit_without_blank_lines.phixstables[0]["B"])
+
+    blocks = "\n".join(
+        ["B !Configuration name\n", phot_type_line.format(20), phot_count_line.format(2), "1.0 8.0\n3.0 4.0\n"]
+    )
+    assert read_phot_blocks(tmp_path, blocks).phixstables[0]["B"][:, 1].tolist() == [8.0, 4.0]
+
+
+def test_photfilereader_gives_the_comment_block_no_warning_about_a_level_that_is_not_in_the_output(tmp_path):
+    """The log file gets a warning about a level that the oscillator file lacks, and the comment block does not."""
+
+    def read(levelname: str) -> tuple[str, str]:
+        stream = io.StringIO()
+        flog = IonLog(stream, {"adata": [], "transitiondata": [], "phixsdata": []})
+        blocks = phot_ground_block + phot_block(levelname, 1, 3, "2.0\n1.0\n3.0\n4.0\n") + phot_fit_part
+        read_phot_blocks(tmp_path, blocks, flog=flog)
+        return stream.getvalue(), "\n".join(flog.comments["phixsdata"])
+
+    for levelname, in_comment_block in (("B", True), ("X", False)):
+        log, comments = read(levelname)
+        for text in (
+            f"{levelname} in phot_test declares a count of 3 for cross section type 1. The block has more rows",
+            f"{levelname} in phot_test has a second '!Type of cross-section' line",
+        ):
+            assert text in log
+            assert (text in comments) == in_comment_block
 
 
 def test_photfilereader_accepts_a_count_line_before_the_type_line(tmp_path):
@@ -5877,6 +5944,12 @@ def test_photfilereader_accepts_a_count_line_before_the_type_line(tmp_path):
     assert set(read_phot_blocks(tmp_path, blocks + "2.0\n1.0\n3.0\n").phixstables[0]) == {"A", "B"}
     with pytest.raises(ValueError, match=r"lowerlevel=B, crosssectiontype=1 .* declares 3 .* ends after 2"):
         read_phot_blocks(tmp_path, blocks + "2.0\n1.0\n")
+
+    # CMFGEN reads the count after the type line, so a count line there replaces the first one
+    table = phot_count_line.format(9) + phot_type_line.format(21) + phot_count_line.format(2) + "1.0 2.0\n1.5 1.0\n"
+    reader = read_phot_blocks(tmp_path, "B !Configuration name\n" + table + "\n")
+    assert reader.phixstables[0]["B"][:, 1].tolist() == [2.0, 1.0]
+    assert "WARNING" not in reader.flog.getvalue()
 
 
 def test_photfilereader_accepts_a_type_0_block_with_two_numbers_on_its_row(tmp_path):
@@ -5894,6 +5967,11 @@ def test_photfilereader_accepts_a_type_0_block_with_two_numbers_on_its_row(tmp_p
     reader = read_phot_blocks(tmp_path, blocks)
     assert set(reader.phixstables[0]) == {"B"}
     assert reader.phixs_type_levels[0] == {"A"}
+
+    # CMFGEN gives no cross section for type 0, whatever number the block holds
+    reader = read_phot_blocks(tmp_path, phot_block("A", 0, 1, "2.5\n") + phot_block("B", 1, 3, "2.0\n1.0\n3.0\n"))
+    assert set(reader.phixstables[0]) == {"B"}
+    assert "WARNING: A in phot_test gives the number 2.5 for cross section type 0." in reader.flog.getvalue()
 
 
 def phot_block(name: str, crosssectiontype: int, count: int, rows: str) -> str:
@@ -5919,6 +5997,13 @@ phot_vy95_row = "1 0 20.0 10.0 1.0 2.0 4.0 1.0\n"
         # the numbers come from the next blocks in file order, for each type and each level
         (phot_block("C", 2, 3, "3.0\n1.0\n2.0\n"), [3.0, 1.0]),
         (phot_block("C", 0, 1, "0.0\n") + phot_block("D", 9, 8, phot_vy95_row), [0.0, 1.0]),
+        # CMFGEN takes only the declared count of numbers of a block, and it ignores the rest of the line
+        (phot_block("C", 1, 1, "3.0 (guess)\n9.0\n") + phot_block("D", 1, 2, "2.0\n1.0\n"), [3.0, 2.0]),
+        # CMFGEN skips a blank line between the type line and the count
+        (
+            "C !Configuration name\n" + phot_type_line.format(1) + "\n" + phot_count_line.format(2) + "3.0\n2.0\n",
+            [3.0, 2.0],
+        ),
     ],
 )
 def test_photfilereader_takes_the_missing_numbers_of_a_fit_from_the_next_blocks(tmp_path, nextblocks, othernumbers):
@@ -5943,8 +6028,13 @@ def test_photfilereader_takes_the_missing_numbers_of_a_fit_from_the_next_blocks(
     ("nextblocks", "error"),
     [
         (phot_block("C", 1, 1, "0.0\n"), "the file ends before them"),
-        (phot_block("C", 20, 2, "1.0 2.0\n1.5 1.0\n"), "a number would come from a table of type 20"),
-        (phot_block("C", 1, 1, "0.0\n") + phot_block("D", 21, 2, "1.0 2.0\n1.5 1.0\n"), "a table of type 21"),
+        (phot_block("C", 20, 2, "1.0 2.0\n1.5 1.0\n"), "the next one is a table of type 20"),
+        (phot_block("C", 22, 2, "1.0 2.0\n1.5 1.0\n"), "the next one is a table of type 22"),
+        (
+            phot_block("C", 1, 1, "0.0\n") + phot_block("D", 21, 2, "1.0 2.0\n1.5 1.0\n"),
+            "the next one is a table of type 21",
+        ),
+        (phot_block("C", 1, 1, "none\n"), "'none' there is not a number"),
     ],
 )
 def test_photfilereader_stops_where_the_missing_numbers_of_a_fit_are_not_in_the_fits_of_the_file(
@@ -5963,6 +6053,100 @@ def test_photfilereader_stops_where_the_missing_numbers_of_a_fit_are_not_in_the_
         ),
     ):
         read_phot_blocks(tmp_path, phot_ground_block + phot_block("B", 1, 1, "1.0\n") + nextblocks)
+
+
+@pytest.mark.parametrize(
+    ("crosssectiontype", "numbers"),
+    [
+        (1, [2.0, 1.0, 3.0]),
+        (2, [4.0, 1.0, 2.0]),
+        (3, [5.0, 4.0]),
+        (4, [2.0, 1.0, 0.5, 0.25, 0.1, 0.2]),
+        # only types 1 and 7 give no cross section for a first number of zero
+        (5, [0.0, 0.5, 0.25, 0.1, 0.2]),
+        (6, [0.0, -1.0, 0.5, 0.25, 1.0, 0.5, -2.0]),
+        (7, [2.0, 1.0, 3.0, 0.1]),
+        (8, [4.0, 1.0, 2.0, 0.1]),
+    ],
+)
+def test_photfilereader_takes_the_count_of_numbers_of_each_fit_type(tmp_path, crosssectiontype, numbers):
+    """A block with one number takes the other numbers of its type, and gives the table of the complete block."""
+
+    def table_of_b(reader) -> np.ndarray:
+        return {**reader.phixstables[0], **{name: table for (name, _), table in reader.leveltables[0].items()}}["B"]
+
+    def rows(values: list[float]) -> str:
+        return "".join(f"{value}\n" for value in values)
+
+    complete = read_phot_blocks(tmp_path, phot_block("B", crosssectiontype, len(numbers), rows(numbers)))
+    assert "WARNING" not in complete.flog.getvalue()
+    # the block C has a number more than B needs
+    blocks = phot_block("B", crosssectiontype, 1, rows(numbers[:1])) + phot_block(
+        "C", 1, 9, rows([*numbers[1:], *[7.0] * 9])
+    )
+    short = read_phot_blocks(tmp_path, blocks)
+    assert np.array_equal(table_of_b(short), table_of_b(complete))
+    assert f"which takes {len(numbers)} numbers." in short.flog.getvalue()
+
+
+def test_photfilereader_does_not_report_the_eighth_number_of_type_6(tmp_path):
+    """Each type 6 block of He I gives eight numbers. CMFGEN reads seven, and the log does not report that count."""
+    sevenrows = "0.0\n-1.0\n0.5\n0.25\n1.0\n0.5\n-2.0\n"
+    seven = read_phot_blocks(tmp_path, phot_block("B", 6, 7, sevenrows))
+    eight = read_phot_blocks(tmp_path, phot_block("B", 6, 8, sevenrows + "4.0\n"))
+    assert np.array_equal(seven.phixstables[0]["B"], eight.phixstables[0]["B"])
+    assert "WARNING" not in eight.flog.getvalue()
+
+
+def test_photfilereader_takes_no_number_of_the_next_blocks_for_a_level_with_no_table(tmp_path):
+    """A short fit block of a level that can get no table does not stop the run at the end of the file."""
+    # the oscillator file does not have the level X, and the log has no line about the numbers of its fits
+    blocks = phot_ground_block + phot_block("X", 3, 3, "5\n4\n4\n") + phot_block("X", 1, 1, "1.0\n")
+    reader = read_phot_blocks(tmp_path, blocks)
+    assert set(reader.phixstables[0]) == {"A"}
+    assert "WARNING" not in reader.flog.getvalue()
+    for crosssectiontype in (1, 2):
+        block = phot_block("B", crosssectiontype, 1, "1.0\n")
+        reader = read_phot_blocks(tmp_path, phot_ground_block + block, lambda_b=0.0)
+        assert set(reader.phixstables[0]) == {"A"}
+        assert not reader.leveltables[0]
+        assert list(reader.levels_without_edge) == ["B"]
+
+
+def test_photfilereader_converts_the_numbers_of_a_hydrogenic_fit_as_cmfgen_does(tmp_path):
+    """CMFGEN rounds n, l_start and l_end of types 2 and 8, and it cuts off the fraction of n of type 3."""
+
+    def table_of_b(crosssectiontype: int, numbers: str) -> np.ndarray:
+        block = phot_block("B", crosssectiontype, len(numbers.split()), numbers.replace(" ", "\n") + "\n")
+        return read_phot_blocks(tmp_path, block).leveltables[0]["B", 1]
+
+    # NINT rounds a half away from zero, so 0.5 gives 1 and 2.5 gives 3
+    assert np.array_equal(table_of_b(2, "3.7 0.5 2.5"), table_of_b(2, "4 1 3"))
+    assert np.array_equal(table_of_b(8, "3.7 0.5 2.5 0.1"), table_of_b(8, "4 1 3 0.1"))
+    assert np.array_equal(table_of_b(3, "5 30.7"), table_of_b(3, "5 30"))
+    assert [readhillierdata.fortran_nint(value) for value in (-2.5, -0.4, 0.0, 1.49)] == [-3, 0, 0, 1]
+
+
+@pytest.mark.parametrize(("crosssectiontype", "numbers"), [(2, "4\n1\n3\n"), (3, "5\n4\n"), (8, "4\n1\n3\n0.1\n")])
+def test_photfilereader_reads_the_hydrogenic_tables_before_it_compares_n(
+    tmp_path, monkeypatch, crosssectiontype, numbers
+):
+    """The first hydrogenic fit of a run reads the hydrogenic tables, because their largest n is -1 before that."""
+    monkeypatch.setattr(readhillierdata, "max_hyd_l_n", -1)
+    monkeypatch.setattr(readhillierdata, "max_hyd_gaunt_n", -1)
+    reader = read_phot_blocks(tmp_path, phot_block("B", crosssectiontype, numbers.count("\n"), numbers))
+    assert list(reader.leveltables[0]) == [("B", 1)]
+    assert "above the largest n" not in reader.flog.getvalue()
+
+
+def test_photfilereader_gives_no_table_for_an_empty_range_of_l(tmp_path):
+    """A type 2 or type 8 block with l_end below l_start gives no table, because the sum over l in CMFGEN is empty."""
+    for crosssectiontype, numbers in ((2, "3\n2\n0\n"), (8, "3\n2\n0\n5.53\n")):
+        blocks = phot_ground_block + phot_block("B", crosssectiontype, numbers.count("\n"), numbers)
+        reader = read_phot_blocks(tmp_path, blocks)
+        assert set(reader.phixstables[0]) == {"A"}
+        assert not reader.leveltables[0]
+        assert "WARNING: l_end = 0 of B in phot_test is below l_start = 2" in reader.flog.getvalue()
 
 
 def test_photfilereader_ignores_the_rows_after_the_declared_count(tmp_path):
@@ -5987,7 +6171,8 @@ def test_photfilereader_ignores_the_rows_after_the_declared_count(tmp_path):
         "WARNING: B in phot_test declares a count of 1 for cross section type 1. The block has more rows of numbers"
         " than that count (2 more). The reader ignores them, as CMFGEN does."
     )
-    assert log.count(message) == 1
+    assert message in log
+    assert log.count("more rows of numbers than that count") == 1
     assert "takes the other numbers (0, 0) from the next blocks of the file" in log
 
 
@@ -6345,11 +6530,11 @@ def test_cmfgen_fit_functions():
     assert readhillierdata.phixs_fit_functions[4] == (6, readhillierdata.get_leibowitz_phixstable)
 
     # type 6: a cubic in x = log10(u) below the break e, a straight line 10^(f + g x) above it
-    table6 = readhillierdata.get_hummer_phixstable(lambda_angstrom, 1.0, -1.0, 0.0, 0.0, 0.5, 0.0, -2.0, 0.0)
+    table6 = readhillierdata.get_hummer_phixstable(lambda_angstrom, 1.0, -1.0, 0.0, 0.0, 0.5, 0.0, -2.0)
     assert table6[0, 1] == pytest.approx(10.0)
     assert table6[500, 1] == pytest.approx(6.0**-2.0)
     # a break above u = 6 tests the cubic at a point other than x = 0
-    table6 = readhillierdata.get_hummer_phixstable(lambda_angstrom, 1.0, -1.0, 0.5, 0.25, 1.0, 0.0, -2.0, 0.0)
+    table6 = readhillierdata.get_hummer_phixstable(lambda_angstrom, 1.0, -1.0, 0.5, 0.25, 1.0, 0.0, -2.0)
     x6 = np.log10(6.0)
     assert table6[500, 1] == pytest.approx(10 ** (1.0 - x6 + 0.5 * x6**2 + 0.25 * x6**3))
 
