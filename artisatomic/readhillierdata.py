@@ -2672,7 +2672,7 @@ def read_coldata(atomic_number, ion_stage, dfenergy_levels: pl.DataFrame, args, 
         flog, ("transitiondata",), f"The collision strengths come from {path_in_data_folder(filename, hillier_folder)}."
     )
     coll_lines_in = 0
-    # the lines that name a term with more than one J level, so that their value applies to each level of the term
+    # the lines that name a term with more than one J level, so that the reader shares their value over the levels
     termnamed_lines = 0
     number_expected_transitions = -1
     # the within-term pair loops below insert all of a name's pairs at its first mention, so
@@ -2751,14 +2751,16 @@ def read_coldata(atomic_number, ion_stage, dfenergy_levels: pl.DataFrame, args, 
                         "The temperature header of the collision data file gives log10(T/K) and not T/1e4 K, so the"
                         " reader converts it. CMFGEN reads it as T/1e4 K.",
                     )
-                # .10g: a plain number up to ten digits, so 1.8e6 K prints as 1800000
-                temperatures_in_k = ", ".join(f"{temperature_k(t):.10g}" for t in temperatures)
-                log_comment(
-                    flog,
-                    ("transitiondata",),
-                    f"The collision strengths are the values at {temperature_k(best_temperature):g} K."
-                    f" The collision data file gives these temperatures [K]: {temperatures_in_k}.",
-                )
+                # a file that declares 0 transitions gives a value at no temperature
+                if number_expected_transitions != 0:
+                    # .10g: a plain number up to ten digits, so 1.8e6 K prints as 1800000
+                    temperatures_in_k = ", ".join(f"{temperature_k(t):.10g}" for t in temperatures)
+                    log_comment(
+                        flog,
+                        ("transitiondata",),
+                        f"The collision strengths are the values at {temperature_k(best_temperature):g} K."
+                        f" The collision data file gives these temperatures [K]: {temperatures_in_k}.",
+                    )
                 continue
 
             if len(row) >= 2:
@@ -2946,12 +2948,19 @@ def read_coldata(atomic_number, ion_stage, dfenergy_levels: pl.DataFrame, args, 
         log_comment(
             flog,
             ("transitiondata",),
-            f"{termnamed_lines:d} lines of the collision data file name a term and no J value. Such a collision"
-            " strength applies to each level of the term.",
+            f"In {count_text(termnamed_lines, 'line')} of the collision data file, a name with no J value gives a term"
+            " with more than one J level. The reader shares such a collision strength over the J levels in proportion"
+            " to their statistical weights.",
         )
 
     if number_expected_transitions < 0:
         log_comment(flog, ("transitiondata",), "WARNING: The collision data file has no '!Number of transitions' line.")
+    elif number_expected_transitions == 0:
+        log_comment(
+            flog,
+            ("transitiondata",),
+            "The collision data file declares 0 transitions and gives no collision strength.",
+        )
     elif coll_lines_in < number_expected_transitions:
         msg = f"the file declares {number_expected_transitions:d} transitions but has only {coll_lines_in:d}"
         raise ValueError(msg)
