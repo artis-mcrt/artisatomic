@@ -1061,7 +1061,7 @@ def test_read_coldata_term_to_j_redistribution():
         return dflevels["g"].to_list(), upsilondict, levelids_of_term, flog.getvalue()
 
     gvalues, upsilondict, levelids_of_term, log = read_ion(8, 3)
-    # the file declares 1224 transitions, and 945 of its first 1224 lines name a term
+    # the file declares 1224 transitions, and 945 of these lines name a term with more than one J level
     assert "945 lines of the collision data file name a term and no J value" in log
 
     lower_ids = levelids_of_term["2s2_2p2_3Pe"]  # J = 0, 1, 2 with g = 1, 3, 5
@@ -9193,14 +9193,20 @@ def test_read_coldata_joins_the_split_values_of_p2():
 
 
 def read_small_coldata(
-    tmp_path: Path, monkeypatch, rows: list[str], temperature: float, ion: tuple[int, int] = (15, 2)
+    tmp_path: Path,
+    monkeypatch,
+    rows: list[str],
+    temperature: float,
+    ion: tuple[int, int] = (15, 2),
+    count: int | None = None,
 ) -> tuple[pl.DataFrame, str]:
     """Read a collision data file with three temperatures and the levels A, B and C. Give the frame and the log.
 
     The ion selects the rules of read_coldata(). The default is P II, whose file splits a value in two tokens.
+    The file declares the count of the rows if count is None.
     """
     coldata = (
-        f"{len(rows):d}                               !Number of transitions\n"
+        f"{len(rows) if count is None else count:d}                               !Number of transitions\n"
         "3                               !Number of T values OMEGA tabulated at\n"
         "1.0                             !Scaling factor for OMEGA (non-FILE values).\n"
         "    Transition\\T      0.10D0    1.00D0    10.0D0\n"
@@ -9333,6 +9339,51 @@ def test_read_coldata_takes_only_the_declared_count_of_lines():
         "2s2_2p2_3Pe[1]",
         "2s2_2p2_3Pe[2]",
     }
+
+
+@pytest.mark.parametrize(
+    ("count", "rows", "pairs", "names", "logtext"),
+    [
+        (0, ["A-B"], [], set(), "declares 0 transitions but has 1 line. The reader takes no"),
+        (1, ["A-B", "A-C"], [(0, 1)], {"A", "B"}, "declares 1 transition but has 2 lines. The reader takes only the"),
+        # a blank line is not a row
+        (2, ["A-B", "", "A-C", "B-C"], [(0, 1), (0, 2)], {"A", "B", "C"}, "declares 2 transitions but has 3 lines"),
+        # a header or a keyword after the declared rows has no effect
+        (1, ["A-B", "Transition\\T 0.2 2.0 20.0", "A-C"], [(0, 1)], {"A", "B"}, "has 3 lines"),
+        (1, ["A-B", "2.0 !Scaling factor for OMEGA (non-FILE values)."], [(0, 1)], {"A", "B"}, "has 2 lines"),
+        (1, ["A-B", "0 !Number of transitions", "A-C"], [(0, 1)], {"A", "B"}, "declares 1 transition but has 3 lines"),
+        (1, ["A-B", "5 !Number of transitions", "A-C"], [(0, 1)], {"A", "B"}, "declares 1 transition but has 3 lines"),
+    ],
+)
+def test_collision_readers_take_no_row_after_the_declared_count(
+    tmp_path, monkeypatch, count, rows, pairs, names, logtext
+):
+    """read_coldata() and collision_file_level_names() take the same rows as CMFGEN."""
+    rows = [f"{row}  1.000  0.500  2.000" if re.fullmatch(r"[A-C]-[A-C]", row) else row for row in rows]
+    dfupsilon, log = read_small_coldata(tmp_path, monkeypatch, rows, 1e4, count=count)
+    assert sorted(upsilon_dict(dfupsilon)) == pairs
+    assert logtext in log
+    assert log.count("The collision strengths are the values at") == 1
+    monkeypatch.setattr(readhillierdata, "find_file_check_extension", lambda _filename: tmp_path / "col_data")
+    assert readhillierdata.collision_file_level_names(15, 2) == names
+
+
+def test_collision_readers_take_each_row_of_a_file_with_no_count_line(tmp_path, monkeypatch):
+    """A file with no '!Number of transitions' line gives each of its rows, with a warning."""
+    rows = ["A-B  1.000  0.500  2.000", "A-C  1.000  0.500  2.000"]
+    # a negative count stands for no count line
+    dfupsilon, log = read_small_coldata(tmp_path, monkeypatch, rows, 1e4, count=-1)
+    assert sorted(upsilon_dict(dfupsilon)) == [(0, 1), (0, 2)]
+    assert "has no '!Number of transitions' line" in log
+    monkeypatch.setattr(readhillierdata, "find_file_check_extension", lambda _filename: tmp_path / "col_data")
+    assert readhillierdata.collision_file_level_names(15, 2) == {"A", "B", "C"}
+
+
+def test_read_coldata_rejects_a_second_count_line_between_the_rows(tmp_path, monkeypatch):
+    """A count line inside the declared rows stops the run. It does not end the table without an error."""
+    rows = ["A-B  1.000  0.500  2.000", "0 !Number of transitions", "A-C  1.000  0.500  2.000"]
+    with pytest.raises(ValueError, match="gives 0 values for 0 -> !Number"):
+        read_small_coldata(tmp_path, monkeypatch, rows, 1e4, count=2)
 
 
 @pytest.mark.parametrize(("ion_stage", "otherion"), [(2, "Ne III"), (3, "Ne IV")])
