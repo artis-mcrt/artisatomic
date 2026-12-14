@@ -7,6 +7,7 @@ import functools
 import hashlib
 import importlib
 import io
+import itertools
 import json
 import operator
 import pickle  # ruff: ignore[suspicious-pickle-import]  # the test writes a pandas HDFStore
@@ -1117,8 +1118,10 @@ def test_read_coldata_term_to_j_redistribution():
         return dflevels["g"].to_list(), upsilondict, levelids_of_term, flog.getvalue()
 
     gvalues, upsilondict, levelids_of_term, log = read_ion(8, 3)
-    # every line of the O III file names a term
-    assert "948 lines of the collision data file name a term and no J value" in log
+    assert (
+        "In 945 lines of the collision data file, a name with no J value gives a term with more than one J level."
+        in log
+    )
 
     lower_ids = levelids_of_term["2s2_2p2_3Pe"]  # J = 0, 1, 2 with g = 1, 3, 5
     upper_ids = levelids_of_term["2s_2p3_3Do"]
@@ -1146,11 +1149,11 @@ def test_read_coldata_term_to_j_redistribution():
     _, upsilondict_fe2, _, log = read_ion(26, 2)
     assert sum(1 for v in upsilondict_fe2.values() if v > 0.0) == 10601
     assert upsilondict_fe2[0, 1] == pytest.approx(3.23)
-    assert "name a term and no J value" not in log
+    assert "a term with more than one J level" not in log
 
     # the O II level list has levels with no J, but its collision data file names each level with its J
     _, _, _, log = read_ion(8, 2)
-    assert "name a term and no J value" not in log
+    assert "a term with more than one J level" not in log
 
 
 def test_add_level_ids_forbidden_rejects_an_unknown_level_id():
@@ -9497,15 +9500,23 @@ def test_read_coldata_joins_the_split_values_of_p2():
 
 
 def read_small_coldata(
-    tmp_path: Path, monkeypatch, rows: list[str], temperature: float, ion: tuple[int, int] = (15, 2)
+    tmp_path: Path,
+    monkeypatch,
+    rows: list[str],
+    temperature: float,
+    ion: tuple[int, int] = (15, 2),
+    count: int | None = None,
 ) -> tuple[pl.DataFrame, str]:
     """Read a collision data file with three temperatures and the levels A, B and C. Give the frame and the log.
 
     The ion selects the rules of read_coldata(). The default is P II, whose file splits a value in two tokens.
+    The file declares the count of the rows if count is None. It has no count line if count is negative.
     """
+    if count is None:
+        count = len(rows)
     coldata = (
-        f"{len(rows):d}                               !Number of transitions\n"
-        "3                               !Number of T values OMEGA tabulated at\n"
+        (f"{count:d}                               !Number of transitions\n" if count >= 0 else "")
+        + "3                               !Number of T values OMEGA tabulated at\n"
         "1.0                             !Scaling factor for OMEGA (non-FILE values).\n"
         "    Transition\\T      0.10D0    1.00D0    10.0D0\n"
     ) + "".join(f"{row}\n" for row in rows)
@@ -9616,6 +9627,98 @@ def test_read_coldata_takes_no_value_from_a_file_that_declares_no_transitions():
     dfupsilon = readhillierdata.read_coldata(27, 1, dflevels, phixs_args(), flog)
     assert dfupsilon.is_empty()
     assert any("declares 0 transitions but has 6 lines" in line for line in flog.comments["transitiondata"])
+    assert not any("values at" in line for line in flog.comments["transitiondata"])
+
+
+def test_read_coldata_says_that_a_file_with_no_transitions_gives_no_value(tmp_path, monkeypatch):
+    """A file that declares 0 transitions and has no rows gives a comment, and no temperature of the values."""
+    dfupsilon, log = read_small_coldata(tmp_path, monkeypatch, [], 1e4)
+    assert dfupsilon.is_empty()
+    assert "The collision data file declares 0 transitions and gives no collision strength." in log
+    assert "values at" not in log
+    assert "gives these temperatures" not in log
+
+
+def test_collision_readers_take_all_lines_of_the_c1_file():
+    """The C I collision file declares 3 transitions and gives 7 lines. CMFGEN reads only the first 3 lines."""
+    cmfgen_corpus_or_skip()
+    flog = IonLog(io.StringIO(), {"adata": [], "transitiondata": [], "phixsdata": []})
+    _, dflevels, _ = readhillierdata.read_levels_and_transitions_from_file(6, 1, flog)
+    upsilondict = upsilon_dict(readhillierdata.read_coldata(6, 1, dflevels, phixs_args(), flog))
+    # the levels 0 to 5 are 3Pe[0], 3Pe[1], 3Pe[2], 1De[2], 1Se[0] and 5So[2]
+    pairs_with_value = {pair for pair, upsilon in upsilondict.items() if upsilon > 0.0}
+    assert pairs_with_value == {*itertools.combinations(range(5), 2), (0, 5), (1, 5), (2, 5)}
+    warning = (
+        "WARNING: The collision data file declares 3 transitions but has 7 lines. The reader takes all 7 lines, because"
+        " the declared count is out of date. CMFGEN takes only the first 3 lines."
+    )
+    assert warning in flog.comments["transitiondata"]
+    assert readhillierdata.collision_file_level_names(6, 1) == {
+        "2s2_2p2_3Pe[0]",
+        "2s2_2p2_3Pe[1]",
+        "2s2_2p2_3Pe[2]",
+        "2s2_2p2_3Pe",
+        "2s2_2p2_1De",
+        "2s2_2p2_1Se",
+        "2s_2p3_5So",
+    }
+
+
+@pytest.mark.parametrize(
+    ("count", "rows", "pairs", "names", "logtext"),
+    [
+        (0, ["A-B"], [], set(), "declares 0 transitions but has 1 line. The reader takes no"),
+        (1, ["A-B", "A-C"], [(0, 1)], {"A", "B"}, "declares 1 transition but has 2 lines. The reader takes only the"),
+        # a blank line is not a row
+        (2, ["A-B", "", "A-C", "B-C"], [(0, 1), (0, 2)], {"A", "B", "C"}, "declares 2 transitions but has 3 lines"),
+        # a header or a keyword after the declared rows has no effect
+        (1, ["A-B", "Transition\\T 0.2 2.0 20.0", "A-C"], [(0, 1)], {"A", "B"}, "has 3 lines"),
+        (1, ["A-B", "2.0 !Scaling factor for OMEGA (non-FILE values)."], [(0, 1)], {"A", "B"}, "has 2 lines"),
+        (1, ["A-B", "0 !Number of transitions", "A-C"], [(0, 1)], {"A", "B"}, "declares 1 transition but has 3 lines"),
+        (1, ["A-B", "5 !Number of transitions", "A-C"], [(0, 1)], {"A", "B"}, "declares 1 transition but has 3 lines"),
+    ],
+)
+def test_collision_readers_take_no_row_after_the_declared_count(
+    tmp_path, monkeypatch, count, rows, pairs, names, logtext
+):
+    """read_coldata() and collision_file_level_names() take the same rows as CMFGEN."""
+    rows = [f"{row}  1.000  0.500  2.000" if re.fullmatch(r"[A-C]-[A-C]", row) else row for row in rows]
+    dfupsilon, log = read_small_coldata(tmp_path, monkeypatch, rows, 1e4, count=count)
+    assert sorted(upsilon_dict(dfupsilon)) == pairs
+    assert logtext in log
+    assert log.count("The collision strengths are the values at") == (0 if count == 0 else 1)
+    monkeypatch.setattr(readhillierdata, "find_file_check_extension", lambda _filename: tmp_path / "col_data")
+    assert readhillierdata.collision_file_level_names(15, 2) == names
+
+
+def test_collision_readers_take_each_row_of_a_file_with_no_count_line(tmp_path, monkeypatch):
+    """A file with no '!Number of transitions' line gives each of its rows, with a warning."""
+    rows = ["A-B  1.000  0.500  2.000", "A-C  1.000  0.500  2.000"]
+    dfupsilon, log = read_small_coldata(tmp_path, monkeypatch, rows, 1e4, count=-1)
+    assert sorted(upsilon_dict(dfupsilon)) == [(0, 1), (0, 2)]
+    assert "has no '!Number of transitions' line" in log
+    monkeypatch.setattr(readhillierdata, "find_file_check_extension", lambda _filename: tmp_path / "col_data")
+    assert readhillierdata.collision_file_level_names(15, 2) == {"A", "B", "C"}
+
+
+def test_read_coldata_rejects_a_second_count_line_between_the_rows(tmp_path, monkeypatch):
+    """A count line inside the declared rows stops the run. It does not end the table without an error."""
+    rows = ["A-B  1.000  0.500  2.000", "0 !Number of transitions", "A-C  1.000  0.500  2.000"]
+    with pytest.raises(ValueError, match="gives 0 values for 0 -> !Number"):
+        read_small_coldata(tmp_path, monkeypatch, rows, 1e4, count=2)
+
+
+@pytest.mark.parametrize(("ion_stage", "otherion"), [(2, "Ne III"), (3, "Ne IV")])
+def test_read_coldata_names_the_ion_of_the_fluorine_collision_file(ion_stage, otherion):
+    """The reader reads no collision data file for F II and F III, and the comment names the ion of the CMFGEN file."""
+    flog = IonLog(io.StringIO(), {"adata": [], "transitiondata": [], "phixsdata": []})
+    dfupsilon = readhillierdata.read_coldata(9, ion_stage, pl.DataFrame(), phixs_args(), flog)
+    assert dfupsilon.is_empty()
+    comment = (
+        "The reader reads no collision data file for this ion. The collision data file of CMFGEN for this ion holds"
+        f" the values of {otherion}."
+    )
+    assert flog.comments["transitiondata"] == [comment]
 
 
 def test_read_levels_keeps_a_level_that_only_the_collision_file_names():
