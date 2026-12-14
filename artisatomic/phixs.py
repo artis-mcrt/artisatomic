@@ -368,6 +368,11 @@ def reduce_phixs_tables_worker(
         row = int(invalid[0])
         msg = f"A source cross section is not finite and non-negative at row {row + 1}: {sigmas[row]}.{labeltext}{keytext}"
         raise ValueError(msg)
+    invalid = np.flatnonzero(~np.isfinite(energies))
+    if invalid.size:
+        row = int(invalid[0])
+        msg = f"A source energy is not finite at row {row + 1}: {energies[row]}.{labeltext}{keytext}"
+        raise ValueError(msg)
     # A zero threshold means that the level has no cross section.
     if threshold == 0.0:
         return np.zeros(npoints)

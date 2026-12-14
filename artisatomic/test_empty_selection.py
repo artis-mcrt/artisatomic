@@ -9,16 +9,31 @@ from artisatomic import readadasdata
 
 
 @pytest.mark.parametrize("selection", [[], [[26, []]], [[26, []], [27, []]]])
-def test_reject_selection_without_ions(tmp_path, monkeypatch, selection):
-    """The command rejects a selection with no ion before it creates the output folder."""
+def test_reject_selection_without_ions(tmp_path, monkeypatch, capsys, selection):
+    """The command rejects a selection with no ion before it creates the output folder, with one line and status 2."""
     monkeypatch.chdir(tmp_path)
     # main() moves the files of atomic-data-qub of the repository, which a test must not do
     monkeypatch.setattr(readadasdata, "rename_old_adas_directory", lambda: None)
     (tmp_path / "artisatomicionhandlers.json").write_text(json.dumps(selection), encoding="utf-8")
     monkeypatch.setattr("sys.argv", ["makeartisatomicfiles"])
-    with pytest.raises(ValueError, match="No ions selected"):
+    with pytest.raises(SystemExit) as exit_info:
         cli.main()
+    assert exit_info.value.code == 2
+    assert "No ions selected" in capsys.readouterr().err
     assert not (tmp_path / "artis_files").exists()
+
+
+def test_report_a_file_at_the_output_folder_path_with_no_traceback(tmp_path, monkeypatch, capsys):
+    """A file with the name of the output folder is an error of the input, as a bad option is."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(readadasdata, "rename_old_adas_directory", lambda: None)
+    (tmp_path / "artisatomicionhandlers.json").write_text(json.dumps([[34, [[5, "gsnist"]]]]), encoding="utf-8")
+    (tmp_path / "artis_files").write_text("", encoding="utf-8")
+    monkeypatch.setattr("sys.argv", ["makeartisatomicfiles", "--nophixs"])
+    with pytest.raises(SystemExit) as exit_info:
+        cli.main()
+    assert exit_info.value.code == 2
+    assert "artis_files" in capsys.readouterr().err
 
 
 def test_keep_empty_element_beside_selected_ion(tmp_path, monkeypatch):
