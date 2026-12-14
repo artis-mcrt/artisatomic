@@ -967,7 +967,7 @@ def get_level_valence_n(levelname: str, nelectrons: int | None = None) -> int | 
     label = levelname.split(",", maxsplit=1)[0]
     configurationwords, _ = label_words(label)
     core = max(corecount for corecount in noble_gas_cores if corecount < nelectrons)
-    countsonly = [re.fullmatch(r"(?:[spdfgh]\d*)+", word.rstrip("*'")) for word in configurationwords]
+    countsonly = [re.fullmatch(r"(?:[spdfgh]\d*)+", word.rstrip("*'\"")) for word in configurationwords]
     if configurationwords and all(countsonly):
         orbitals = [orbital for word in configurationwords for orbital in re.findall(r"([spdfgh])(\d*)", word)]
         counts = [int(digits) if digits else 1 for _, digits in orbitals]
@@ -1030,7 +1030,7 @@ def label_valence_letter(levelname: str) -> str | None:
         return None
     if part.endswith(")") and "(" in part:
         part = part[: part.rfind("(")]
-    letters = re.findall(r"[spdfgh]", part.rstrip("*'"))
+    letters = re.findall(r"[spdfgh]", part.rstrip("*'\""))
     return letters[-1] if letters else None
 
 
@@ -1042,7 +1042,7 @@ def label_valence_n(levelname: str) -> int | None:
 
     if part.endswith(")") and "(" in part:
         part = part[: part.rfind("(")]
-    part = part.rstrip("*'")
+    part = part.rstrip("*'\"")
     if not part:
         return None
 
