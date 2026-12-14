@@ -157,13 +157,15 @@ def test_each_option_has_a_form_with_one_dash_and_with_two_dashes(onedash, twoda
             assert dashes == {1, 2}, action.option_strings
 
 
-def test_cmfgen_selection_with_no_data_folder_names_the_setup_script(tmp_path, monkeypatch):
+def test_cmfgen_selection_with_no_data_folder_names_the_setup_script(tmp_path, monkeypatch, capsys):
     """The run stops before it makes the output folder, and the message gives the download step."""
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(readhillierdata, "hillier_datadir", tmp_path / "atomic-data-hillier")
     (tmp_path / inputhandlersfile).write_text(json.dumps([[8, [[1, "cmfgen"], [2, "cmfgen"]]]]), encoding="utf-8")
-    with pytest.raises(FileNotFoundError, match=r"setup_cmfgen_data\.sh"):
+    with pytest.raises(SystemExit) as exit_info:
         run_main(monkeypatch)
+    assert exit_info.value.code == 2
+    assert "setup_cmfgen_data.sh" in capsys.readouterr().err
     assert not (tmp_path / "artis_files").exists()
 
 
@@ -227,14 +229,16 @@ def test_cmfgen_data_needed(ion_handlers, options, needed):
     assert cli.cmfgen_data_needed(ion_handlers, args) is needed
 
 
-def test_kurucz_selection_with_no_data_folder_stops_before_the_output_folder(tmp_path, monkeypatch):
+def test_kurucz_selection_with_no_data_folder_stops_before_the_output_folder(tmp_path, monkeypatch, capsys):
     """The hydrogenic estimate of Sr I reads the CMFGEN hydrogen tables, so the check comes before the read."""
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(readhillierdata, "hillier_datadir", tmp_path / "atomic-data-hillier")
     handlersfile = tmp_path / "sr.json"
     handlersfile.write_text(json.dumps([[38, [[1, "kurucz"], [2, "kurucz"]]]]), encoding="utf-8")
-    with pytest.raises(FileNotFoundError, match=r"setup_cmfgen_data\.sh"):
+    with pytest.raises(SystemExit) as exit_info:
         run_main(monkeypatch, "-ionhandlersfile", str(handlersfile))
+    assert exit_info.value.code == 2
+    assert "setup_cmfgen_data.sh" in capsys.readouterr().err
     assert not (tmp_path / "artis_files").exists()
 
 
