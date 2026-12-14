@@ -310,10 +310,10 @@ def main():
             " reads the CHIANTI file of total recombination rates (.trparams) of the ion, if the folder of the"
             " environment variable XUVTOP has one. Each other ion takes the sum of the radiative and the"
             " dielectronic rate of ChiantiPy, which needs the chianti extra (uv sync --frozen --extra chianti)."
-            " The program prints the source of each ion in recombrates.txt. recombrates.txt has no rates for an"
-            " ion with an atomic number above 30 and no Nahar file, and ARTIS uses its own rates for it. The"
-            " same applies to an ion for which CHIANTI has no radiative recombination parameters and no"
-            " .trparams file."
+            " For each ion in recombrates.txt, the program prints the source in the terminal. recombrates.txt"
+            " has no rates for an ion with an atomic number above 30 and no Nahar file, and ARTIS uses its own"
+            " rates for it. The same applies to an ion for which CHIANTI has no radiative recombination"
+            " parameters and no .trparams file."
         ),
     )
     # the same default as makeartisatomicfiles, relative to the working directory, so the two

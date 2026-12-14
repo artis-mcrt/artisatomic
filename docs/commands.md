@@ -48,8 +48,8 @@ sorted order and gives a warning.
 
 An ion with no Nahar file and an atomic number of 30 or less takes its rates from the CHIANTI
 database. The CHIANTI database is a different download. The environment variable `XUVTOP` gives the
-folder of the database to the command and to ChiantiPy. The command prints the source of each ion
-in recombrates.txt, and the count of the ions from each source.
+folder of the database to the command and to ChiantiPy. For each ion in recombrates.txt, the
+command prints the source in the terminal. It also prints the count of the ions from each source.
 
 CHIANTI has a file of total recombination rates (`.trparams`) for some ions. The name of the file
 is the ion before the recombination. For example, `fe_3.trparams` holds the rates of the

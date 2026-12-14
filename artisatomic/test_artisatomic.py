@@ -8133,8 +8133,8 @@ def run_makerecombratefile(tmp_path: Path, monkeypatch, ch: type | None, uppermo
 def test_makerecombratefile_takes_the_trparams_rates_in_place_of_the_chiantipy_sum(tmp_path, monkeypatch, capsys):
     """An ion with a .trparams file takes the total rates of that file, as the CHIANTI routine recomb_rate.pro does.
 
-    The order of the sources is the Nahar file, the .trparams file, and the sum of ChiantiPy. The
-    command prints the source of each ion in recombrates.txt.
+    The order of the sources is the Nahar file, the .trparams file, and the sum of ChiantiPy. For
+    each ion in recombrates.txt, the command prints the source in the terminal.
     """
     xuvtop = tmp_path / "dbase"
     for ionname in ("fe_2", "fe_3"):
