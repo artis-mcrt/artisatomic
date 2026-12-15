@@ -9692,19 +9692,20 @@ def test_readtanakajpltdata_writes_each_transition_as_permitted(tmp_path, monkey
 def test_readtanakajpltdata_corrects_a_unique_level_assignment(tmp_path, monkeypatch):
     """A row that names a level of almost the same energy as the correct level gets the correct level.
 
-    The numbers are file indices. The file has five rows, and the even ground level 1 has J = 2:
+    The numbers are file indices. The file has six rows, and the even ground level 1 has J = 2:
     - 3 -> 1 names an even level. Level 2 is odd, 0.08 cm^-1 below it, and fits the wavelength: a unique correction.
     - 4 -> 1 names an even level. The odd levels 5 and 6 both fit the wavelength: ambiguous.
     - 7 -> 1 names an even level with no other level near it: unresolved. The odd level 9 fits with level 7 in
-      place of level 1, but it is 48393 cm^-1 from level 1, which is more than the limit.
+      place of level 1. It is 48393 cm^-1 from level 1, which is more than the limit.
     - 8 -> 1 obeys the rules.
     - 8 -> 2 names two odd levels. Level 3 is even, 0.08 cm^-1 above level 2, and fits: a new lower level.
+    - 10 -> 1 names an even level. Level 8 is the one candidate, but row 8 -> 1 has that pair: no new level.
     """
     lines = [
         "# Japan-Lithuania Opacity Database for Kilonova (version 2.1)",
         "# Gd II ",
         "# 64 2 ",
-        "# 9 5 ",
+        "# 10 6 ",
         "#  ",
         "# IP = 12.090 ",
         "# Energy levels ",
@@ -9718,6 +9719,7 @@ def test_readtanakajpltdata_corrects_a_unique_level_assignment(tmp_path, monkeyp
         "      7   9.0  even  3.0000000e+00          4f7_5d1_6s1    g",
         "      8   5.0   odd  2.0000000e+00          4f7_5d1_6s1    h",
         "      9   9.0   odd  6.0000000e+00          4f7_5d1_6s1    i",
+        "     10   3.0  even  2.0000100e+00          4f7_5d1_6s1    j",
         "# Transitions ",
         "# num_u   num_l   wavelength(nm)     g_u*A      log(g_l*f)",
         "      3       1      1239.842     3.000e+06        -3.000 ",
@@ -9725,6 +9727,7 @@ def test_readtanakajpltdata_corrects_a_unique_level_assignment(tmp_path, monkeyp
         "      7       1       413.281     9.000e+06        -3.000 ",
         "      8       1       619.921     5.000e+06        -3.000 ",
         "      8       2      1239.854     4.000e+06        -3.000 ",
+        "     10       1       619.921     6.000e+06        -3.000 ",
     ]
     (tmp_path / "64_2.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
     monkeypatch.setattr(readtanakajpltdata, "jpltpath", tmp_path)
@@ -9732,13 +9735,13 @@ def test_readtanakajpltdata_corrects_a_unique_level_assignment(tmp_path, monkeyp
     with contextlib.redirect_stdout(io.StringIO()):
         _, dflevels, dftransitions = readtanakajpltdata.read_levels_and_transitions(64, 2, flog)
 
-    assert dftransitions.select("lowerlevel", "upperlevel").rows() == [(0, 1), (0, 3), (0, 6), (0, 7), (2, 7)]
+    assert dftransitions.select("lowerlevel", "upperlevel").rows() == [(0, 1), (0, 3), (0, 6), (0, 7), (2, 7), (0, 9)]
     # the file gives g_u*A with the weight 3 of the named upper level, and not with the weight 5 of the new level
-    assert dftransitions["A"].to_list() == pytest.approx([3e6 / 3, 3e6 / 3, 9e6 / 9, 5e6 / 5, 4e6 / 5])
-    assert dftransitions["forbidden"].to_list() == [False] * 5
+    assert dftransitions["A"].to_list() == pytest.approx([3e6 / 3, 3e6 / 3, 9e6 / 9, 5e6 / 5, 4e6 / 5, 6e6 / 3])
+    assert dftransitions["forbidden"].to_list() == [False] * 6
     comments = "\n".join(flog.comments["transitiondata"])
     assert (
-        "4 of 5 transitions name two levels that break the parity rule or the delta J rule of an electric dipole"
+        "5 of 6 transitions name two levels that break the parity rule or the delta J rule of an electric dipole"
         " transition. A candidate is a level within 1 cm^-1 of a named level that gives a pair that obeys the rules"
         " and fits the wavelength. For 2 of these transitions, exactly one candidate exists, at most 0.081 cm^-1 from"
         " the level that it replaces, and the reader takes that level. The first is the transition 3 -> 1 at"
@@ -9749,8 +9752,12 @@ def test_readtanakajpltdata_corrects_a_unique_level_assignment(tmp_path, monkeyp
         "The reader divides g_u*A by the weight of the named upper level, also for a transition with a new upper"
         " level." in comments
     )
-    assert "WARNING: 2 of 5 transitions break the parity rule or the delta J rule" in comments
-    assert dflevels.height == 9
+    assert (
+        "For 1 transition, the one candidate gives the level pair of another transition. Such a transition keeps its"
+        " two levels, because ARTIS adds the A values of two transitions of one level pair." in comments
+    )
+    assert "WARNING: 3 of 6 transitions break the parity rule or the delta J rule" in comments
+    assert dflevels.height == 10
 
 
 def test_readtanakajpltdata_corrects_a_level_on_the_other_side_of_its_partner(tmp_path, monkeypatch):
@@ -9835,7 +9842,7 @@ def test_satisfies_e1_rules_takes_python_numbers(parity_a, j_a, parity_b, j_b, e
 
 @pytest.mark.parametrize(
     ("atomic_number", "counts"),
-    [(64, (54377, 1383763, 53716, 78, 583, 8)), (60, (51911, 2927978, 51618, 83, 210, 3))],
+    [(64, (54377, 1383763, 53712, 78, 583, 4, 8)), (60, (51911, 2927978, 51618, 83, 210, 0, 3))],
 )
 def test_readtanakajpltdata_corrects_the_level_assignments_of_gd2_and_nd2(atomic_number, counts, monkeypatch):
     """The full Gd II and Nd II files: the count of rows that break a rule, and the counts of each result."""
@@ -9843,7 +9850,7 @@ def test_readtanakajpltdata_corrects_the_level_assignments_of_gd2_and_nd2(atomic
     if find_file_check_extension(datapath / f"{atomic_number}_2.txt") is None:
         pytest.skip("the JPLT data_v2.1 files are not present")
     monkeypatch.setattr(readtanakajpltdata, "jpltpath", datapath)
-    nbreaks, ntransitions, ncorrected, nambiguous, nunresolved, nmisfit = counts
+    nbreaks, ntransitions, ncorrected, nambiguous, nunresolved, npairhasrow, nmisfit = counts
     flog = IonLog(io.StringIO(), {"adata": [], "transitiondata": []})
     with contextlib.redirect_stdout(io.StringIO()):
         _, dflevels, dftransitions = readtanakajpltdata.read_levels_and_transitions(atomic_number, 2, flog)
@@ -9860,8 +9867,13 @@ def test_readtanakajpltdata_corrects_the_level_assignments_of_gd2_and_nd2(atomic
     lower = dftransitions["lowerlevel"].to_numpy()
     upper = dftransitions["upperlevel"].to_numpy()
     obeys = readtanakajpltdata.satisfies_e1_rules(parity[lower], jvalues[lower], parity[upper], jvalues[upper])
-    assert int((~obeys).sum()) == nbreaks - ncorrected == nambiguous + nunresolved
-    assert f"WARNING: {nambiguous + nunresolved} of {ntransitions} transitions break the parity rule" in comments
+    nremaining = nambiguous + nunresolved + npairhasrow
+    assert int((~obeys).sum()) == nbreaks - ncorrected == nremaining
+    assert f"WARNING: {nremaining} of {ntransitions} transitions break the parity rule" in comments
+    if npairhasrow:
+        assert f"For {npairhasrow} transitions, the one candidate gives the level pair of another" in comments
+    else:
+        assert "the level pair of another transition" not in comments
     if atomic_number == 64:
         # the comment block gives file indices, and parity takes level ids, which are one less
         assert "The first is the transition 2884 -> 4 at 136.866 nm, which is now 2883 -> 4." in comments

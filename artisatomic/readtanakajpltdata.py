@@ -326,6 +326,10 @@ def correct_level_assignments(dftransitions: pl.DataFrame, dflevels: pl.DataFram
     The named level and the correct level are near, so the wavelength often fits the named pair
     also. The selection rules then decide. The function examines only the rows that break a rule.
 
+    The function does not take a candidate whose pair is the pair of a row that obeys the rules.
+    ARTIS adds the A values of two rows of one level pair. In data_v2.1, 13 rows have such a
+    candidate, and g_l*f shows for 10 of them that the two rows do not belong to one pair.
+
     The caller computes A before this step, from the weight of the upper level that the file
     names. In 99.99% of the rows with a new upper level, g_l*f and g_u*A differ by the ratio of
     the new weight to the named weight. In 99.8% of the rows with a new lower level, they agree.
@@ -376,32 +380,42 @@ def correct_level_assignments(dftransitions: pl.DataFrame, dflevels: pl.DataFram
             )
         return sorted(found)
 
+    pairkeys = np.minimum(first, second) * energy.size + np.maximum(first, second)
+    obeyingpairs = np.unique(pairkeys[obeys])
+
     ncorrected = 0
     nambiguous = 0
+    npairhasrow = 0
     # the caller drops a row that names one level two times and gets no new level
     nsamelevel = 0
     largestdistance = 0.0
     firstcorrection = ""
     for row in breaks.tolist():
         levelfirst, levelsecond = int(first[row]), int(second[row])
-        newfirst = fitting_levels(levelsecond, wavenumber[row], tolerance[row], levelfirst)
+        newpairs = [
+            (level, levelsecond) for level in fitting_levels(levelsecond, wavenumber[row], tolerance[row], levelfirst)
+        ]
         # in a row that names one level two times, the second slot gives the same pairs as the first
-        newsecond: list[int] = []
         if levelfirst != levelsecond:
-            newsecond = fitting_levels(levelfirst, wavenumber[row], tolerance[row], levelsecond)
-        ncandidates = len(newfirst) + len(newsecond)
-        if ncandidates != 1:
+            newpairs += [
+                (levelfirst, level)
+                for level in fitting_levels(levelfirst, wavenumber[row], tolerance[row], levelsecond)
+            ]
+        pairhasrow = False
+        if len(newpairs) == 1:
+            key = min(newpairs[0]) * energy.size + max(newpairs[0])
+            position = int(np.searchsorted(obeyingpairs, key))
+            pairhasrow = position < obeyingpairs.size and obeyingpairs[position] == key
+        if len(newpairs) != 1 or pairhasrow:
             if levelfirst == levelsecond:
                 nsamelevel += 1
-            elif ncandidates > 1:
+            elif len(newpairs) > 1:
                 nambiguous += 1
+            elif pairhasrow:
+                npairhasrow += 1
             continue
-        if newfirst:
-            distance = abs(energy[newfirst[0]] - energy[levelfirst])
-            first[row] = newfirst[0]
-        else:
-            distance = abs(energy[newsecond[0]] - energy[levelsecond])
-            second[row] = newsecond[0]
+        first[row], second[row] = newpairs[0]
+        distance = max(abs(energy[first[row]] - energy[levelfirst]), abs(energy[second[row]] - energy[levelsecond]))
         if not firstcorrection:
             firstcorrection = (
                 f" The first is the transition {levelfirst + 1} -> {levelsecond + 1} at {wavelength_nm[row]:.3f} nm,"
@@ -410,7 +424,7 @@ def correct_level_assignments(dftransitions: pl.DataFrame, dflevels: pl.DataFram
         ncorrected += 1
         largestdistance = max(largestdistance, float(distance))
 
-    nunresolved = breaks.size - ncorrected - nambiguous - nsamelevel
+    nunresolved = breaks.size - ncorrected - nambiguous - npairhasrow - nsamelevel
     text = (
         f"{breaks.size:d} of {dftransitions.height:d} transitions name two levels that break the parity rule or the"
         " delta J rule of an electric dipole transition. A candidate is a level within"
@@ -434,6 +448,14 @@ def correct_level_assignments(dftransitions: pl.DataFrame, dflevels: pl.DataFram
             " new level."
         )
     log_comment(flog, ("transitiondata",), text)
+    if npairhasrow:
+        log_comment(
+            flog,
+            ("transitiondata",),
+            f"For {count_text(npairhasrow, 'transition')}, the one candidate gives the level pair of another transition."
+            " Such a transition keeps its two levels, because ARTIS adds the A values of two transitions of one level"
+            " pair.",
+        )
     if ncorrected:
         log_comment(
             flog,
