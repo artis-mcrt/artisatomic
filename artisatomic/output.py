@@ -1094,7 +1094,7 @@ def write_phixs_data(
 
     # Only for a ground state that the writer writes. The writer skips a level with no targets on
     # purpose, and that is not an error. An example is match_hydrogenic_phixs, which does this
-    # for a ground state at or above the ionisation energy.
+    # for an excited level at or above the ionisation energy.
     if 0 in levelids_to_write and photoionization_crosssections[0][0] == 0.0:
         msg = f"Z={atomic_number} ion_stage={ion_stage} ground state has zero photoionisation cross section"
         log_and_print(flog, f"ERROR: {msg}")
