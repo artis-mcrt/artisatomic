@@ -36,7 +36,7 @@ adata.txt, transitiondata.txt and phixsdata_v2.txt have a comment block before t
 
 A comment block does not repeat a number of the header line of the ion, for example the count of levels or the ionisation energy.
 
-In `phixsdata_v2.txt`, only ions with a cross section table have a comment block. The comment blocks contain ASCII characters only.
+In `phixsdata_v2.txt`, only ions with a cross section table have a comment block. If the hydrogenic estimate gives no table to an ion below the top ion, the comment block of that ion in `adata.txt` gives the reason. The comment blocks contain ASCII characters only.
 
 artisatomic writes only numbers in `compositiondata.txt` for compatibility with older ARTIS releases.
 ARTIS v2026.11.9 accepts both comment lines and comments after data in this file. [ARTIS reader change](https://github.com/artis-mcrt/artis/pull/616)
