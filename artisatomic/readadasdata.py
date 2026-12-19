@@ -1018,7 +1018,12 @@ def read_co2_phixs_channels(atomic_number, ion_stage, args, flog) -> PhixsChanne
 
     Each file has the photon energy and one column for each target state of photo_input. The
     function reads each column. phixs.resolve_phixs_channels() gives each channel its level of
-    Co III, and then applies the cut of the weak targets.
+    Co III. It then gives the table and the fractions of each level, and applies the cut of the
+    weak targets.
+
+    The threshold of a target channel is the first energy of its column with a cross section, as in
+    the downsample. ARTIS takes the threshold of a target from the level energies, which are 1 to 3%
+    higher. With those thresholds, a fraction is different by about 0.001 at the default temperature.
     """
     log_comment(
         flog,
@@ -1114,7 +1119,14 @@ def read_co2_phixs_channels(atomic_number, ion_stage, args, flog) -> PhixsChanne
             interpolation=args.phixsinterpolation,
             label=f"{ion_label(atomic_number, ion_stage)} QUB level id {lowerlevelid}",
         )
-    return PhixsChannels(quantumnumbers, reducedtables, thresholds_ryd)
+    return PhixsChannels(
+        quantumnumbers,
+        reducedtables,
+        thresholds_ryd,
+        args.optimaltemperature,
+        args.phixsnuincrement,
+        args.phixsinterpolation,
+    )
 
 
 def _fill_co3_phixs(

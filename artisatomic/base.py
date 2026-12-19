@@ -178,6 +178,11 @@ class PhixsChannels(t.NamedTuple):
     # level id of the lower ion -> index of the target channel -> threshold energy in Rydberg. The
     # difference of two thresholds of one level is the difference of the two target energies.
     thresholds_ryd: dict[int, dict[int, float]]
+    # The options of the downsample that made the reduced tables. The weights of
+    # phixs.combine_phixs_routes_by_rate() are correct only with the same options.
+    optimaltemperature: float
+    phixsnuincrement: float
+    interpolation: t.Literal["linear", "classic"]
 
 
 class PhixsData(t.NamedTuple):
