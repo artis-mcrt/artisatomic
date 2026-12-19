@@ -887,13 +887,8 @@ def read_cmfgen_qubphixs_photoionizations(atomic_number, ion_stage, dfenergyleve
         log_source(flog, ("phixsdata",), "the cross sections", qub_cobalt_phixs_description)
         channels = read_co2_phixs_channels(atomic_number, ion_stage, args, flog)
         levelcount = dfenergylevels.height
-        # zeros and empty lists until resolve_phixs_channels() fills them, after the run reads Co III
-        return PhixsData(
-            np.zeros((levelcount, args.nphixspoints)),
-            np.full(levelcount, np.nan),
-            targetfractions=[[] for _ in range(levelcount)],
-            channels=channels,
-        )
+        # zeros and no targets until resolve_phixs_channels() fills them, after the run reads Co III
+        return PhixsData(np.zeros((levelcount, args.nphixspoints)), np.full(levelcount, np.nan), channels=channels)
     return readhillierdata.read_phixs_tables(atomic_number, ion_stage, dfenergylevels, args, flog)
 
 
@@ -1273,9 +1268,8 @@ def _fill_co3_phixs(
         "The reader holds one cross section table for the ground quartet of Co III. Each higher level gets a table"
         " of zeros.",
     )
-    # unlike the Co II branch above, every level deliberately gets a phixs entry. The ground
-    # quartet gets the tabulated cross section, and the higher levels get an explicit
-    # all-zero table.
+    # every level deliberately gets a phixs entry. The ground quartet gets the tabulated cross
+    # section, and the higher levels get an explicit all-zero table.
     for levelid in range(levelcount):
         photoionization_targetfractions[levelid] = [(0, 1.0)]  # the upper ion's ground state
         if levelid < 4:

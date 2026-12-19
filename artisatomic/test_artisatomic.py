@@ -795,26 +795,23 @@ def test_write_output_files_rejects_unresolved_targetfractions(tmp_path):
     with pytest.raises(ValueError, match="call resolve_photoion_targetfractions"):
         write_output_files(26, [lower, make_iondata(2, is_top_ion=True)], tmpargs)
 
-    # An ion with target channels has zero cross sections and an empty target list for each level
-    # until the resolve pass fills them.
+    # an ion with target channels has zero cross sections and no targets until the resolve pass fills them
     channelfolder = tmp_path / "channels"
     channelfolder.mkdir()
-    channelion = make_iondata(1, is_top_ion=False, targetfractions=[[]])
+    channelion = make_iondata(1, is_top_ion=False)
     channelion.photoionization_crosssections = np.zeros((1, 100))
     channelion.photoion_channels = make_phixs_channels([(4, 3, 9, 0)], {0: {0: np.ones(100)}}, {0: {0: 1.0}})
-    with pytest.raises(
-        ValueError, match="target channels with no target levels: call resolve_photoion_targetfractions"
-    ):
+    with pytest.raises(ValueError, match="call resolve_photoion_targetfractions"):
         write_output_files(
             26, [channelion, make_iondata(2, is_top_ion=True)], phixs_args(output_folder=str(channelfolder))
         )
 
 
-def test_resolve_photoion_targetfractions_fills_and_clears_the_target_channels(tmp_path: Path):
-    """The resolve pass fills the cross sections and the targets from the target channels, and then clears them."""
+def test_resolve_photoion_targetfractions_fills_the_ion_from_the_target_channels(tmp_path: Path):
+    """The resolve pass fills the cross sections and the targets from the target channels."""
     from artisatomic.iondata import resolve_photoion_targetfractions
 
-    lower = make_iondata(1, is_top_ion=False, targetfractions=[[]])
+    lower = make_iondata(1, is_top_ion=False)
     lower.photoionization_crosssections = np.zeros((1, 3))
     lower.photoion_channels = make_phixs_channels([(4, 3, 9, 0)], {0: {0: np.ones(3)}}, {0: {0: 1.0}})
     upper = make_iondata(2, is_top_ion=True)
@@ -825,7 +822,11 @@ def test_resolve_photoion_targetfractions_fills_and_clears_the_target_channels(t
         resolve_photoion_targetfractions([lower, upper], 27, tmp_path / "log.txt")
     assert lower.photoionization_targetfractions == [[(0, 1.0)]]
     assert lower.photoionization_crosssections.tolist() == [[1.0, 1.0, 1.0]]
-    assert lower.photoion_channels is None
+    # a second pass changes nothing, and the log file gets no second section for the ion
+    with contextlib.redirect_stdout(io.StringIO()):
+        resolve_photoion_targetfractions([lower, upper], 27, tmp_path / "log.txt")
+    assert lower.photoionization_targetfractions == [[(0, 1.0)]]
+    assert (tmp_path / "log.txt").read_text(encoding="utf-8").count("photoionisation targets:") == 1
 
 
 def read_phixs_tables_of_one_level(
@@ -8933,6 +8934,14 @@ def test_find_nahar_file_skips_a_sync_copy(tmp_path, capsys):
     assert not capsys.readouterr().out
 
 
+def write_photo_input(folder: Path, ntargets: int) -> None:
+    """Write a photo_input file of QUB. Each target state has 2S + 1 = 4, L = 3, 2J = 9 and even parity."""
+    targetlines = [f"{index:3d}    4    3   9   0" for index in range(1, ntargets + 1)]
+    (folder / "photo_input").write_text(
+        "\n".join([f"{ntargets} 15 200 ! counts", *targetlines]) + "\n", encoding="utf-8"
+    )
+
+
 def write_qub_co2_phixs_files(folder: Path, level3scale: float) -> None:
     """Write the QUB Co II cross section files 1.gz to 8.gz. The 40 target columns of level 3 have the given scale."""
     import gzip
@@ -8943,9 +8952,7 @@ def write_qub_co2_phixs_files(folder: Path, level3scale: float) -> None:
         rows = (" ".join(f"{value:.6e}" for value in [energy, *[scale / energy] * 40]) for energy in energies)
         with gzip.open(folder / f"{levelnumber}.gz", "wt", encoding="utf-8") as fout:
             fout.write("\n".join(rows) + "\n")
-    # 40 target states with 2S + 1 = 4, L = 3, 2J = 9 and even parity
-    targetlines = [f"{index:3d}    4    3   9   0" for index in range(1, 41)]
-    (folder / "photo_input").write_text("\n".join(["40 15 200 ! counts", *targetlines]) + "\n", encoding="utf-8")
+    write_photo_input(folder, 40)
 
 
 def test_qub_co2_level_with_no_positive_cross_section_gets_no_table(tmp_path, monkeypatch):
@@ -9042,9 +9049,7 @@ def test_qub_co2_targets_keep_their_recombination_integrals(tmp_path, monkeypatc
     for levelnumber in range(1, 9):
         with gzip.open(tmp_path / f"{levelnumber}.gz", "wt", encoding="utf-8") as fout:
             fout.write("\n".join(rows) + "\n")
-    # four target states with 2S + 1 = 4, L = 3, 2J = 9 and even parity
-    targetlines = [f"{index:3d}    4    3   9   0" for index in range(1, 5)]
-    (tmp_path / "photo_input").write_text("\n".join(["4 15 2001 ! counts", *targetlines]) + "\n", encoding="utf-8")
+    write_photo_input(tmp_path, 4)
     monkeypatch.setattr(readadasdata, "tyndall_co3_path", tmp_path)
 
     # the values that the reader reads from the files
@@ -9468,10 +9473,7 @@ def test_qub_co2_column_count_must_equal_the_targets_of_photo_input(tmp_path, mo
     targets have no column.
     """
     write_qub_co2_phixs_files(tmp_path, level3scale=1.0)
-    targetlines = [f"{index:3d}    4    3   9   0" for index in range(1, declared + 1)]
-    (tmp_path / "photo_input").write_text(
-        "\n".join([f"{declared} 15 200 ! counts", *targetlines]) + "\n", encoding="utf-8"
-    )
+    write_photo_input(tmp_path, declared)
     monkeypatch.setattr(readadasdata, "tyndall_co3_path", tmp_path)
     with pytest.raises(
         ValueError, match=rf"1\.gz has 40 target columns, and photo_input declares {declared} target states"

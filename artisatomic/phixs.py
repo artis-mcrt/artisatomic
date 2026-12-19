@@ -440,12 +440,12 @@ def channel_excitation_energies(channels: PhixsChannels) -> dict[int, float]:
     while remaining and linked:
         linked = False
         for thresholds in list(remaining):
-            shared = sorted(channel for channel in thresholds if channel in energies)
-            if not shared:
+            anchor = min((channel for channel in thresholds if channel in energies), default=None)
+            if anchor is None:
                 continue
             remaining.remove(thresholds)
             linked = True
-            offset = energies[shared[0]] - thresholds[shared[0]] * ryd_to_percm
+            offset = energies[anchor] - thresholds[anchor] * ryd_to_percm
             for channel, threshold in thresholds.items():
                 energies.setdefault(channel, threshold * ryd_to_percm + offset)
     lowest = min(energies.values())
@@ -521,15 +521,16 @@ def match_channels_to_levels(channels: PhixsChannels, dfupperlevels: pl.DataFram
     used: set[int] = set()
     for channel, energy in sorted(excitation.items()):
         twosplusone, l, twoj, parity = channels.quantumnumbers[channel]
+        # a level id occurs one time, so the comparison of two candidates never reaches the numbers
         candidates = [
-            (abs(levelenergies[levelid] - energy), levelid)
+            (abs(levelenergies[levelid] - energy), levelid, numbers)
             for levelid, numbers in enumerate(levelnumbers)
             if numbers is not None and levelid not in used and numbers[2:] == (twoj, parity)
         ]
-        if candidates and min(candidates)[0] <= channel_energy_tolerance_percm:
-            _, levelid = min(candidates)
-            levelterm = (levelnumbers[levelid] or (None, None))[:2]
-            sameterm = None if levelterm[0] is None else levelterm == (twosplusone, l)
+        best = min(candidates, default=None)
+        if best is not None and best[0] <= channel_energy_tolerance_percm:
+            _, levelid, numbers = best
+            sameterm = None if numbers[0] is None else numbers[:2] == (twosplusone, l)
             matches[channel] = ChannelMatch(levelid, levelenergies[levelid] - energy, byenergy=True, sameterm=sameterm)
             used.add(levelid)
 
@@ -685,7 +686,7 @@ def resolve_phixs_channels(
         combined = combine_phixs_routes_by_rate(
             routes, channels.optimaltemperature, channels.phixsnuincrement, channels.interpolation
         )
-        if unmatched and matchedtotal < total:
+        if matchedtotal < total:
             log_detail(
                 flog,
                 ("phixsdata",),
