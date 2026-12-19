@@ -1,6 +1,0 @@
-*       @lukeshingles
-# No owner reviews these paths. This lets GitHub approve a version update automatically.
-.github/workflows/**
-pyproject.toml
-**/*.lock
-.pre-commit-config.yaml
