@@ -1,4 +1,4 @@
-38555e03a23594d6a259d6fd8419eb28  adata.txt
-628baa697db7a5044ce19088e9000efc  compositiondata.txt
+d5f8852c0a458fece881f9aa1241713e  adata.txt
+c38e8ca83f5e7e5340ff69e709502777  compositiondata.txt
 ed5eb86514fffb75637c9ae4d666686d  phixsdata_v2.txt
-0ec180bebf4b7d3497d2e6b9e50e79a2  transitiondata.txt
+dbd53e0e816eb7cc3e18ec99136ec40d  transitiondata.txt
