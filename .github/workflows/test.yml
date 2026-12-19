@@ -268,6 +268,11 @@ jobs:
                   md5sum adata.txt compositiondata.txt phixsdata_v2.txt transitiondata.txt
                   md5sum --strict -c ../checksums.txt
 
+            # the pytest job has no JPLT data, so these two tests skip there
+            - name: Test the full Gd II and Nd II files
+              if: matrix.testname == 'jplt'
+              run: uv run coverage run -p -m pytest artisatomic/test_artisatomic.py -k gd2_and_nd2
+
             # after the checksum, so an artifact-service failure cannot fail the leg before the
             # assertion this job exists for has run
             - name: Upload coverage data
