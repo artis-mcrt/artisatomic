@@ -34,6 +34,7 @@ from artisatomic.base import add_handlers_if_not_set
 from artisatomic.base import converted_parquet_path
 from artisatomic.base import drop_transitions_of_levels
 from artisatomic.base import empty_transitions_schema
+from artisatomic.base import find_file_check_extension
 from artisatomic.base import find_file_check_extension_or_raise
 from artisatomic.base import fortran_float
 from artisatomic.base import gf_to_a_coefficient
@@ -774,27 +775,68 @@ def test_write_output_files_rejects_unresolved_targetfractions(tmp_path):
         write_output_files(26, [lower, make_iondata(2, is_top_ion=True)], tmpargs)
 
 
-def read_phixs_tables_of_one_level(monkeypatch, tables: list[np.ndarray], args) -> tuple[PhixsData, str]:
+def read_phixs_tables_of_one_level(
+    monkeypatch, tables: list[np.ndarray], args, tablename: str = "ground", flog: IonLog | None = None
+) -> tuple[PhixsData, str]:
     """Run read_phixs_tables() on one level with one synthetic raw table for each route.
 
-    The fake read_file() stores the tables, so no file is read. The ion gets one phot file for
-    each table. The result is the PhixsData record and the log text.
+    The fake read_file() stores the tables under tablename, so no file is read. The level has the
+    name "ground". The ion gets one phot file for each table. Give an IonLog to get the comment lines.
+    The result is the PhixsData record and the log text.
     """
     ionfiles = readhillierdata.ions_data[8, 1]
     photfilenames = tuple(f"phot_data_{chr(ord('A') + filenum)}" for filenum in range(len(tables)))
     monkeypatch.setitem(readhillierdata.ions_data, (8, 1), ionfiles._replace(photfilenames=photfilenames))
 
     def read_file(reader, filenum, _filename, _photfilename):
-        reader.phixstables[filenum] = {"ground": tables[filenum]}
+        reader.phixstables[filenum] = {tablename: tables[filenum]}
         reader.phixstargets[filenum] = f"target{filenum}"
+        reader.phixs_type_levels[0].add(tablename)
 
     monkeypatch.setattr(rhd.PhotFileReader, "read_file", read_file)
     monkeypatch.setattr(rhd, "read_hyd_phixsdata", lambda: None)
     levels = pl.DataFrame({"levelname": ["ground"], "lambdaangstrom": [hc_in_ev_angstrom / ryd_to_ev]})
-    flog = io.StringIO()
+    if flog is None:
+        flog = IonLog(io.StringIO())
     with contextlib.redirect_stdout(io.StringIO()):
         result = rhd.read_phixs_tables(8, 1, levels, args, flog)
-    return result, flog.getvalue()
+    assert isinstance(flog.stream, io.StringIO)
+    return result, flog.stream.getvalue()
+
+
+@pytest.mark.parametrize(
+    ("tablename", "zero_below_u", "expected"),
+    [
+        ("ground", 5.0, "1 cross section table is zero everywhere on the output energy grid. 0 level names have"),
+        ("other", 0.0, "0 cross section tables are zero everywhere on the output energy grid. 0 level names"),
+        ("ground", 0.0, None),
+    ],
+)
+def test_read_phixs_tables_records_an_ion_with_no_table_in_adata(monkeypatch, tablename, zero_below_u, expected):
+    """An ion whose phot files give no level a table gets a warning in the comment block of adata.txt.
+
+    The output grid ends at u = 4. A table that is zero below u = 5 is therefore zero on the grid.
+    A table under the name "other" has no level, and the level "ground" has no block. The ion of the
+    last case gets a table and no warning.
+    """
+    args = phixs_args()
+    assert output_xgrid(args.nphixspoints, args.phixsnuincrement)[-1] == pytest.approx(4.0)
+    u = np.linspace(1.0, 6.0, 501)
+    table = np.column_stack((u, np.where(u < zero_below_u, 0.0, u**-3)))
+    flog = IonLog(io.StringIO())
+    result, _log = read_phixs_tables_of_one_level(monkeypatch, [table], args, tablename=tablename, flog=flog)
+    assert result.targetconfigs is not None
+    warnings = [line for line in flog.comments["adata"] if line.startswith("WARNING")]
+    if expected is None:
+        assert result.targetconfigs[0] is not None
+        assert warnings == []
+        return
+    assert result.targetconfigs == [None]
+    assert len(warnings) == 1
+    assert warnings[0].startswith("WARNING: This ion has no photoionisation table.")
+    assert expected in warnings[0]
+    nblocks = 0 if tablename == "ground" else 1
+    assert f"{nblocks} level{'' if nblocks == 1 else 's'} {'has' if nblocks == 1 else 'have'} no block" in warnings[0]
 
 
 @pytest.mark.parametrize("threshold_ratio", [0.5, 2.0])
@@ -8027,6 +8069,8 @@ def test_makerecombratefile_omits_an_ion_with_no_chianti_radiative_parameters(tm
         return FakeChianti
 
     monkeypatch.setattr(makerecombratefile, "import_chianti_core", import_fake_chianti)
+    # the test must not read the .trparams files of a CHIANTI database of the computer
+    monkeypatch.delenv("XUVTOP", raising=False)
     outputfolder = tmp_path / "artis_files"
     outputfolder.mkdir()
     monkeypatch.setattr("sys.argv", ["makeartisrecombratefile", "-output_folder", str(outputfolder)])
@@ -8039,7 +8083,7 @@ def test_makerecombratefile_omits_an_ion_with_no_chianti_radiative_parameters(tm
     assert len(lines) == 82
     logtemperature, lown, total = lines[1].split()
     assert (logtemperature, lown) == ("1.0", "-1.0")
-    assert float(total) == pytest.approx(1e-11)
+    assert float(total) == pytest.approx(1e-11, rel=1e-12, abs=0)
     assert all(float(line.split()[2]) > 0.0 for line in lines[1:])
     output = capsys.readouterr().out
     assert "WARNING: CHIANTI has no radiative recombination parameters for Z=2 He ion stage 2." in output
@@ -8118,7 +8162,7 @@ def test_chianti_total_rates_gives_the_reason_for_each_absent_rate():
     )
 
     rates = chianti_total_rates(ch, 26, 2, temperatures)
-    assert rates.total == pytest.approx([1e-14 + 1e-15])
+    assert rates.total == pytest.approx([1e-14 + 1e-15], rel=1e-12, abs=0)
     assert (rates.no_radiative_reason, rates.no_dielectronic_reason) == ("", "")
 
     # fe_3 has a file with a fit type that ChiantiPy does not know, and fe_4 has no file
@@ -8131,14 +8175,14 @@ def test_chianti_total_rates_gives_the_reason_for_each_absent_rate():
 
     # He III is a bare nucleus, and He II is not
     rates = chianti_total_rates(ch, 2, 3, temperatures)
-    assert rates.total == pytest.approx([3e-14])
+    assert rates.total == pytest.approx([3e-14], rel=1e-12, abs=0)
     assert not rates.no_dielectronic_reason
     rates = chianti_total_rates(ch, 2, 2, temperatures)
-    assert rates.total == pytest.approx([3e-14])
+    assert rates.total == pytest.approx([3e-14], rel=1e-12, abs=0)
     assert rates.no_dielectronic_reason == "CHIANTI has no dielectronic recombination parameters"
 
     rates = chianti_total_rates(ch, 8, 3, temperatures)
-    assert rates.total == pytest.approx([2e-14])
+    assert rates.total == pytest.approx([2e-14], rel=1e-12, abs=0)
     assert (
         rates.no_dielectronic_reason
         == "ChiantiPy does not know the fit type of the dielectronic recombination parameters"
@@ -8160,6 +8204,8 @@ def test_makerecombratefile_gives_a_warning_for_each_ion_with_an_absent_rate(tmp
         lambda _path: pl.DataFrame({"Z": [26], "lowermost_ion_stage": [1], "uppermost_ion_stage": [5]}),
     )
     monkeypatch.setattr(makerecombratefile, "import_chianti_core", lambda _firstion: ch)
+    # with no XUVTOP, the command finds no .trparams file, and each ion takes the sum of ChiantiPy
+    monkeypatch.delenv("XUVTOP", raising=False)
     outputfolder = tmp_path / "artis_files"
     outputfolder.mkdir()
     monkeypatch.setattr("sys.argv", ["makeartisrecombratefile", "-output_folder", str(outputfolder)])
@@ -8168,7 +8214,12 @@ def test_makerecombratefile_gives_a_warning_for_each_ion_with_an_absent_rate(tmp
     lines = (outputfolder / "recombrates.txt").read_text(encoding="utf-8").splitlines()
     assert [line for line in lines if len(line.split()) == 3 and line.startswith("26 ")] == ["26 2 81", "26 5 81"]
     output = capsys.readouterr().out
-    assert "takes its rates from Chianti, if Chianti has them." in output
+    assert "takes its rates from CHIANTI, if CHIANTI has them." in output
+    # fe_2 has no dielectronic parameters, fe_5 has the two sets, and an ion with no block has no source line
+    assert [line for line in output.splitlines() if line.startswith("  source: ")] == [
+        "  source: ChiantiPy, the radiative rate only",
+        "  source: ChiantiPy, the sum of the radiative and the dielectronic rate",
+    ]
     assert (
         "WARNING: CHIANTI has no dielectronic recombination parameters for Z=26 Fe ion stage 2."
         " Its rate in recombrates.txt is the radiative rate only." in output
@@ -8187,6 +8238,276 @@ def test_makerecombratefile_gives_a_warning_for_each_ion_with_an_absent_rate(tmp
     )
     assert "WARNING: 1 ions have the radiative rate only in recombrates.txt" in output
     assert "ion stage 5" not in output
+
+
+def write_trparams(xuvtop: Path, ionname: str, rows: list[tuple[float, float]], count: int | None = None) -> Path:
+    """Write a file in the CHIANTI format of total recombination rates, at its place in the database folder."""
+    iondir = xuvtop / ionname.split("_", maxsplit=1)[0] / ionname
+    iondir.mkdir(parents=True)
+    trparamsfile = iondir / f"{ionname}.trparams"
+    trparamsfile.write_text(
+        f"{len(rows) if count is None else count:5d}\n"
+        + "".join(f"{temperature:12.4e}{rate:12.4e}\n" for temperature, rate in rows)
+        + f"-1\n%file:  {ionname}.trparams\n%total recombination rate coefficients\n"
+        "   %recombination rates: the reference of the test\n produced for a test\n-1\n",
+        encoding="utf-8",
+    )
+    return trparamsfile
+
+
+# the tests do not need a grid of 0.1 dex. The last row continues the row before it with T^-1.5,
+# as the CHIANTI files with 62 rows do
+trparams_test_rows = [(1e1, 1e-10), (1e4, 4e-12), (1e7, 2e-14), (1e9, 2e-17)]
+
+
+def test_read_chianti_trparams_gives_the_rows_and_the_comment(tmp_path, monkeypatch):
+    """The reader gives the temperatures, the rates and the comment lines, and it finds the file through XUVTOP."""
+    from artisatomic.makerecombratefile import find_chianti_trparams_file
+    from artisatomic.makerecombratefile import read_chianti_trparams
+
+    trparamsfile = write_trparams(tmp_path, "fe_3", trparams_test_rows)
+    # the comment stops at the second line with -1
+    with trparamsfile.open("a", encoding="utf-8") as fileout:
+        fileout.write("a line after the comment\n")
+    monkeypatch.delenv("XUVTOP", raising=False)
+    assert find_chianti_trparams_file(26, 3) is None
+    # the name of the file is the ion before the recombination
+    monkeypatch.setenv("XUVTOP", str(tmp_path))
+    assert find_chianti_trparams_file(26, 3) == trparamsfile
+    assert find_chianti_trparams_file(26, 2) is None
+
+    table = read_chianti_trparams(trparamsfile)
+    assert table.temperatures.tolist() == [1e1, 1e4, 1e7, 1e9]
+    assert table.rates.tolist() == [1e-10, 4e-12, 2e-14, 2e-17]
+    assert table.comment == [
+        "file:  fe_3.trparams",
+        "total recombination rate coefficients",
+        "recombination rates: the reference of the test",
+        "produced for a test",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("rows", "count", "message"),
+    [
+        # the count line gives more rows than the file has, so the reader takes the line -1 as a row
+        (trparams_test_rows, 5, "does not have 5 rows of a temperature and a rate before a line with -1"),
+        (trparams_test_rows, 3, "does not have 3 rows of a temperature and a rate before a line with -1"),
+        (trparams_test_rows, 0, "does not have 0 rows"),
+        ([(1e1, 1e-10), (1e4, 4e-12), (1e4, 2e-14)], None, "or temperatures that do not increase"),
+        ([(1e1, 1e-10), (1e4, 0.0)], None, "a value that is not a positive finite number"),
+        ([(1e1, 1e-10), (1e4, float("nan"))], None, "a value that is not a positive finite number"),
+    ],
+)
+def test_read_chianti_trparams_stops_for_a_bad_file(tmp_path, rows, count, message):
+    """A bad table must stop the run. The sum of ChiantiPy must not replace the table.
+
+    The sum is a different data set.
+    """
+    from artisatomic.makerecombratefile import read_chianti_trparams
+
+    trparamsfile = write_trparams(tmp_path, "fe_3", rows, count)
+    with pytest.raises(ValueError, match=message):
+        read_chianti_trparams(trparamsfile)
+
+
+@pytest.mark.parametrize(
+    ("text", "message"),
+    [
+        ("", "does not start with a count line and that count of rows of numbers"),
+        ("    2\n 1.0e+01 x\n 1.0e+02 1.0e-11\n-1\n", "does not start with a count line and that count of rows"),
+        ("    0\n-1\n", "does not have 0 rows"),
+        ("    2\n 1.0e+01 1.0e-10 5.0\n 1.0e+02 1.0e-11\n-1\n", "does not have 2 rows"),
+        ("    2\n 1.0e+01\n 1.0e+02 1.0e-11\n-1\n", "does not have 2 rows"),
+        # the file ends before the second row
+        ("    2\n 1.0e+01 1.0e-10\n", "does not have 2 rows"),
+        ("    2\n 1.0e+01 1.0e-10\n inf 1.0e-11\n-1\n", "a value that is not a positive finite number"),
+        ("    2\n 1.0e+01 inf\n 1.0e+02 1.0e-11\n-1\n", "a value that is not a positive finite number"),
+        ("    2\n 0.0 1.0e-10\n 1.0e+02 1.0e-11\n-1\n", "a value that is not a positive finite number"),
+    ],
+)
+def test_read_chianti_trparams_stops_for_each_bad_item(tmp_path, text, message):
+    """Each check of the reader stops the run: the count line, the length of a row, and the range of a value."""
+    from artisatomic.makerecombratefile import read_chianti_trparams
+
+    trparamsfile = tmp_path / "fe_3.trparams"
+    trparamsfile.write_text(text, encoding="utf-8")
+    with pytest.raises(ValueError, match=message):
+        read_chianti_trparams(trparamsfile)
+
+
+def test_find_chianti_trparams_file_gives_a_link_with_no_target(tmp_path, monkeypatch):
+    """A link with no target must stop the run in the reader. The sum of ChiantiPy must not replace the file."""
+    from artisatomic.makerecombratefile import find_chianti_trparams_file
+    from artisatomic.makerecombratefile import read_chianti_trparams
+
+    iondir = tmp_path / "fe" / "fe_3"
+    iondir.mkdir(parents=True)
+    trparamsfile = iondir / "fe_3.trparams"
+    trparamsfile.symlink_to(iondir / "absent.trparams")
+    monkeypatch.setenv("XUVTOP", str(tmp_path))
+    assert find_chianti_trparams_file(26, 3) == trparamsfile
+    with pytest.raises(FileNotFoundError, match=r"fe_3\.trparams"):
+        read_chianti_trparams(trparamsfile)
+
+
+def test_interpolate_total_rates_is_linear_in_the_logarithms_and_does_not_extrapolate():
+    """The rate between two points follows the power law through them, and a grid point outside the table gets no rate."""
+    from artisatomic.makerecombratefile import interpolate_total_rates
+    from artisatomic.makerecombratefile import TotalRateTable
+
+    arr_logT = np.arange(1.0, 9.1, 0.1)
+    table = TotalRateTable(np.array([1e1, 1e4, 1e7, 1e9]), np.array([1e-10, 4e-12, 2e-14, 2e-17]), [])
+    covered_logT, total = interpolate_total_rates(table, arr_logT)
+    # arange() ends above 9.0 by a rounding error, and that grid point still has the rate of 1e9 K
+    assert covered_logT.tolist() == arr_logT.tolist()
+    assert total[[0, 30, 60, 80]] == pytest.approx([1e-10, 4e-12, 2e-14, 2e-17], rel=1e-12, abs=0)
+    # T^-1.5 from 1e7 K to 1e9 K
+    assert total[70] == pytest.approx(2e-14 * 10**-1.5, rel=1e-12, abs=0)
+    assert total[15] == pytest.approx(1e-10 * (4e-12 / 1e-10) ** 0.5, rel=1e-12, abs=0)
+
+    # a file gives a grid point with four digits: 1.2590e+01 stands for 10^1.1, and 1.9950e+06 for 10^6.3
+    table = TotalRateTable(np.array([1.2590e1, 1e4, 1.9950e6]), np.array([1e-10, 4e-12, 2e-14]), [])
+    covered_logT, total = interpolate_total_rates(table, arr_logT)
+    assert covered_logT.tolist() == arr_logT[1:54].tolist()
+    assert (total[0], total[-1]) == pytest.approx((1e-10, 2e-14), rel=1e-12, abs=0)
+
+    # 1.2880e+01 is above 10^1.1 by 0.01 in log10(T), and 1.9500e+06 is below 10^6.3 by 0.01
+    table = TotalRateTable(np.array([1.2880e1, 1e4, 1.9500e6]), np.array([1e-10, 4e-12, 2e-14]), [])
+    covered_logT, _total = interpolate_total_rates(table, arr_logT)
+    assert covered_logT.tolist() == arr_logT[2:53].tolist()
+
+
+def run_makerecombratefile(tmp_path: Path, monkeypatch, ch: type | None, uppermost_ion_stage: int) -> list[str]:
+    """Run makeartisrecombratefile for the iron ions to uppermost_ion_stage, and give the lines of recombrates.txt.
+
+    With no stand-in for ChiantiPy, the run fails if it needs ChiantiPy.
+    """
+    from artisatomic import makerecombratefile
+
+    def import_chianti_core(firstion: str) -> type:
+        if ch is None:
+            msg = f"the run needs ChiantiPy for {firstion}"
+            raise AssertionError(msg)
+        return ch
+
+    (tmp_path / "artisatomic").mkdir()
+    monkeypatch.setattr(makerecombratefile, "PYDIR", tmp_path / "artisatomic")
+    monkeypatch.setattr(
+        makerecombratefile,
+        "get_composition_data",
+        lambda _path: pl.DataFrame(
+            {"Z": [26], "lowermost_ion_stage": [1], "uppermost_ion_stage": [uppermost_ion_stage]}
+        ),
+    )
+    monkeypatch.setattr(makerecombratefile, "import_chianti_core", import_chianti_core)
+    outputfolder = tmp_path / "artis_files"
+    outputfolder.mkdir(exist_ok=True)
+    monkeypatch.setattr("sys.argv", ["makeartisrecombratefile", "-output_folder", str(outputfolder)])
+    makerecombratefile.main()
+    return (outputfolder / "recombrates.txt").read_text(encoding="utf-8").splitlines()
+
+
+def test_makerecombratefile_takes_the_trparams_rates_in_place_of_the_chiantipy_sum(tmp_path, monkeypatch, capsys):
+    """An ion with a .trparams file takes the total rates of that file, as the CHIANTI routine recomb_rate.pro does.
+
+    The order of the sources is the Nahar file, the .trparams file, and the sum of ChiantiPy. For
+    each ion in recombrates.txt, the command prints the source in the terminal.
+    """
+    xuvtop = tmp_path / "dbase"
+    for ionname in ("fe_2", "fe_3"):
+        trparamsfile = write_trparams(xuvtop, ionname, trparams_test_rows)
+    # the command prints a comment line in ASCII, so a stdout with an ASCII encoding does not stop the run
+    trparamsfile.write_text(
+        trparamsfile.read_text(encoding="utf-8").replace("\n-1\n%file:", "\n-1\n%the rates of Fl\u00f6rs\n%file:"),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("XUVTOP", str(xuvtop))
+    naharpath = tmp_path / "atomic-data-nahar"
+    naharpath.mkdir()
+    (naharpath / "fe1.rrc.txt").write_text(
+        "TOTAL RECOMBINATION RATE\n\n\n  log(T)  RRC(low n)  RRC(total)\n  1.0  2.0e-11  3.0e-11\n", encoding="utf-8"
+    )
+    # ChiantiPy does not know the fit type of fe_3, which must give no warning for an ion with a .trparams file
+    ch = fake_chianti(rrparams={"fe_3": None, "fe_4": {"rrtype": 1}}, drparams={"fe_4": {"drtype": 1}})
+
+    lines = run_makerecombratefile(tmp_path, monkeypatch, ch, uppermost_ion_stage=4)
+    assert [line for line in lines if line.startswith("26 ")] == ["26 2 1", "26 3 81", "26 4 81"]
+    assert lines[1] == "1.0 2e-11 3e-11"
+    fe3 = lines[lines.index("26 3 81") + 1 : lines.index("26 4 81")]
+    assert fe3[0].split()[:2] == ["1.0", "-1.0"]
+    assert [float(fe3[index].split()[2]) for index in (0, 30, 60, 70, 80)] == pytest.approx(
+        [1e-10, 4e-12, 2e-14, 2e-14 * 10**-1.5, 2e-17], rel=1e-12, abs=0
+    )
+    # the stand-in gives 1e-10 / T + 1e-11 / T for fe_4
+    assert float(lines[lines.index("26 4 81") + 1].split()[2]) == pytest.approx(1.1e-11, rel=1e-12, abs=0)
+
+    output = capsys.readouterr().out
+    assert f"  source: Nahar file {naharpath / 'fe1.rrc.txt'}" in output
+    assert (
+        f"  source: {xuvtop / 'fe' / 'fe_3' / 'fe_3.trparams'}, the CHIANTI file of total recombination rates" in output
+    )
+    assert "    recombination rates: the reference of the test" in output
+    assert "    the rates of Flors" in output
+    assert "fe_2.trparams" not in output
+    assert "  source: ChiantiPy, the sum of the radiative and the dielectronic rate" in output
+    assert (
+        "Count of the ions from each source: 1 from Nahar files, 1 from CHIANTI .trparams files, 1 from ChiantiPy"
+        in output
+    )
+    assert "WARNING" not in output
+
+
+def test_makerecombratefile_needs_no_chiantipy_when_each_ion_has_a_trparams_file(tmp_path, monkeypatch, capsys):
+    """The command imports ChiantiPy only for an ion with no Nahar file and no .trparams file.
+
+    A table that does not cover the grid gives rates only at the grid points that it covers, with a warning.
+    """
+    xuvtop = tmp_path / "dbase"
+    write_trparams(xuvtop, "fe_2", trparams_test_rows)
+    write_trparams(xuvtop, "fe_3", [(1e2, 1e-11), (1e4, 4e-12), (1e6, 1e-13)])
+    monkeypatch.setenv("XUVTOP", str(xuvtop))
+
+    lines = run_makerecombratefile(tmp_path, monkeypatch, None, uppermost_ion_stage=3)
+    assert [line for line in lines if line.startswith("26 ")] == ["26 2 81", "26 3 41"]
+    fe3 = lines[lines.index("26 3 41") + 1 :]
+    assert (fe3[0].split()[0], fe3[-1].split()[0]) == ("2.0", "6.0")
+    assert (float(fe3[0].split()[2]), float(fe3[-1].split()[2])) == pytest.approx((1e-11, 1e-13), rel=1e-12, abs=0)
+    output = capsys.readouterr().out
+    assert (
+        "WARNING: fe_3.trparams gives rates from 1.0000e+02 K to 1.0000e+06 K only. recombrates.txt has no rates"
+        " for Z=26 Fe ion stage 3 at 40 temperatures of the grid. The block has rows from 10^2.0 K to 10^6.0 K."
+        " ARTIS stops for this ion if RECOMBCALIBRATION_T_ELEC is outside that range." in output
+    )
+
+
+def test_makerecombratefile_stops_for_a_bad_trparams_file(tmp_path, monkeypatch):
+    """A bad .trparams file stops the run, and the recombrates.txt of the earlier run stays."""
+    xuvtop = tmp_path / "dbase"
+    write_trparams(xuvtop, "fe_2", trparams_test_rows, count=3)
+    monkeypatch.setenv("XUVTOP", str(xuvtop))
+    ch = fake_chianti(rrparams={"fe_2": {"rrtype": 1}}, drparams={"fe_2": {"drtype": 1}})
+    outputfolder = tmp_path / "artis_files"
+    outputfolder.mkdir()
+    (outputfolder / "recombrates.txt").write_text("the rates of an earlier run\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="does not have 3 rows"):
+        run_makerecombratefile(tmp_path, monkeypatch, ch, uppermost_ion_stage=2)
+    assert [path.name for path in outputfolder.iterdir()] == ["recombrates.txt"]
+    assert (outputfolder / "recombrates.txt").read_text(encoding="utf-8") == "the rates of an earlier run\n"
+
+
+def test_makerecombratefile_stops_for_a_trparams_table_between_two_grid_points(tmp_path, monkeypatch, capsys):
+    """A table that covers no temperature of the grid stops the run, because ARTIS stops for a block with no row."""
+    xuvtop = tmp_path / "dbase"
+    write_trparams(xuvtop, "fe_2", [(1.1e4, 4e-12), (1.2e4, 3e-12)])
+    monkeypatch.setenv("XUVTOP", str(xuvtop))
+    with pytest.raises(
+        ValueError,
+        match=r"gives rates from 1\.1000e\+04 K to 1\.2000e\+04 K only, and no temperature of the grid is in that range",
+    ):
+        run_makerecombratefile(tmp_path, monkeypatch, None, uppermost_ion_stage=2)
+    assert not (tmp_path / "artis_files" / "recombrates.txt").exists()
+    assert "WARNING" not in capsys.readouterr().out
 
 
 def test_find_nahar_file_skips_a_sync_copy(tmp_path, capsys):
@@ -9297,8 +9618,7 @@ def test_write_phixs_data_rejects_a_value_that_is_not_a_number():
 def test_match_hydrogenic_phixs_gives_no_table_when_the_ground_level_has_none():
     """A ground level name with no principal quantum number gives the whole ion no table.
 
-    ARTIS stops for an ion with a table for an excited level and none for the ground level. The
-    Kurucz Co III ground level 'd7 a4F' is such a case.
+    ARTIS stops for an ion with a table for an excited level and none for the ground level.
     """
     rhd.read_hyd_phixsdata()
     dflevels = pl.DataFrame(
@@ -9323,6 +9643,65 @@ def test_match_hydrogenic_phixs_gives_no_table_when_the_ground_level_has_none():
     assert targetfractions == []
     assert thresholds.size == 0
     assert flog.comments["adata"][0].startswith("WARNING: the ground level gets no hydrogenic photoionisation table")
+    assert flog.comments["phixsdata"] == []
+
+
+def test_match_hydrogenic_phixs_records_an_ion_whose_handler_has_no_parser():
+    """An ion of a handler with no parser of the principal quantum number gets a comment line in adata.txt."""
+    dflevels = pl.DataFrame({"levelid": [0], "energyabovegsinpercm": [0.0], "g": [1.0], "levelname": ["level 1"]})
+    flog = IonLog(io.StringIO(), {"adata": [], "phixsdata": []})
+    crosssections, targetfractions, _ = match_hydrogenic_phixs(
+        atomic_number=58,
+        energy_levels=dflevels,
+        ionization_energy_ev=4 * ryd_to_ev,
+        ion_handler="mons",
+        get_level_valence_n=None,
+        args=phixs_args(),
+        flog=flog,
+    )
+    assert crosssections.size == 0
+    assert targetfractions == []
+    comment = (
+        "WARNING: This ion has no photoionisation table. Its data source gives no cross section, and the mons handler"
+        " has no parser for the principal quantum number that the hydrogenic estimate needs."
+    )
+    assert flog.comments["adata"] == [comment]
+    assert flog.comments["phixsdata"] == []
+
+
+def test_match_hydrogenic_phixs_records_an_ion_with_no_level_that_gets_a_table():
+    """An ion gets a comment line in adata.txt if no level of the ion gets a hydrogenic table.
+
+    read_ion_data() gives the Kurucz parser the count of electrons of the ion. The parser reads no
+    principal quantum number from the two lower level names of Co II (26 electrons).
+    """
+    rhd.read_hyd_phixsdata()
+    dflevels = pl.DataFrame(
+        {
+            "levelid": [0, 1, 2],
+            "energyabovegsinpercm": [0.0, 1000.0, 1e7],
+            "g": [10.0, 2.0, 2.0],
+            "levelname": ["N(1S)2H 1,enpercm=0.0,j=4.5", "d7 a4F,enpercm=1000.0,j=0.5", "s1s  1S,enpercm=1e7,j=0.5"],
+        }
+    )
+    flog = IonLog(io.StringIO(), {"adata": [], "phixsdata": []})
+    _, targetfractions, thresholds = match_hydrogenic_phixs(
+        atomic_number=27,
+        energy_levels=dflevels,
+        ionization_energy_ev=4 * ryd_to_ev,
+        ion_handler="kurucz",
+        get_level_valence_n=functools.partial(readkuruczdata.get_level_valence_n, nelectrons=26),
+        args=phixs_args(),
+        flog=flog,
+    )
+    assert targetfractions == [[], [], []]
+    assert np.isnan(thresholds).all()
+    comment = (
+        "WARNING: This ion has no photoionisation table. Its data source gives no cross section, and the hydrogenic"
+        " estimate gives no table to the lowest 3 levels. 1 level is at or above the ionisation energy. 2 level names"
+        " have no principal quantum number. 0 levels have a principal quantum number outside the hydrogenic tables."
+    )
+    assert flog.comments["adata"] == [comment]
     assert flog.comments["phixsdata"] == []
 
 
@@ -9708,6 +10087,44 @@ def test_read_coldata_rejects_a_second_count_line_between_the_rows(tmp_path, mon
         read_small_coldata(tmp_path, monkeypatch, rows, 1e4, count=2)
 
 
+def test_read_coldata_adds_a_second_line_in_the_same_order():
+    """The Fe I collision file gives 3d6_4s2_a5De[4]-3d7(4F)4s_a5Fe[3] two times, and CMFGEN adds the two values."""
+    cmfgen_corpus_or_skip()
+    flog = IonLog(io.StringIO(), {"adata": [], "transitiondata": [], "phixsdata": []})
+    _, dflevels, _ = readhillierdata.read_levels_and_transitions_from_file(26, 1, flog)
+    upsilondict = upsilon_dict(
+        readhillierdata.read_coldata(26, 1, dflevels, phixs_args(electrontemperature=6000), flog)
+    )
+    # the values at 3981 K, the temperature of the file that is nearest to 6000 K
+    assert upsilondict[0, 7] == pytest.approx(1.260e-01 + 3.440e-02)
+    assert any(
+        "The reader adds the new value 3.44e-02 to the collision strength 1.26e-01, as CMFGEN does." in line
+        for line in flog.comments["transitiondata"]
+    )
+
+
+def test_read_coldata_takes_the_later_order_of_a_pair_in_the_two_orders():
+    """The Ni IV collision file gives 4He[7/2]-4He[11/2] and later 4He[11/2]-4He[7/2]. CMFGEN uses the later line."""
+    cmfgen_corpus_or_skip()
+    flog = IonLog(io.StringIO(), {"adata": [], "transitiondata": [], "phixsdata": []})
+    _, dflevels, _ = readhillierdata.read_levels_and_transitions_from_file(28, 4, flog)
+    upsilondict = upsilon_dict(
+        readhillierdata.read_coldata(28, 4, dflevels, phixs_args(electrontemperature=6000), flog)
+    )
+    levelnames = dflevels["levelname"].to_list()
+    assert levelnames[30] == "3d6(3H)4s_4He[11/2]"
+    assert levelnames[32] == "3d6(3H)4s_4He[7/2]"
+    # the values at 8000 K: 1.04E+01 in the first line of the pair, and 1.66E+00 in the line with the other order
+    assert upsilondict[30, 32] == pytest.approx(1.66)
+    # 3d7_4Fe[9/2]-3d6(3H)4s_4He[7/2] has two lines in one order, 3.15E-01 and 1.74E+00
+    assert upsilondict[0, 32] == pytest.approx(3.15e-01 + 1.74)
+    assert any(
+        "in the two orders of its levels. The reader takes the new value 1.66e+00 in place of the collision strength"
+        " 1.04e+01, as CMFGEN does." in line
+        for line in flog.comments["transitiondata"]
+    )
+
+
 @pytest.mark.parametrize(("ion_stage", "otherion"), [(2, "Ne III"), (3, "Ne IV")])
 def test_read_coldata_names_the_ion_of_the_fluorine_collision_file(ion_stage, otherion):
     """The reader reads no collision data file for F II and F III, and the comment names the ion of the CMFGEN file."""
@@ -9985,6 +10402,202 @@ def test_readtanakajpltdata_writes_each_transition_as_permitted(tmp_path, monkey
     assert dftransitions["forbidden"].to_list() == [False, False]
     assert add_level_ids_forbidden(dflevels, dftransitions)["forbidden"].to_list() == [False, False]
     assert "WARNING: 2 of 2 transitions break the parity rule or the delta J rule" in flog.getvalue()
+    assert (
+        "For 0 of these transitions, exactly one candidate exists. 0 transitions with more than one candidate"
+        " (ambiguous) and 2 transitions with none (unresolved) keep their two levels." in flog.getvalue()
+    )
+    assert "named upper level" not in flog.getvalue()
+
+
+def test_readtanakajpltdata_corrects_a_unique_level_assignment(tmp_path, monkeypatch):
+    """A row that names a level of almost the same energy as the correct level gets the correct level.
+
+    The numbers are file indices. The file has six rows, and the even ground level 1 has J = 2:
+    - 3 -> 1 names an even level. Level 2 is odd, 0.08 cm^-1 below it, and fits the wavelength: a unique correction.
+    - 4 -> 1 names an even level. The odd levels 5 and 6 both fit the wavelength: ambiguous.
+    - 7 -> 1 names an even level with no other level near it: unresolved. The odd level 9 fits with level 7 in
+      place of level 1. It is 48393 cm^-1 from level 1, which is more than the limit.
+    - 8 -> 1 obeys the rules.
+    - 8 -> 2 names two odd levels. Level 3 is even, 0.08 cm^-1 above level 2, and fits: a new lower level.
+    - 10 -> 1 names an even level. Level 8 is the one candidate, but row 8 -> 1 has that pair: no new level.
+    """
+    lines = [
+        "# Japan-Lithuania Opacity Database for Kilonova (version 2.1)",
+        "# Gd II ",
+        "# 64 2 ",
+        "# 10 6 ",
+        "#  ",
+        "# IP = 12.090 ",
+        "# Energy levels ",
+        "# num  weight parity      E(eV)           configuration   LS_term",
+        "      1   5.0  even  0.0000000e+00          4f7_5d1_6s1    a",
+        "      2   5.0   odd  1.0000000e+00          4f7_5d1_6s1    b",
+        "      3   3.0  even  1.0000100e+00          4f7_5d1_6s1    c",
+        "      4   3.0  even  1.5000000e+00          4f7_5d1_6s1    d",
+        "      5   3.0   odd  1.5000020e+00          4f7_5d1_6s1    e",
+        "      6   7.0   odd  1.5000040e+00          4f7_5d1_6s1    f",
+        "      7   9.0  even  3.0000000e+00          4f7_5d1_6s1    g",
+        "      8   5.0   odd  2.0000000e+00          4f7_5d1_6s1    h",
+        "      9   9.0   odd  6.0000000e+00          4f7_5d1_6s1    i",
+        "     10   3.0  even  2.0000100e+00          4f7_5d1_6s1    j",
+        "# Transitions ",
+        "# num_u   num_l   wavelength(nm)     g_u*A      log(g_l*f)",
+        "      3       1      1239.842     3.000e+06        -3.000 ",
+        "      4       1       826.560     3.000e+06        -3.000 ",
+        "      7       1       413.281     9.000e+06        -3.000 ",
+        "      8       1       619.921     5.000e+06        -3.000 ",
+        "      8       2      1239.854     4.000e+06        -3.000 ",
+        "     10       1       619.921     6.000e+06        -3.000 ",
+    ]
+    (tmp_path / "64_2.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    monkeypatch.setattr(readtanakajpltdata, "jpltpath", tmp_path)
+    flog = IonLog(io.StringIO(), {"adata": [], "transitiondata": []})
+    with contextlib.redirect_stdout(io.StringIO()):
+        _, dflevels, dftransitions = readtanakajpltdata.read_levels_and_transitions(64, 2, flog)
+
+    assert dftransitions.select("lowerlevel", "upperlevel").rows() == [(0, 1), (0, 3), (0, 6), (0, 7), (2, 7), (0, 9)]
+    # the file gives g_u*A with the weight 3 of the named upper level, and not with the weight 5 of the new level
+    assert dftransitions["A"].to_list() == pytest.approx([3e6 / 3, 3e6 / 3, 9e6 / 9, 5e6 / 5, 4e6 / 5, 6e6 / 3])
+    assert dftransitions["forbidden"].to_list() == [False] * 6
+    comments = "\n".join(flog.comments["transitiondata"])
+    assert (
+        "5 of 6 transitions name two levels that break the parity rule or the delta J rule of an electric dipole"
+        " transition. A candidate is a level within 1 cm^-1 of a named level that gives a pair that obeys the rules"
+        " and fits the wavelength. For 2 of these transitions, exactly one candidate exists, at most 0.081 cm^-1 from"
+        " the level that it replaces, and the reader takes that level. The first is the transition 3 -> 1 at"
+        " 1239.842 nm, which is now 2 -> 1. 1 transition with more than one candidate (ambiguous) and 1 transition"
+        " with none (unresolved) keep their two levels." in comments
+    )
+    assert (
+        "The reader divides g_u*A by the weight of the named upper level, also for a transition with a new upper"
+        " level." in comments
+    )
+    assert (
+        "For 1 transition, the one candidate gives the level pair of another transition. Such a transition keeps its"
+        " two levels, because ARTIS adds the A values of two transitions of one level pair." in comments
+    )
+    assert "WARNING: 3 of 6 transitions break the parity rule or the delta J rule" in comments
+    assert dflevels.height == 10
+
+
+def test_readtanakajpltdata_corrects_a_level_on_the_other_side_of_its_partner(tmp_path, monkeypatch):
+    """A new level can be on the other side of the partner level, and the misfit count uses the new pair.
+
+    The numbers are file indices. Row 2 -> 3 names two odd levels at 4999.9 and 5000.0 cm^-1. Its
+    wave number of 0.3 cm^-1 fits the pair of level 3 and the even level 4 at 5000.3 cm^-1. Level 4
+    is 0.4 cm^-1 from level 2.
+
+    Two rows name one level two times. No level near level 1 fits row 1 -> 1, so the reader drops
+    it. Level 5 is 0.2 cm^-1 below level 6 and fits row 6 -> 6. A keeps the weight 7 of level 6.
+
+    The energy differences are larger than the wave numbers by the factor 1 + 5.5e-6. The 300 rows
+    to the ground level obey the rules and give that factor. Row 307 -> 1 fits level 308 only with
+    the factor. The 300 rows also keep the three rows that do not fit below the stop limit of 1%.
+    """
+    factor = 1 + 5.5e-6
+    energies_percm = [0.0, 4999.9, 5000.0, 5000.3, 7000.0, 7000.2] + [10000.0 + 30.0 * k for k in range(300)]
+    energies_percm += [40000.0 * factor + 0.1, 40000.0 * factor]
+    weights = [5.0] * 5 + [7.0] + [5.0] * 302
+    parities = ["even", "odd", "odd", "even", "odd", "even"] + ["odd"] * 300 + ["even", "odd"]
+    rows = [(2, 3, 1e7 / 0.3), (1, 1, 1e7), (6, 6, 1e7 / 0.2), (307, 1, 250.0)]
+    rows += [(num, 1, 1e7 * factor / energies_percm[num - 1]) for num in range(7, 307)]
+    lines = [
+        "# Japan-Lithuania Opacity Database for Kilonova (version 2.1)",
+        "# Gd II ",
+        "# 64 2 ",
+        f"# {len(energies_percm)} {len(rows)} ",
+        "#  ",
+        "# IP = 12.090 ",
+        "# Energy levels ",
+        "# num  weight parity      E(eV)           configuration   LS_term",
+        *(
+            f"{num:7d}{weight:6.1f}{parity:>6}  {energy * hc_in_ev_cm:.7e}          4f7_5d1_6s1    a"
+            for num, (energy, weight, parity) in enumerate(zip(energies_percm, weights, parities, strict=True), start=1)
+        ),
+        "# Transitions ",
+        "# num_u   num_l   wavelength(nm)     g_u*A      log(g_l*f)",
+        *(f"{upper:7d}{lower:8d}{wavelength:16.3f}     1.000e+06        -3.000 " for upper, lower, wavelength in rows),
+    ]
+    (tmp_path / "64_2.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    monkeypatch.setattr(readtanakajpltdata, "jpltpath", tmp_path)
+    flog = IonLog(io.StringIO(), {"adata": [], "transitiondata": []})
+    with contextlib.redirect_stdout(io.StringIO()):
+        _, _, dftransitions = readtanakajpltdata.read_levels_and_transitions(64, 2, flog)
+
+    assert dftransitions.height == 303
+    assert dftransitions.select("lowerlevel", "upperlevel").rows()[:3] == [(2, 3), (4, 5), (0, 307)]
+    assert dftransitions["A"][1] == pytest.approx(1e6 / 7)
+    comments = "\n".join(flog.comments["transitiondata"])
+    assert (
+        "4 of 304 transitions name two levels that break the parity rule or the delta J rule of an electric dipole"
+        " transition. A candidate is a level within 1 cm^-1 of a named level that gives a pair that obeys the rules"
+        " and fits the wavelength. For 3 of these transitions, exactly one candidate exists, at most 0.400 cm^-1 from"
+        " the level that it replaces, and the reader takes that level. The first is the transition 2 -> 3 at"
+        " 33333333.333 nm, which is now 4 -> 3. 0 transitions with more than one candidate (ambiguous) and"
+        " 0 transitions with none (unresolved) keep their two levels. Of the transitions that name one level two"
+        " times, the reader drops 1, because they get no new level." in comments
+    )
+    assert "WARNING: The reader dropped the transitions whose upper level and lower level are the same." in comments
+    assert "away from the energy difference" not in comments
+    assert "break the parity rule or the delta J rule of an electric dipole transition. The file" not in comments
+
+
+def test_readtanakajpltdata_stops_at_a_wavelength_of_zero(tmp_path, monkeypatch):
+    """A wavelength of zero gives no wave number, so the reader stops."""
+    rows = ["      3       1         0.000     5.619e+05        -3.037 "]
+    (tmp_path / "34_1.txt").write_text("\n".join(jplt_lines(rows)) + "\n", encoding="utf-8")
+    monkeypatch.setattr(readtanakajpltdata, "jpltpath", tmp_path)
+    with pytest.raises(ValueError, match="a wavelength that is not a positive finite number"):
+        readtanakajpltdata.read_levels_and_transitions(34, 1, io.StringIO())
+
+
+@pytest.mark.parametrize(
+    ("parity_a", "j_a", "parity_b", "j_b", "expected"),
+    [(0, 1.0, 1, 2.0, True), (0, 1.0, 0, 2.0, False), (0, 1.0, 1, 3.0, False), (0, 0.0, 1, 0.0, False)],
+)
+def test_satisfies_e1_rules_takes_python_numbers(parity_a, j_a, parity_b, j_b, expected):
+    """The rule function gives a bool also for Python numbers, for which ~True is -2."""
+    assert readtanakajpltdata.satisfies_e1_rules(parity_a, j_a, parity_b, j_b) is expected
+
+
+@pytest.mark.parametrize(
+    ("atomic_number", "counts"),
+    [(64, (54377, 1383763, 53712, 78, 583, 4, 8)), (60, (51911, 2927978, 51618, 83, 210, 0, 3))],
+)
+def test_readtanakajpltdata_corrects_the_level_assignments_of_gd2_and_nd2(atomic_number, counts, monkeypatch):
+    """The full Gd II and Nd II files: the count of rows that break a rule, and the counts of each result."""
+    datapath = PYDIR.parent / "atomic-data-tanaka-jplt" / "data_v2.1"
+    if find_file_check_extension(datapath / f"{atomic_number}_2.txt") is None:
+        pytest.skip("the JPLT data_v2.1 files are not present")
+    monkeypatch.setattr(readtanakajpltdata, "jpltpath", datapath)
+    nbreaks, ntransitions, ncorrected, nambiguous, nunresolved, npairhasrow, nmisfit = counts
+    flog = IonLog(io.StringIO(), {"adata": [], "transitiondata": []})
+    with contextlib.redirect_stdout(io.StringIO()):
+        _, dflevels, dftransitions = readtanakajpltdata.read_levels_and_transitions(atomic_number, 2, flog)
+    comments = "\n".join(flog.comments["transitiondata"])
+    assert f"{nbreaks} of {ntransitions} transitions name two levels that break the parity rule" in comments
+    assert f"For {ncorrected} of these transitions, exactly one candidate exists, at most" in comments
+    assert (
+        f"{nambiguous} transitions with more than one candidate (ambiguous) and {nunresolved} transitions with none"
+        " (unresolved) keep their two levels." in comments
+    )
+    assert f"WARNING: {nmisfit} of {ntransitions} transitions have a wavelength more than 1% away" in comments
+    parity = dflevels["parity"].to_numpy()
+    jvalues = dflevels["j"].to_numpy()
+    lower = dftransitions["lowerlevel"].to_numpy()
+    upper = dftransitions["upperlevel"].to_numpy()
+    obeys = readtanakajpltdata.satisfies_e1_rules(parity[lower], jvalues[lower], parity[upper], jvalues[upper])
+    nremaining = nambiguous + nunresolved + npairhasrow
+    assert int((~obeys).sum()) == nbreaks - ncorrected == nremaining
+    assert f"WARNING: {nremaining} of {ntransitions} transitions break the parity rule" in comments
+    if npairhasrow:
+        assert f"For {npairhasrow} transitions, the one candidate gives the level pair of another" in comments
+    else:
+        assert "the level pair of another transition" not in comments
+    if atomic_number == 64:
+        # the comment block gives file indices, and parity takes level ids, which are one less
+        assert "The first is the transition 2884 -> 4 at 136.866 nm, which is now 2883 -> 4." in comments
+        assert (parity[3], parity[2883], parity[2882]) == (1, 1, 0)
 
 
 def test_readtanakajpltdata_drops_a_repeated_transition_row(tmp_path, monkeypatch):
