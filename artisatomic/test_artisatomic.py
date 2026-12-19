@@ -10945,6 +10945,19 @@ def test_kurucz_merge_levels_at_near_energies():
     assert merged["energyabovegsinpercm_lower"].to_list() == [0.0, 0.0, 0.0]
 
 
+def test_kurucz_merge_levels_at_near_energies_merges_a_chain_wider_than_the_limit():
+    """Three energies 0.04 cm^-1 apart are one level, although the first and the last are 0.08 cm^-1 apart."""
+    dfgfall = kurucz_rows(
+        energyabovegsinpercm_lower=[100.0, 100.04, 100.04, 100.08],
+        j_lower=[1.0, 1.0, 1.0, 1.0],
+        energyabovegsinpercm_upper=[500.0, 600.0, 700.0, 800.0],
+        j_upper=[1.0, 1.0, 1.0, 1.0],
+    )
+    merged = readkuruczdata.merge_levels_at_near_energies(dfgfall, io.StringIO())
+    # the level gets 100.04 cm^-1, because two lines give that energy
+    assert merged["energyabovegsinpercm_lower"].to_list() == [100.04, 100.04, 100.04, 100.04]
+
+
 def test_kurucz_merge_levels_at_near_energies_drops_a_line_from_a_level_to_itself():
     """A line between two near energies of one level joins that level to itself after the merge."""
     dfgfall = kurucz_rows(
