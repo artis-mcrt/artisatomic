@@ -8992,6 +8992,14 @@ def test_qub_co2_level_with_no_positive_cross_section_gets_no_table(tmp_path, mo
         line.startswith("WARNING: The upper ion has no level for 38 target channels with a cross section.")
         for line in flog.comments["phixsdata"]
     )
+    # the comment block names the first such target channel, and the log file names each one
+    assert (
+        "The target channel 3 has no level of the upper ion. It has 2S + 1 = 4, L = 3, 2J = 9 and the parity 0."
+        " (the first of 38 such lines in the log file)"
+    ) in flog.comments["phixsdata"]
+    assert all(
+        f"The target channel {number} has no level of the upper ion." in stream.getvalue() for number in range(3, 41)
+    )
     assert any(
         line.startswith(
             "The target channels with no level of the upper ion hold 95.00% of the reduced cross section of level 1."
@@ -9256,8 +9264,11 @@ def test_match_channels_to_levels_of_another_data_set():
     assert "3 of the 4 target channels match a level of the upper ion." in comments
     assert (
         "WARNING: The upper ion has no level for 1 target channel with a cross section. The output does not have the"
-        " cross section of each such target channel. The first is the target channel 4, with 2S + 1 = 2, L = 5,"
-        " 2J = 11 and the parity 0." in comments
+        " cross section of each such target channel.\n" in comments
+    )
+    assert (
+        "The target channel 4 has no level of the upper ion. It has 2S + 1 = 2, L = 5, 2J = 11 and the parity 0.\n"
+        in comments
     )
     assert (
         "The target channels with no level of the upper ion hold 25.00% of the reduced cross section of level 1."

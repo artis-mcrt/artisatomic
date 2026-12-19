@@ -636,14 +636,20 @@ def resolve_phixs_channels(
             # line has no information for a user of the output files.
             log_and_print(flog, f"The target channel {channel + 1} goes to {uppertext}. {offsettext}")
     if unmatched:
-        twosplusone, l, twoj, parity = channels.quantumnumbers[unmatched[0]]
         log_comment(
             flog,
             ("phixsdata",),
             f"WARNING: The upper ion has no level for {count_text(len(unmatched), 'target channel')} with a cross"
-            " section. The output does not have the cross section of each such target channel. The first is the"
-            f" target channel {unmatched[0] + 1}, with 2S + 1 = {twosplusone}, L = {l}, 2J = {twoj} and the parity"
-            f" {parity}.",
+            " section. The output does not have the cross section of each such target channel.",
+        )
+    for channel in unmatched:
+        twosplusone, l, twoj, parity = channels.quantumnumbers[channel]
+        log_detail(
+            flog,
+            ("phixsdata",),
+            "target channel with no level",
+            f"The target channel {channel + 1} has no level of the upper ion. It has 2S + 1 = {twosplusone},"
+            f" L = {l}, 2J = {twoj} and the parity {parity}.",
         )
     nlevelswithdata = 0
     nlevelswithtable = 0
