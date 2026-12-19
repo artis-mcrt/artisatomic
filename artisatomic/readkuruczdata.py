@@ -671,7 +671,9 @@ def merge_levels_at_near_energies(dfgfall: pl.DataFrame, flog) -> pl.DataFrame:
     above the energy before it. The level gets the energy that most lines give, and the lowest of
     these for equal counts. A level that the file gives at 0 cm^-1 keeps that energy, because the ion
     needs a level at 0. Two lines of such a level to one other level stay two transitions if their
-    loggf values differ. All lines of a level pair follow this rule.
+    loggf values differ. All lines of a level pair follow this rule. A line can join one level to
+    itself after the merge, and the function drops it. If the lower level of a line goes above its
+    upper level, the function exchanges the two levels, as parse_gfall() orders them by energy.
     """
     sides = ("lower", "upper")
     energies = (
@@ -726,6 +728,30 @@ def merge_levels_at_near_energies(dfgfall: pl.DataFrame, flog) -> pl.DataFrame:
         f" level the energy that most lines give, and a level at 0 cm^-1 keeps that energy. For example,"
         f" {example['label']!r} J = {example['j']} at {example['energy']} cm^-1 gets {example['mergedenergy']} cm^-1.",
     )
+    selfline = pl.all_horizontal(
+        pl.col(f"{column}_lower") == pl.col(f"{column}_upper") for column in ("label", "j", "energyabovegsinpercm")
+    ).fill_null(value=False)
+    if nselfline := dfgfall.filter(selfline).height:
+        dfgfall = dfgfall.filter(~selfline)
+        log_comment(
+            flog,
+            ("transitiondata",),
+            f"After the merge, the two levels of {lines_text(nselfline)} are the same level. The reader drops each"
+            " such line.",
+        )
+    reversedline = pl.col("energyabovegsinpercm_lower") > pl.col("energyabovegsinpercm_upper")
+    if nreversed := dfgfall.filter(reversedline).height:
+        swap = {column: column.replace("_lower", "_upper") for column in dfgfall.columns if "_lower" in column}
+        dfgfall = dfgfall.with_columns(
+            pl.when(reversedline).then(pl.col(other)).otherwise(pl.col(column)).alias(column)
+            for column, other in (swap | {upper: lower for lower, upper in swap.items()}).items()
+        )
+        log_comment(
+            flog,
+            ("transitiondata",),
+            f"After the merge, the lower level of {lines_text(nreversed)} is above the upper level. The reader"
+            " exchanges the two levels of each such line.",
+        )
     return dfgfall
 
 

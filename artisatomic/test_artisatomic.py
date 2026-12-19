@@ -10361,6 +10361,40 @@ def test_kurucz_merge_levels_at_near_energies():
     assert merged["energyabovegsinpercm_lower"].to_list() == [0.0, 0.0, 0.0]
 
 
+def test_kurucz_merge_levels_at_near_energies_drops_a_line_from_a_level_to_itself():
+    """A line between two near energies of one level joins that level to itself after the merge."""
+    dfgfall = kurucz_rows(
+        energyabovegsinpercm_lower=[100.0, 100.0],
+        j_lower=[1.0, 1.0],
+        energyabovegsinpercm_upper=[100.004, 500.0],
+        j_upper=[1.0, 1.0],
+    ).with_columns(label_upper=pl.Series(["a", "b"]))
+    flog = IonLog(io.StringIO(), {"adata": [], "transitiondata": []})
+    merged = readkuruczdata.merge_levels_at_near_energies(dfgfall, flog)
+    assert merged.equals(dfgfall.tail(1))
+    assert flog.comments["transitiondata"][-1] == (
+        "After the merge, the two levels of 1 line are the same level. The reader drops each such line."
+    )
+
+
+def test_kurucz_merge_levels_at_near_energies_exchanges_the_levels_of_a_reversed_line():
+    """A merge that moves the lower level of a line above its upper level makes it the upper level."""
+    dfgfall = kurucz_rows(
+        energyabovegsinpercm_lower=[100.0, 100.04, 100.04],
+        j_lower=[1.0, 1.0, 1.0],
+        energyabovegsinpercm_upper=[100.02, 500.0, 600.0],
+        j_upper=[2.0, 2.0, 2.0],
+    )
+    flog = IonLog(io.StringIO(), {"adata": [], "transitiondata": []})
+    merged = readkuruczdata.merge_levels_at_near_energies(dfgfall, flog)
+    assert merged.row(0) == ("b", "a", 0.0, 100.02, 2.0, 100.04, 1.0)
+    assert merged.tail(2).equals(dfgfall.tail(2))
+    assert flog.comments["transitiondata"][-1] == (
+        "After the merge, the lower level of 1 line is above the upper level. The reader exchanges the two levels of"
+        " each such line."
+    )
+
+
 def test_kurucz_reader_rejects_a_file_of_another_ion(monkeypatch):
     """A gfall file of another ion stops the read, and does not give its levels to the requested ion."""
     srii = readkuruczdata.find_gfall(38, 1)
