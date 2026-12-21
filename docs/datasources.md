@@ -68,14 +68,27 @@ The README file of each data folder gives the reference of the data set and the 
 A photoionisation table connects an initial level to one or more levels of the next ion stage.
 The highest selected stage of each element has no target stage in the selection, so it gets no photoionisation table.
 
-For each lower stage, the program uses the cross section tables that its data source supplies.
-If the source supplies no tables, the program can estimate hydrogenic cross sections for the lowest levels.
+For each lower stage, the program uses the cross section tables that the handler supplies.
+The program can estimate hydrogenic cross sections for the lowest levels only if the handler supplies no table for that ion.
+If the handler supplies even one table, the other levels of that ion get no hydrogenic estimate.
 The estimate needs the principal quantum number of each level. Some handlers, such as `mons`, cannot determine this number.
 The estimate also needs the hydrogen tables from CMFGEN, even for a different handler.
 If the CMFGEN data set is missing, the error message names the download script.
 
 Set `--nlevels-hydrogenic-for-unknown-phixs 0` to disable the estimate. The program still writes the tables from the data source.
 The option `--nophixs` skips all cross sections and omits `phixsdata_v2.txt`.
+
+### Photoionisation targets
+
+The output has one cross section table for each initial level with data. Each target gets a fraction of this table.
+The CMFGEN reader calculates the fractions from the sums of the cross sections in the reduced tables.
+If the routes have different shapes, the recombination rate of a target can change.
+
+For Co II, `cmfgen_qubphixs` excludes channels that it cannot match to a target level.
+It removes targets with a fraction of 2% or less, except those with the largest fraction.
+After each cut, it calculates the table and fractions again.
+For each target that remains, the combined table and its fraction preserve the recombination integral at `-optimaltemperature` for the source threshold.
+The shape of the cross section can still change.
 
 ## Environment variables
 
