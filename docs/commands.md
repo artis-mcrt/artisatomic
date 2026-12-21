@@ -121,6 +121,9 @@ The command updates one nuclide at a time. It uses gamma lines from the ground l
 - If the table is absent, incomplete or has no ground level, the command reports an error and keeps the old file.
   The same rule applies if a gamma line from the ground level has no energy or intensity.
 
+Some failures stop the command immediately. Examples are a network failure that remains after the retries and
+a table header that the command does not know. That nuclide and all later nuclides then keep their old files.
+
 Check the exit status before you use the spectra. An error for one nuclide does not reverse the changes for other nuclides.
 
 ```{program-output} makeartisgammaspecfiles --help
