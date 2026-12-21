@@ -96,6 +96,7 @@ The Astrophysical Journal Supplement Series, 101, 423–434, doi:10.1086/192248 
 
 **Erratum for S III to S II.** Nahar, S. N., 1996, “Electron-Ion Recombination Rate Coefficients for Si I, Si II, S II, S III, C II, and C-like Ions C I, N II, O III, F IV, Ne V, Na VI, Mg VII, Al VIII, Si IX, and S XI: Erratum”,
 The Astrophysical Journal Supplement Series, 106, 213–214, doi:10.1086/192336 ([PDF file in the NASA Astrophysics Data System](https://articles.adsabs.harvard.edu/pdf/1996ApJS..106..213N)).
+The erratum corrects the original result. The file `s_3.trparams` names the erratum as its source.
 
 ## makeartischargetransferfile
 
