@@ -34,9 +34,8 @@ python3 -m pip install -e .
 
 ### Ca III with the data in the repository
 
-Use this example to check the installation. The `adas` handler reads the Ca III file that Git tracks.
-The built-in ion selection does not use this file for Ca III. Of its 86 levels, 65 are above the ionisation energy, and it has no photoionisation cross sections.
-The CMFGEN data set has more levels for Ca III and its own cross sections.
+Use this example to check the installation. The `adas` handler reads a Ca III file that Git tracks.
+The built-in ion selection takes Ca III from the CMFGEN data set, which also gives photoionisation cross sections.
 Run these commands from the repository root.
 
 ```sh
@@ -44,11 +43,10 @@ printf '%s\n' '[[20, [[3, "adas"]]]]' > ca_iii.json
 makeartisatomicfiles --ionhandlersfile ca_iii.json --output-folder artis_files_ca_iii
 ```
 
-Expect three warnings. Two concern the selection rules for transitions. The third reports two transitions with zero frequency.
+Three warnings are normal: two about the selection rules, and one about transitions with zero frequency.
 
 In `artis_files_ca_iii`, `adata.txt` contains 86 levels and `transitiondata.txt` contains 3,164 transitions.
-The reader gives 1,340 transitions. The program adds 1,824 transitions that have a collision strength but no transition probability in the source.
-It sets the transition probability to zero for these transitions.
+The ADAS file gives a transition probability (A) for 1,340 of them. The other 1,824 have only a collision strength, so the program sets A = 0.
 This selection has no Ca IV target, so `phixsdata_v2.txt` contains no photoionisation tables.
 
 ### Several ion stages with CMFGEN
