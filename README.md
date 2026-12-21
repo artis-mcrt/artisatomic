@@ -100,7 +100,7 @@ The package installs three more commands:
   recombrates.txt has no rates for an ion with an atomic number above 30 and no Nahar file, and ARTIS uses its own rates for it. The same applies to an ion for which CHIANTI has no radiative recombination parameters and no `.trparams` file. For such an ion, the command gives a warning that names the ion.
 - `makeartischargetransferfile` writes chargetransfer.txt, the charge transfer rate file. The default output folder is `artis_files/data` in the repository, and not in the working directory.
 - `makeartisgammaspecfiles` downloads NuDat3 decay tables and writes gamma spectra to `artis_files/data` in the repository.
-  The command needs a network connection. Use `--decaydatafolder` to select the folder that holds `betaminusdecays.txt` and `alphadecays.txt`.
+  The command needs a network connection. Use `-decaydatafolder` to select the folder that holds `betaminusdecays.txt` and `alphadecays.txt`.
   The default is the data folder of `artistools`. The command also requests scandium-44.
 
 The page [Commands](https://artisatomic.readthedocs.io/en/latest/commands.html) gives the details of each command.

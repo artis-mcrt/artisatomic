@@ -106,7 +106,7 @@ It reads the nuclides from `betaminusdecays.txt` and `alphadecays.txt`.
 It also requests scandium-44, even if neither file contains this nuclide.
 
 The default input folder is the data folder of `artistools`. Its files can be older than the files of ARTIS.
-Use `--decaydatafolder` to select the `data` folder of an ARTIS checkout.
+Use `-decaydatafolder` to select the `data` folder of an ARTIS checkout.
 The output folder for `gamma_<nuclide>.txt` is always `artis_files/data` in the artisatomic repository.
 
 ARTIS takes the gamma energy of a nuclide from the sum of the lines of its gamma file. At its end, the
