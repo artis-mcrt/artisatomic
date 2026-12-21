@@ -70,7 +70,9 @@ The test of the file names finds new folders automatically. The workflow runs on
 2. Add `artisatomicionhandlers.json` and `checksums.txt` to the folder. Use the procedure above to verify the four files.
 3. Add the folder name to `jobs.tests.strategy.matrix.testname` in the [test workflow](https://github.com/artis-mcrt/artisatomic/blob/main/.github/workflows/test.yml).
 4. Add any steps that the job needs to prepare the data for the new set.
-5. Check that the workflow runs the conversion for this set and compares all four checksums.
+5. Add a row for the set to the table in "What each set is for". In the row, give the reason for each ion.
+   Also update the count in the sentence that starts with "Of the seven atomic data sets".
+6. Check that the workflow runs the conversion for this set and compares all four checksums.
 
 ## The charge transfer set
 
