@@ -67,12 +67,16 @@ Add a separate set if the new ions are unrelated to the ions of an existing set.
 The test of the file names finds new folders automatically. The workflow runs only the sets in its matrix.
 
 1. Create a folder for the set in `tests/`.
-2. Add `artisatomicionhandlers.json` and `checksums.txt` to the folder. Use the procedure above to verify the four files.
-3. Add the folder name to `jobs.tests.strategy.matrix.testname` in the [test workflow](https://github.com/artis-mcrt/artisatomic/blob/main/.github/workflows/test.yml).
-4. Add any steps that the job needs to prepare the data for the new set.
-5. Add a row for the set to the table in "What each set is for". In the row, give the reason for each ion.
-   Also update the count in the sentence that starts with "Of the seven atomic data sets".
-6. Check that the workflow runs the conversion for this set and compares all four checksums.
+2. Add `artisatomicionhandlers.json` to the folder.
+3. Run the conversion for the set with the example above. Omit the `md5sum --strict -c` command.
+   The set has no `checksums.txt` yet.
+4. Verify the values in the four output files.
+5. Write `checksums.txt` with the second `md5sum` command above.
+6. Add the folder name to `jobs.tests.strategy.matrix.testname` in the [test workflow](https://github.com/artis-mcrt/artisatomic/blob/main/.github/workflows/test.yml).
+7. Add any steps that the job needs to prepare the data for the new set.
+8. Add a row for the set to the table in "What each set is for". In the row, give the reason for each ion.
+9. Update the paragraph above that gives the number of sets and the data that they need.
+10. Check that the workflow runs the conversion for this set and compares all four checksums.
 
 ## The charge transfer set
 
