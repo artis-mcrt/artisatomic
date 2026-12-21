@@ -128,21 +128,22 @@ layouts that it reads.
 
 ## Tab completion
 
-`makeartisatomicfiles`, `makeartisrecombratefile` and `makeartischargetransferfile` use
-[argcomplete](https://kislyuk.github.io/argcomplete/). The gamma command has no tab completion for its options.
-
-To complete the options of `makeartisatomicfiles` in bash or zsh, activate the Python environment of the package.
-Then run this command.
+The four console scripts use [argcomplete](https://kislyuk.github.io/argcomplete/).
+To complete the options of a command in bash or zsh, run this line:
 
 ```sh
 eval "$(register-python-argcomplete makeartisatomicfiles)"
 ```
 
-For each other command, replace `makeartisatomicfiles` with `makeartisrecombratefile` or `makeartischargetransferfile`.
-To use tab completion in each new shell, add the applicable lines to the startup file of the shell.
-The startup file must activate the Python environment before these lines.
-That environment holds `register-python-argcomplete`.
+This line is for `makeartisatomicfiles`. For another command, replace that name with `makeartisrecombratefile`,
+`makeartischargetransferfile` or `makeartisgammaspecfiles`.
 
-In zsh, the command needs the zsh completion system.
-If zsh gives the error `command not found: compdef`, run `autoload -Uz compinit && compinit` before the command.
-In the startup file, put that line before the lines for tab completion.
+The Python environment of the package holds `register-python-argcomplete`. Activate that environment before you run the line.
+In zsh, the line also needs the zsh completion system.
+If zsh gives the error `command not found: compdef`, run `autoload -Uz compinit && compinit` first.
+
+To use tab completion in each new shell, add these lines to the startup file of the shell, in this order:
+
+1. The line that activates the Python environment.
+2. In zsh, the line `autoload -Uz compinit && compinit`, if the file does not run `compinit` already.
+3. The line for each command that you use.

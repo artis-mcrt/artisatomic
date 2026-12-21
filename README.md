@@ -104,24 +104,25 @@ The package installs three more commands:
 The page [Commands](https://artisatomic.readthedocs.io/en/latest/commands.html) gives the details of each command.
 
 ### Tab completion
-`makeartisatomicfiles`, `makeartisrecombratefile` and `makeartischargetransferfile` use
-[argcomplete](https://kislyuk.github.io/argcomplete/). The gamma command has no tab completion for its options.
-
-To complete the options of `makeartisatomicfiles` in bash or zsh, activate the Python environment of the package.
-Then run this command.
+The four commands use [argcomplete](https://kislyuk.github.io/argcomplete/).
+To complete the options of a command in bash or zsh, run this line:
 
 ```sh
 eval "$(register-python-argcomplete makeartisatomicfiles)"
 ```
 
-For each other command, replace `makeartisatomicfiles` with `makeartisrecombratefile` or `makeartischargetransferfile`.
-To use tab completion in each new shell, add the applicable lines to the startup file of the shell.
-The startup file must activate the Python environment before these lines.
-That environment holds `register-python-argcomplete`.
+This line is for `makeartisatomicfiles`. For another command, replace that name with `makeartisrecombratefile`,
+`makeartischargetransferfile` or `makeartisgammaspecfiles`.
 
-In zsh, the command needs the zsh completion system.
-If zsh gives the error `command not found: compdef`, run `autoload -Uz compinit && compinit` before the command.
-In the startup file, put that line before the lines for tab completion.
+The Python environment of the package holds `register-python-argcomplete`. Activate that environment before you run the line.
+In zsh, the line also needs the zsh completion system.
+If zsh gives the error `command not found: compdef`, run `autoload -Uz compinit && compinit` first.
+
+To use tab completion in each new shell, add these lines to the startup file of the shell, in this order:
+
+1. The line that activates the Python environment.
+2. In zsh, the line `autoload -Uz compinit && compinit`, if the file does not run `compinit` already.
+3. The line for each command that you use.
 
 ## Support
 The project has no resources for support. An issue or a question can stay with no reply. The documentation, the help text of each command and the log file of a run are the sources of information.
