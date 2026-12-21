@@ -129,11 +129,13 @@ layouts that it reads.
 ## Tab completion
 
 `makeartisatomicfiles`, `makeartisrecombratefile` and `makeartischargetransferfile` use
-[argcomplete](https://kislyuk.github.io/argcomplete/). To complete the options of a command in bash
-or zsh, run this line:
+[argcomplete](https://kislyuk.github.io/argcomplete/). The gamma command has no tab completion for its options.
+
+To complete the options of `makeartisatomicfiles` in bash or zsh, run this command.
 
 ```sh
 eval "$(register-python-argcomplete makeartisatomicfiles)"
 ```
 
-To use the completion in each new shell, add the line to the startup file of the shell.
+For each other command, replace `makeartisatomicfiles` with `makeartisrecombratefile` or `makeartischargetransferfile`.
+To use tab completion in each new shell, add the applicable lines to the startup file of the shell.

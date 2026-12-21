@@ -104,13 +104,17 @@ The package installs three more commands:
 The page [Commands](https://artisatomic.readthedocs.io/en/latest/commands.html) gives the details of each command.
 
 ### Tab completion
-The commands with options use [argcomplete](https://kislyuk.github.io/argcomplete/). To complete the options of a command in bash or zsh, run this line:
+`makeartisatomicfiles`, `makeartisrecombratefile` and `makeartischargetransferfile` use
+[argcomplete](https://kislyuk.github.io/argcomplete/). The gamma command has no tab completion for its options.
+
+To complete the options of `makeartisatomicfiles` in bash or zsh, run this command.
 
 ```sh
 eval "$(register-python-argcomplete makeartisatomicfiles)"
 ```
 
-To use the completion in each new shell, add the line to the startup file of the shell.
+For each other command, replace `makeartisatomicfiles` with `makeartisrecombratefile` or `makeartischargetransferfile`.
+To use tab completion in each new shell, add the applicable lines to the startup file of the shell.
 
 ## Support
 The project has no resources for support. An issue or a question can stay with no reply. The documentation, the help text of each command and the log file of a run are the sources of information.
