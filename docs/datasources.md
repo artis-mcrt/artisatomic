@@ -81,12 +81,18 @@ The option `--nophixs` skips all cross sections and omits `phixsdata_v2.txt`.
 ### Photoionisation targets
 
 The output has one cross section table for each initial level with data. Each target gets a fraction of this table.
+The CMFGEN reader and the Co II data of `cmfgen_qubphixs` have a cut for weak targets.
+The cut removes targets with a fraction of 2% or less, except those with the largest fraction.
+The two rules use different quantities for the fractions, and they apply the cut differently.
+
 The CMFGEN reader calculates the fractions from the sums of the cross sections in the reduced tables.
+It applies the cut one time. It then calculates the table and fractions again from the targets that remain.
 If the routes have different shapes, the recombination rate of a target can change.
 
 For Co II, `cmfgen_qubphixs` excludes channels that it cannot match to a target level.
-It removes targets with a fraction of 2% or less, except those with the largest fraction.
+It calculates the fractions from the recombination integrals of the reduced tables.
 After each cut, it calculates the table and fractions again.
+It repeats the cut until each target that remains has a fraction above 2%, or has the largest fraction.
 For each target that remains, the combined table and its fraction preserve the recombination integral at `-optimaltemperature` for the source threshold.
 The shape of the cross section can still change.
 
