@@ -35,7 +35,8 @@ python3 -m pip install -e .
 ### Ca III with the data in the repository
 
 Use this example to check the installation. The `adas` handler reads the Ca III file that Git tracks.
-Of its 86 levels, 65 have energies above the ionisation energy. The built-in ion selection skips this file for Ca III.
+The built-in ion selection does not use this file for Ca III. Of its 86 levels, 65 are above the ionisation energy, and it has no photoionisation cross sections.
+The CMFGEN data set has more levels for Ca III and its own cross sections.
 Run these commands from the repository root.
 
 ```sh
