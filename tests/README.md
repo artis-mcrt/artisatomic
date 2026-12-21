@@ -63,7 +63,14 @@ trimming a set for speed can silently delete coverage while looking like a routi
 
 ## Adding a set
 
-Add a separate set if the new ions are unrelated to the ions of an existing set. The workflow runs the sets in parallel.
+Add a separate set if the new ions are unrelated to the ions of an existing set.
+The test of the file names finds new folders automatically. The workflow runs only the sets in its matrix.
+
+1. Create a folder for the set in `tests/`.
+2. Add `artisatomicionhandlers.json` and `checksums.txt` to the folder. Use the procedure above to verify the four files.
+3. Add the folder name to `jobs.tests.strategy.matrix.testname` in the [test workflow](https://github.com/artis-mcrt/artisatomic/blob/main/.github/workflows/test.yml).
+4. Add any steps that the job needs to prepare the data for the new set.
+5. Check that the workflow runs the conversion for this set and compares all four checksums.
 
 ## The charge transfer set
 
