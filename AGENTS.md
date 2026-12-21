@@ -31,7 +31,7 @@ The command-line scripts (`makeartisatomicfiles`, `makeartisrecombratefile`, `ma
 
 ## Setup
 
-The project requires Python >= 3.13 and uses [uv](https://docs.astral.sh/uv/):
+The project requires Python 3.13 or later. Use [uv](https://docs.astral.sh/uv/) 0.13.12 or later.
 
 ```sh
 uv sync --frozen
@@ -54,7 +54,8 @@ The Kurucz, ADAS, MONS and Floers+25 tests read committed samples. The full test
 
 Run all commands through uv so they use the locked environment:
 
-- Tests: `uv run -m pytest`
+- Run the default tests with `uv run -m pytest`. Without `h5py`, pytest skips the tests that need it.
+- For all tests, prepare the data sets in the Setup section. Then run `ARTISATOMIC_TESTMODE=1 uv run --isolated --python 3.14 --extra hdf5 -m pytest`.
 - Lint and autofix: `uv run ruff check --fix .`
 - Format: `uv run ruff format .`
 - Type checks: `uv run pyrefly check`, `uv run ty check`
