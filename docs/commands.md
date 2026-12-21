@@ -116,6 +116,7 @@ A difference can be correct: the decay file can include the energy of X-ray line
 does not hold. The command therefore does not stop.
 
 ```{program-output} makeartisgammaspecfiles --help
+:nostderr:
 ```
 
 ## hdf5_to_parquet.py
