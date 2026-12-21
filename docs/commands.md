@@ -128,9 +128,8 @@ layouts that it reads.
 
 ## Tab completion
 
-`makeartisatomicfiles`, `makeartisrecombratefile` and `makeartischargetransferfile` use
-[argcomplete](https://kislyuk.github.io/argcomplete/). To complete the options of a command in bash
-or zsh, run this line:
+The four console scripts use [argcomplete](https://kislyuk.github.io/argcomplete/).
+To complete the options of a command in bash or zsh, run this line:
 
 ```sh
 eval "$(register-python-argcomplete makeartisatomicfiles)"

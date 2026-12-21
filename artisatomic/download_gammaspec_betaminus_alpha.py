@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# PYTHON_ARGCOMPLETE_OK
 """Download the NuDat3 decay tables of the NNDC and write the gamma spectra that ARTIS uses."""
 
 import argparse
@@ -6,6 +7,7 @@ import io
 import math
 from pathlib import Path
 
+import argcomplete
 import artistools as at
 import polars as pl
 import requests
@@ -152,6 +154,7 @@ def main():
             " ARTIS. The command also requests scandium-44, even if neither file contains it."
         ),
     )
+    argcomplete.autocomplete(parser)
     args = parser.parse_args()
     decaydatafolder = args.decaydatafolder if args.decaydatafolder is not None else at.get_path("datadir")
     print(f"The nuclides come from betaminusdecays.txt and alphadecays.txt in {decaydatafolder}")

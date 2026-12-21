@@ -28,6 +28,22 @@ def test_arguments_stop_before_conversion(monkeypatch, capsys, argument, status)
     assert "usage:" in captured.out + captured.err
 
 
+def test_tab_completion_stops_before_conversion(monkeypatch):
+    """A shell completion starts the command with no arguments, so it must end before the download."""
+
+    class CompletionError(Exception):
+        """The command got to the completion."""
+
+    def complete(_parser: object):
+        raise CompletionError
+
+    monkeypatch.setattr("sys.argv", ["makeartisgammaspecfiles"])
+    monkeypatch.setattr(gamma.argcomplete, "autocomplete", complete)
+    monkeypatch.setattr(gamma.requests, "Session", stop_at_request)
+    with pytest.raises(CompletionError):
+        gamma.main()
+
+
 def write_decay_tables(folder: Path, duplicated: str) -> None:
     """Write the two decay tables into the folder, with two rows for one nuclide in the duplicated table."""
     rows = {"betaminusdecays.txt": "44 21 1.0 0.5 0.3 0.2 100.0\n", "alphadecays.txt": "210 84 1 0 2.0 5 0 5 0 0\n"}
