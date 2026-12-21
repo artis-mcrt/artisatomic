@@ -76,7 +76,7 @@ The CHIANTI routine `recomb_rate.pro` also uses a `.trparams` file in place of t
 
 For the CHIANTI recombination data, see Dere, K. P., Landi, E., Young, P. R., Del Zanna, G., Landini, M., Mason, H. E., 2009,
 “CHIANTI – an atomic database for emission lines. IX. Ionization rates, recombination rates, ionization equilibria for the elements hydrogen through zinc and updated atomic data”,
-Astronomy & Astrophysics, 498, 915–929, [10.1051/0004-6361/200911712](https://ui.adsabs.harvard.edu/abs/2009A%26A...498..915D/abstract).
+Astronomy & Astrophysics, 498, 915–929, doi:10.1051/0004-6361/200911712 ([abstract in the NASA Astrophysics Data System](https://ui.adsabs.harvard.edu/abs/2009A%26A...498..915D/abstract)).
 
 CHIANTI 10.1 and CHIANTI 11.0.2 have a `.trparams` file for seven ions. Each file holds the result
 of a unified calculation of the radiative and the dielectronic recombination:
@@ -92,10 +92,10 @@ of a unified calculation of the radiative and the dielectronic recombination:
 | `s_3.trparams` | S III to S II | See the original result and the erratum below. |
 
 **Original result for S III to S II.** Nahar, S. N., 1995, “Electron-Ion Recombination Rate Coefficients for Si I, Si II, S II, S III, C II, and C-like Ions C I, N II, O III, F IV, Ne V, Na VI, Mg VII, Al VIII, Si IX, and S XI”,
-The Astrophysical Journal Supplement Series, 101, 423–434, [10.1086/192248](https://articles.adsabs.harvard.edu/pdf/1995ApJS..101..423N).
+The Astrophysical Journal Supplement Series, 101, 423–434, doi:10.1086/192248 ([PDF file in the NASA Astrophysics Data System](https://articles.adsabs.harvard.edu/pdf/1995ApJS..101..423N)).
 
 **Erratum for S III to S II.** Nahar, S. N., 1996, “Electron-Ion Recombination Rate Coefficients for Si I, Si II, S II, S III, C II, and C-like Ions C I, N II, O III, F IV, Ne V, Na VI, Mg VII, Al VIII, Si IX, and S XI: Erratum”,
-The Astrophysical Journal Supplement Series, 106, 213–214, [10.1086/192336](https://articles.adsabs.harvard.edu/pdf/1996ApJS..106..213N).
+The Astrophysical Journal Supplement Series, 106, 213–214, doi:10.1086/192336 ([PDF file in the NASA Astrophysics Data System](https://articles.adsabs.harvard.edu/pdf/1996ApJS..106..213N)).
 
 ## makeartischargetransferfile
 
