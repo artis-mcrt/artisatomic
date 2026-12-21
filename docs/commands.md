@@ -114,17 +114,15 @@ command names each nuclide whose sum differs by more than 10 % from the gamma en
 A difference can be correct: the decay file can include the energy of X-ray lines, which the gamma file
 does not hold. The command therefore does not stop.
 
-The command updates one nuclide at a time. It uses gamma lines from the ground level with an intensity of at least `5e-5` per decay.
+The command uses the gamma lines of the ground level with an intensity of at least `5e-5` per decay. For each nuclide:
 
-- If one or more lines meet this limit, the command writes a new file for the nuclide.
-- If a complete table has a ground level but no such lines, the command removes the old file.
-- If the table is absent, incomplete or has no ground level, the command reports an error and keeps the old file.
-  The same rule applies if a gamma line from the ground level has no energy or intensity.
+- It replaces the gamma file if the NuDat table has such a line.
+- It removes the old file if the table has no such line.
+- It keeps the old file and reports an error if the table is absent or incomplete, or has no ground level.
+  It does the same if a gamma line of the ground level has no energy or no intensity.
 
-Some failures stop the command immediately. Examples are a network failure that remains after the retries and
-a table header that the command does not know. That nuclide and all later nuclides then keep their old files.
-
-Check the exit status before you use the spectra. An error for one nuclide does not reverse the changes for other nuclides.
+An unknown table header, or a network failure that remains after the retries, stops the command. The remaining
+nuclides then keep their old files. A failed run can thus leave new and old files together, so check the exit status.
 
 ```{program-output} makeartisgammaspecfiles --help
 ```
