@@ -44,9 +44,8 @@ A file with the name `artisatomicionhandlers.json` in the working directory cont
 ```
 
 ```{warning}
-After an upgrade, `makeartisatomicfiles` moves files from `atomic-data-qub` to `atomic-data-adas`, even with `--listions`.
-If the new folder already has a file with the same name, the old file stays in `atomic-data-qub`.
-The program gives a warning for these files.
+If an earlier release left the folder `atomic-data-qub`, `makeartisatomicfiles` moves its files to `atomic-data-adas`, even with `--listions`.
+If `atomic-data-adas` has a file with the same name, the old file stays, and the program gives a warning. No handler reads the old file.
 ```
 
 ## The built-in ion selection

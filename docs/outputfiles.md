@@ -20,10 +20,9 @@ During conversion, the program writes to a work folder. It moves the files into 
 If a reader fails, the terminal shows the error. The program saves the log as `artisatomiclog_failed.txt` and keeps the output of the previous successful run.
 
 ```{warning}
-Before you use an old output folder again, copy any files that you need from its `atomic_data_logs` folder.
-After a successful conversion, the program removes the old log files for each ion, such as `fe2.txt`, and `artisatomicionhandlers.json` from that folder.
-It keeps the ion handlers file of the current run and unrelated files.
-If `atomic_data_logs` is a symbolic link, the program leaves the link and its files in place.
+A successful run removes the logs of an earlier release from the folder `atomic_data_logs` in the output folder.
+It removes each file with the name of an ion log, for example `fe2.txt`. It also removes `artisatomicionhandlers.json`, unless the run uses that file.
+Before the run, copy the files that you need.
 ```
 
 ## Comments in the output files
