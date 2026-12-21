@@ -88,5 +88,5 @@ Do not give an ion limit to the later run. The record holds only the ions that t
 
 The record contains only the ions and their handlers. To reproduce the results, use the same program version, input data and conversion options.
 Keep the test mode the same for both runs.
-For example, if the first run used `--electrontemperature 9000 --nophixs`, give both options again.
+For example, if the first run used `-electrontemperature 9000 -nophixs`, give both options again.
 For identical file comments, also keep the same [creation time](outputfiles.md#comments-in-the-output-files).

@@ -47,7 +47,7 @@ ARTIS v2026.11.9 accepts both comment lines and comments after data in this file
 The log file `artisatomiclog.txt` holds the same lines for all ions. Some kinds of detail line occur for many levels or transitions of one ion. For such a kind, the comment block gives only the first line, with the count. The log file has each of those lines.
 
 The file `artisatomicionhandlers_used.json` is in the output folder beside the log file.
-Use this record with `--ionhandlersfile` to select the same ions and handlers.
+Use this record with `-ionhandlersfile` to select the same ions and handlers.
 See [Repeat a run](ionselection.md#repeat-a-run) for the other settings.
 
 ARTIS v2023.10 and later skip comment blocks in `adata.txt`, `transitiondata.txt` and `phixsdata_v2.txt`.
