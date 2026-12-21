@@ -131,7 +131,8 @@ layouts that it reads.
 `makeartisatomicfiles`, `makeartisrecombratefile` and `makeartischargetransferfile` use
 [argcomplete](https://kislyuk.github.io/argcomplete/). The gamma command has no tab completion for its options.
 
-To complete the options of `makeartisatomicfiles` in bash or zsh, run this command.
+To complete the options of `makeartisatomicfiles` in bash or zsh, activate the Python environment of the package.
+Then run this command.
 
 ```sh
 eval "$(register-python-argcomplete makeartisatomicfiles)"
@@ -139,3 +140,9 @@ eval "$(register-python-argcomplete makeartisatomicfiles)"
 
 For each other command, replace `makeartisatomicfiles` with `makeartisrecombratefile` or `makeartischargetransferfile`.
 To use tab completion in each new shell, add the applicable lines to the startup file of the shell.
+The startup file must activate the Python environment before these lines.
+That environment holds `register-python-argcomplete`.
+
+In zsh, the command needs the zsh completion system.
+If zsh gives the error `command not found: compdef`, run `autoload -Uz compinit && compinit` before the command.
+In the startup file, put that line before the lines for tab completion.
