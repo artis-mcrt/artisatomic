@@ -27,6 +27,8 @@ The option `-electrontemperature` sets the temperature for the collision strengt
 
 The file comment gives the creation time in Coordinated Universal Time (UTC).
 Outside test mode, `SOURCE_DATE_EPOCH` sets only this time. Use the same value for both runs to get the same time.
+The value is a whole number of seconds since 1970-01-01T00:00:00Z. If the earlier run had no value, convert the creation time in its file comment.
+For example, the value for `2026-09-21T12:34:56Z` is `1789994096`.
 `ARTISATOMIC_TESTMODE=1` selects the test samples and sets the time to `1970-01-01T00:00:00Z`.
 In test mode, the program ignores `SOURCE_DATE_EPOCH`.
 
