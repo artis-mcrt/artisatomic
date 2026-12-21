@@ -20,6 +20,8 @@ build:
             - uv venv --python 3.14 "${READTHEDOCS_VIRTUALENV_PATH}"
         install:
             - UV_PROJECT_ENVIRONMENT="${READTHEDOCS_VIRTUALENV_PATH}" uv sync --frozen --python 3.14 --no-default-groups --group docs
+            # Put the font cache message in the build log before Sphinx reads the help text.
+            - '"${READTHEDOCS_VIRTUALENV_PATH}/bin/makeartisrecombratefile" --help > /dev/null'
 
 sphinx:
     configuration: docs/conf.py

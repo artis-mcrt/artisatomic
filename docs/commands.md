@@ -37,6 +37,7 @@ More points with the same step only extend the frequency range of a table.
 `makeartisrecombratefile` writes recombrates.txt into the output folder of `makeartisatomicfiles`.
 
 ```{program-output} makeartisrecombratefile --help
+:nostderr:
 ```
 
 The repository does not hold the Nahar files. The command looks for them in the folder
