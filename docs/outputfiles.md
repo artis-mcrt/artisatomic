@@ -25,12 +25,7 @@ The file comment explains the fields and gives the options that apply to all ion
 For example, `-optimaltemperature` sets the temperature for the reduction of the cross sections.
 The option `-electrontemperature` sets the temperature for the collision strengths.
 
-The file comment gives the creation time in Coordinated Universal Time (UTC).
-Outside test mode, `SOURCE_DATE_EPOCH` sets only this time. Use the same value for both runs to get the same time.
-The value is a whole number of seconds since 1970-01-01T00:00:00Z. If the earlier run had no value, convert the creation time in its file comment.
-For example, the value for `2026-09-21T12:34:56Z` is `1789994096`.
-`ARTISATOMIC_TESTMODE=1` selects the test samples and sets the time to `1970-01-01T00:00:00Z`.
-In test mode, the program ignores `SOURCE_DATE_EPOCH`.
+The file comment gives the creation time in UTC. To give the files of a later run the same time, set `SOURCE_DATE_EPOCH` to that time in seconds since 1970. For example, `1789994096` gives 2026-09-21T12:34:56Z. `ARTISATOMIC_TESTMODE=1` gives a fixed time of 1970-01-01T00:00:00Z, and the test mode comes before `SOURCE_DATE_EPOCH`.
 
 adata.txt, transitiondata.txt and phixsdata_v2.txt have a comment block before the data of each ion. Each line of a comment block starts with `#`. A comment block gives:
 
@@ -46,11 +41,7 @@ In `phixsdata_v2.txt`, only ions with a cross section table have a comment block
 artisatomic writes only numbers in `compositiondata.txt` for compatibility with older ARTIS releases.
 ARTIS v2026.11.9 accepts both comment lines and comments after data in this file. [ARTIS reader change](https://github.com/artis-mcrt/artis/pull/616)
 
-The log file `artisatomiclog.txt` holds the same lines for all ions. Some kinds of detail line occur for many levels or transitions of one ion. For such a kind, the comment block gives only the first line, with the count. The log file has each of those lines.
-
-The file `artisatomicionhandlers_used.json` is in the output folder beside the log file.
-Use this record with `-ionhandlersfile` to select the same ions and handlers.
-See [Repeat a run](ionselection.md#repeat-a-run) for the other settings.
+The log file `artisatomiclog.txt` holds the same lines for all ions. Some kinds of detail line occur for many levels or transitions of one ion. For such a kind, the comment block gives only the first line, with the count. The log file has each of those lines. The log file is in the output folder, beside `artisatomicionhandlers_used.json`, which records the ions and the handlers of the run. The section [Repeat a run](ionselection.md#repeat-a-run) says how to use that record.
 
 ARTIS v2023.10 and later skip comment blocks in `adata.txt`, `transitiondata.txt` and `phixsdata_v2.txt`.
 For an older release, run these commands in the folder with the three files.

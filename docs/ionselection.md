@@ -86,7 +86,10 @@ makeartisatomicfiles -ionhandlersfile artis_files/artisatomicionhandlers_used.js
 
 Do not give an ion limit to the later run. The record holds only the ions that the limits kept.
 
-The record contains only the ions and their handlers. To reproduce the results, use the same program version, input data and conversion options.
-Keep the test mode the same for both runs.
-For example, if the first run used `-electrontemperature 9000 -nophixs`, give both options again.
-For identical file comments, also keep the same [creation time](outputfiles.md#comments-in-the-output-files).
+The record holds no other setting. To get the same results, also keep these the same:
+
+- the version of artisatomic;
+- the input data and the test mode;
+- the other conversion options, for example `-electrontemperature` and `-nophixs`.
+
+To get identical file comments, also set the [creation time](outputfiles.md#comments-in-the-output-files).
