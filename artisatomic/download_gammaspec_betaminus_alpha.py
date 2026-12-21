@@ -149,7 +149,7 @@ def main():
         help=(
             "Folder that holds betaminusdecays.txt and alphadecays.txt, for example the data folder of an ARTIS"
             " checkout. The default is the data folder of artistools. Its files can be older than the files of"
-            " ARTIS, and the command writes a gamma file only for a nuclide of the two files."
+            " ARTIS. The command also requests scandium-44, even if neither file contains it."
         ),
     )
     args = parser.parse_args()

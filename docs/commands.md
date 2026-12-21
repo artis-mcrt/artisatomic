@@ -101,13 +101,13 @@ in `atomic-data-chargetransfer`, so the command needs no download.
 
 ## makeartisgammaspecfiles
 
-`makeartisgammaspecfiles` downloads the NuDat3 decay tables and writes a gamma spectrum for each nuclide that has gamma lines.
-The command needs a network connection. It reads the nuclides from `betaminusdecays.txt` and
-`alphadecays.txt`, and it writes a gamma file only for a nuclide of those two files. The default folder
-of the two files is the data folder of artistools. Those files can be older than the files of ARTIS.
-Give the `data` folder of an ARTIS checkout with `-decaydatafolder` to use the nuclides of ARTIS.
-The command writes each file `gamma_<nuclide>.txt` into `artis_files/data` in the repository, and no
-option changes that folder.
+`makeartisgammaspecfiles` downloads NuDat3 decay tables and writes gamma spectra. The command needs a network connection.
+It reads the nuclides from `betaminusdecays.txt` and `alphadecays.txt`.
+It also requests scandium-44, even if neither file contains this nuclide.
+
+The default input folder is the data folder of `artistools`. Its files can be older than the files of ARTIS.
+Use `--decaydatafolder` to select the `data` folder of an ARTIS checkout.
+The output folder for `gamma_<nuclide>.txt` is always `artis_files/data` in the artisatomic repository.
 
 ARTIS takes the gamma energy of a nuclide from the sum of the lines of its gamma file. At its end, the
 command names each nuclide whose sum differs by more than 10 % from the gamma energy of the decay file.
