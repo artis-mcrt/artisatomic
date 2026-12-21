@@ -132,18 +132,11 @@ The four console scripts use [argcomplete](https://kislyuk.github.io/argcomplete
 To complete the options of a command in bash or zsh, run this line:
 
 ```sh
-eval "$(register-python-argcomplete makeartisatomicfiles)"
+eval "$(register-python-argcomplete makeartisatomicfiles makeartisrecombratefile makeartischargetransferfile makeartisgammaspecfiles)"
 ```
 
-This line is for `makeartisatomicfiles`. For another command, replace that name with `makeartisrecombratefile`,
-`makeartischargetransferfile` or `makeartisgammaspecfiles`.
+Activate the Python environment of the package before you run the line.
+If zsh gives the error `command not found: compdef`, run `autoload -Uz compinit && compinit` before the line.
 
-The Python environment of the package holds `register-python-argcomplete`. Activate that environment before you run the line.
-In zsh, the line also needs the zsh completion system.
-If zsh gives the error `command not found: compdef`, run `autoload -Uz compinit && compinit` first.
-
-To use tab completion in each new shell, add these lines to the startup file of the shell, in this order:
-
-1. The line that activates the Python environment.
-2. In zsh, the line `autoload -Uz compinit && compinit`, if the file does not run `compinit` already.
-3. The line for each command that you use.
+In the startup file of the shell, add the activation, `compinit` (only in zsh) and this line, in this order.
+Each new shell then has the completion.
