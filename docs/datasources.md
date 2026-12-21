@@ -87,6 +87,8 @@ The two rules use different quantities for the fractions, and they apply the cut
 
 The CMFGEN reader calculates the fractions from the sums of the cross sections in the reduced tables.
 It applies the cut one time. It then calculates the table and fractions again from the targets that remain.
+A target of the CMFGEN data can be a term. After the cut, the levels of that term share its fraction in proportion to their statistical weights.
+A level can thus get a fraction of less than 2%.
 If the routes have different shapes, the recombination rate of a target can change.
 
 For Co II, `cmfgen_qubphixs` excludes channels that it cannot match to a target level.
