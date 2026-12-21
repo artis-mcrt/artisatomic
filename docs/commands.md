@@ -28,10 +28,10 @@ In classic mode, each value is an average of the source over the interval from i
 The last classic value is for the interval above the last point. ARTIS takes no cross section above the last point, so it does not use that value.
 
 A coarse grid still changes the shape of the cross section and the rates at other temperatures.
-When the CMFGEN reader combines routes with different shapes, the rate of a target can change.
-For Co II, `cmfgen_qubphixs` uses a different rule. See [Photoionisation targets](datasources.md#photoionisation-targets).
 If those errors are important, decrease `-phixsnuincrement` and increase `-nphixspoints` together.
 More points with the same step only extend the frequency range of a table.
+
+All targets of a level share one table, which can also change their rates. See [Photoionisation targets](datasources.md#photoionisation-targets).
 
 ## makeartisrecombratefile
 

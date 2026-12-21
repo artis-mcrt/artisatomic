@@ -69,8 +69,9 @@ A photoionisation table connects an initial level to one or more levels of the n
 The highest selected stage of each element has no target stage in the selection, so it gets no photoionisation table.
 
 For each lower stage, the program uses the cross section tables that the handler supplies.
-The program can estimate hydrogenic cross sections for the lowest levels only if the handler supplies no table for that ion.
-If the handler supplies even one table, the other levels of that ion get no hydrogenic estimate.
+If the handler supplies no table for an ion, the program can estimate hydrogenic cross sections for the lowest levels.
+If it supplies a table for even one level, the other levels get no estimate.
+
 The estimate needs the principal quantum number of each level. Some handlers, such as `mons`, cannot determine this number.
 The estimate also needs the hydrogen tables from CMFGEN, even for a different handler.
 If the CMFGEN data set is missing, the error message names the download script.
@@ -80,23 +81,21 @@ The option `--nophixs` skips all cross sections and omits `phixsdata_v2.txt`.
 
 ### Photoionisation targets
 
-The output has one cross section table for each initial level with data. Each target gets a fraction of this table.
-The CMFGEN reader and the Co II data of `cmfgen_qubphixs` have a cut for weak targets.
-The cut removes targets with a fraction of 2% or less, except those with the largest fraction.
-The two rules use different quantities for the fractions, and they apply the cut differently.
+Each initial level with data has one cross section table, and each of its targets gets a fraction of that table.
+The table has the shape of the sum of the reduced tables of the targets. A reduced table is a source table on the output grid.
+The program removes each target with a fraction of 2% or less, but never a target with the largest fraction.
+It then calculates the table and the fractions again from the targets that remain.
 
-The CMFGEN reader calculates the fractions from the sums of the cross sections in the reduced tables.
-It applies the cut one time. It then calculates the table and fractions again from the targets that remain.
-A target of the CMFGEN data can be a term. After the cut, the levels of that term share its fraction in proportion to their statistical weights.
-A level can thus get a fraction of less than 2%.
-If the routes have different shapes, the recombination rate of a target can change.
+The CMFGEN reader and the Co II data of `cmfgen_qubphixs` have different rules:
 
-For Co II, `cmfgen_qubphixs` excludes channels that it cannot match to a target level.
-It calculates the fractions from the recombination integrals of the reduced tables.
-After each cut, it calculates the table and fractions again.
-It repeats the cut until each target that remains has a fraction above 2%, or has the largest fraction.
-For each target that remains, the combined table and its fraction preserve the recombination integral at `-optimaltemperature` for the source threshold.
-The shape of the cross section can still change.
+| | CMFGEN reader | Co II data of `cmfgen_qubphixs` |
+|---|---|---|
+| source of the fractions | the sum of the values in each reduced table | the recombination integral of each reduced table |
+| cut at 2% | one time | again until it removes no target |
+| recombination rate of a target that remains | can change if the reduced tables have different shapes | stays the same at `-optimaltemperature`, for the threshold of the source |
+| target that matches no level of the next ion stage | becomes the ground level | gets no cross section |
+
+A CMFGEN target can be a term. After the cut, its levels share its fraction in proportion to their statistical weights, so a level can get less than 2%.
 
 ## Environment variables
 
