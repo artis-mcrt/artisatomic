@@ -34,14 +34,20 @@ python3 -m pip install -e .
 
 ### Ca III with the data in the repository
 
-Run these commands from the repository root. The `adas` handler reads the Ca III data that Git tracks.
+Use this example to check the installation. The `adas` handler reads the Ca III file that Git tracks.
+Of its 86 levels, 65 have energies above the ionisation energy. The built-in ion selection skips this file for Ca III.
+Run these commands from the repository root.
 
 ```sh
 printf '%s\n' '[[20, [[3, "adas"]]]]' > ca_iii.json
 makeartisatomicfiles --ionhandlersfile ca_iii.json --output-folder artis_files_ca_iii
 ```
 
+Expect three warnings. Two concern the selection rules for transitions. The third reports two transitions with zero frequency.
+
 In `artis_files_ca_iii`, `adata.txt` contains 86 levels and `transitiondata.txt` contains 3,164 transitions.
+The reader gives 1,340 transitions. The program adds 1,824 transitions that have a collision strength but no transition probability in the source.
+It sets the transition probability to zero for these transitions.
 This selection has no Ca IV target, so `phixsdata_v2.txt` contains no photoionisation tables.
 
 ### Several ion stages with CMFGEN
