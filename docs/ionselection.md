@@ -63,33 +63,25 @@ The built-in ion selection needs these data sets. The page [Data sources](dataso
 
 The selection also takes the JPLT ions if the folder `atomic-data-tanaka-jplt/data_v2.1` exists. With no such folder, the selection has no JPLT ion, and the program gives no warning. The ADAS ions also come only from the files that exist.
 
-The JPLT files for Sr IV and Sr VI can introduce a gap in the selection. No built-in source supplies Sr V.
-With these files, `--listions --maxionstage 6` stops because Sr V is absent.
-Without the JPLT files, the same command selects only Sr I–III for strontium.
+No data source of the built-in ion selection holds Sr V. Thus the check of the ion stages stops a selection that holds Sr IV and Sr VI, which only the JPLT files give. An example is `-maxionstage 6` with the JPLT files and the default values of the other two limits.
 
 ## Show the selection
 
-`--listions` prints the selection in the format of an ion handlers file and stops.
-The program reads no ion and writes no output file.
-
-Use a new file name for the selection. The shell empties an existing file after `>` before the command starts.
-Never direct the output to `artisatomicionhandlers.json` in the working directory. The program can read that file as its input.
-
-For a first run, use `ca_iii.json` from the [quick start](index.md#ca-iii-with-the-data-in-the-repository).
-The repository contains all the data for this example.
+`--listions` prints the selection and stops. The program reads no ion and writes no output file. The standard output holds the selection only, in the format of an ion handlers file. Thus the output is a start for a file that you edit:
 
 ```sh
-makeartisatomicfiles --listions --ionhandlersfile ca_iii.json > copied_ions.json &&
-    makeartisatomicfiles --ionhandlersfile copied_ions.json --output-folder ca_copy
+makeartisatomicfiles --listions -maxatomicnumber 30 > my_ions.json
+makeartisatomicfiles -ionhandlersfile my_ions.json
 ```
 
-For the built-in selection below, `--listions` needs the Floers+25 folder even with `--maxatomicnumber 30`.
-The conversion also needs the CMFGEN data set. See [Data sources](datasources.md).
-The shell starts the conversion only if `--listions` succeeds.
+Do not write the output to `artisatomicionhandlers.json` in the working directory. The shell empties that file before the program reads it, and the program then stops.
+
+The first command needs the Floers+25 data set, also with this limit. The second command needs the data of each ion in the file. For this selection, that is the CMFGEN data set.
+
+`--listions` also checks an ion handlers file. The file `ca_iii.json` of the [quick start](index.md#ca-iii-with-the-data-in-the-repository) needs only data that Git tracks, for this check and for the conversion:
 
 ```sh
-makeartisatomicfiles --listions --maxatomicnumber 30 > my_ions.json &&
-    makeartisatomicfiles --ionhandlersfile my_ions.json
+makeartisatomicfiles --listions -ionhandlersfile ca_iii.json
 ```
 
 ## Repeat a run
