@@ -43,7 +43,7 @@ Run each command in the data folder of the handler, unless the step names a diff
 | `floers25calibwithforbidden` | The data is not public. `README.txt` of the folder says where the folder `OutputFiles_withforbidden` must be. | |
 | `gsnist` | No step. Git tracks `groundstates.dat`. | |
 | `kurucz` | Download the zztar files with the `curl` and `tar` commands in `README.txt` of the folder. The built-in ion selection also needs Sr III and Zr III. Download `gf3802.lines` and `gf4002.lines` into `extendedatoms`, as `README.txt` says. | 84 MiB download, and 26 MiB for the two files of `extendedatoms` |
-| `lisbon` | Put the data in `atomic-data-lisbon` or set `ARTISATOMIC_LISBON_PATH` to the data folder. See the [Lisbon example](#lisbon-data). The repository does not hold the data. | |
+| `lisbon` | Put the two files of each ion into `atomic-data-lisbon`. For Nd II, the paths in that folder are `Nd/NdII/NdII_Levels.csv` and `Nd/NdII/NdII_Transitions.csv`. As an alternative, set `ARTISATOMIC_LISBON_PATH` to a different folder with the same layout. The repository does not hold the data. | |
 | `mons` | `./setup_mons_data.sh` | 20.2 GiB download |
 | `tanakajplt` | `. ./setup_jplt_data.sh` | 1.4 GiB download, 0.7 GiB after the extraction |
 
@@ -62,17 +62,6 @@ Each download script calls these tools. Install them before you run the script.
 `artisatomic/hdf5_to_parquet.py` starts with a `uv run --script` line, so [uv](https://docs.astral.sh/uv/) installs its dependencies. The page [Commands](commands.md) shows its help text.
 
 The README file of each data folder gives the reference of the data set and the layout of the files.
-
-### Lisbon data
-
-The Lisbon reader looks for a folder for the element and a folder for the ion below it.
-The paths start at `ARTISATOMIC_LISBON_PATH` or, by default, at `atomic-data-lisbon` in the repository.
-For Nd II, use these paths for the levels and the transitions.
-
-```text
-Nd/NdII/NdII_Levels.csv
-Nd/NdII/NdII_Transitions.csv
-```
 
 ## Photoionisation cross sections
 
