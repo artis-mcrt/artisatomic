@@ -23,7 +23,10 @@ If a reader fails, the terminal shows the error. The program saves the log as `a
 `adata.txt` and `transitiondata.txt` start with a file comment. In `phixsdata_v2.txt`, the file comment follows the point count and the frequency step.
 The file comment explains the fields and gives the options that apply to all ions. Level numbers and ion stages start at 1.
 For example, `-optimaltemperature` sets the temperature for the reduction of the cross sections.
-The option `-electrontemperature` sets the temperature for the collision strengths.
+The option `-electrontemperature` gives the requested temperature for the effective collision strengths.
+The ADAS and CMFGEN readers use the nearest temperature in the table.
+For Ca III, the default request of 6,000 K selects 4,500 K in the ADAS table.
+The comment for the ion in `transitiondata.txt` gives the temperature that the reader used.
 
 The file comment gives the creation time in UTC. Set `SOURCE_DATE_EPOCH` for a run whose files must be the same as the files of an earlier run. `ARTISATOMIC_TESTMODE=1` gives a fixed time of 1970-01-01T00:00:00Z, and the test mode comes before `SOURCE_DATE_EPOCH`.
 
