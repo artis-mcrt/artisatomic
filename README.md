@@ -19,7 +19,7 @@ git clone https://github.com/artis-mcrt/artisatomic.git
 cd artisatomic
 ```
 
-To use a [uv](https://docs.astral.sh/uv/) project virtual environment with locked dependency versions run:
+To install the locked versions into a project environment, use [uv](https://docs.astral.sh/uv/) 0.13.12 or later:
 ```sh
 uv sync --frozen
 source .venv/bin/activate
