@@ -34,7 +34,13 @@ More points with the same step only extend the frequency range of a table.
 
 ## makeartisrecombratefile
 
-`makeartisrecombratefile` writes recombrates.txt into the output folder of `makeartisatomicfiles`.
+`makeartisrecombratefile` reads compositiondata.txt in the output folder of `makeartisatomicfiles`.
+It writes recombrates.txt into the same folder.
+Each rate is for the recombination from one selected ion stage to the next lower selected stage.
+An element with only one selected ion stage therefore gets no rates.
+
+`makeartisatomicfiles` does not change or remove an earlier recombrates.txt.
+Run `makeartisrecombratefile` again after you change the ion selection.
 
 ```{program-output} makeartisrecombratefile --help
 ```
