@@ -108,15 +108,7 @@ The package installs three more commands:
 - `makeartisgammaspecfiles` downloads the NuDat3 decay tables and writes a gamma spectrum for each nuclide that has gamma lines. It needs a network connection. It writes the files into `artis_files/data` in the repository. The option `-decaydatafolder` gives the folder of the decay files that list the nuclides.
 
 The page [Commands](https://artisatomic.readthedocs.io/en/latest/commands.html) gives the details of each command.
-
-### Tab completion
-The commands with options use [argcomplete](https://kislyuk.github.io/argcomplete/). To complete the options of a command in bash or zsh, run this line:
-
-```sh
-eval "$(register-python-argcomplete makeartisatomicfiles)"
-```
-
-To use the completion in each new shell, add the line to the startup file of the shell.
+Its section [Tab completion](https://artisatomic.readthedocs.io/en/latest/commands.html#tab-completion) explains how to complete the options of all four commands in bash and zsh.
 
 ## Support
 The project has no resources for support. An issue or a question can stay with no reply. The documentation, the help text of each command and the log file of a run are the sources of information.
