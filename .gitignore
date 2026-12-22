@@ -21,6 +21,8 @@ testoutput
 tests/*/output/
 # an ion handlers file in the root, which controls each run there with no -ionhandlersfile, and its sync copies
 /artisatomicionhandlers*.json
+# the default folder of the Lisbon data, which can also be a symbolic link
+/atomic-data-lisbon
 _version.py
 build
 .venv
