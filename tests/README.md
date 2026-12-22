@@ -9,12 +9,13 @@ If you change this option from 6000 K to 7000 K for `mons`, only that file gets 
 
 Run this example from the repository root. The `mons` set uses the sample that Git tracks.
 `python -m artisatomic` starts the same program as `makeartisatomicfiles`.
+A failed conversion keeps the files of the earlier run, so `&&` starts the check only after a success.
 
 ```bash
 testset=mons
 ARTISATOMIC_TESTMODE=1 uv run -m artisatomic \
     --ionhandlersfile "tests/$testset/artisatomicionhandlers.json" \
-    --output-folder "tests/$testset/output"
+    --output-folder "tests/$testset/output" &&
 (cd "tests/$testset/output" && md5sum --strict -c ../checksums.txt)
 ```
 
@@ -65,6 +66,14 @@ trimming a set for speed can silently delete coverage while looking like a routi
 
 Add a separate set if the new ions are unrelated to the ions of an existing set. The workflow runs the sets in parallel.
 
+1. Write the ion handlers file `tests/<name>/artisatomicionhandlers.json`.
+2. Run the example above with `testset=<name>`. The checksum command fails, because `checksums.txt` does not exist yet.
+3. Verify the values in the four output files. Then write `checksums.txt` with the second `md5sum` command above.
+4. Add `<name>` to the `testname` matrix of the `tests` job in the [test workflow](https://github.com/artis-mcrt/artisatomic/blob/main/.github/workflows/test.yml).
+   Without this entry, the workflow does not run the set, and no test fails.
+5. That job prepares only the CMFGEN data for each set. For other data, add a step or change the `if` condition of a step.
+6. Add a row to the table above. Update the paragraph that gives the number of sets and the data that they need.
+
 ## The charge transfer set
 
 `chargetransfer/` is not a matrix entry: the `chargetransfer` job of the workflow runs
@@ -74,6 +83,6 @@ nothing. The test `test_chargetransfer_output_matches_the_checksum` checks the s
 pytest. Regenerate the checksum with:
 
 ```bash
-PYTHONPATH="$PWD" uv run makeartischargetransferfile -output_folder tests/chargetransfer/output
-(cd tests/chargetransfer/output && md5sum *.txt > ../checksums.txt)
+PYTHONPATH="$PWD" uv run makeartischargetransferfile -output_folder tests/chargetransfer/output &&
+(cd tests/chargetransfer/output && md5sum chargetransfer.txt > ../checksums.txt)
 ```
