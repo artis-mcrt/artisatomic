@@ -9,12 +9,13 @@ If you change this option from 6000 K to 7000 K for `mons`, only that file gets 
 
 Run this example from the repository root. The `mons` set uses the sample that Git tracks.
 `python -m artisatomic` starts the same program as `makeartisatomicfiles`.
+A failed conversion keeps the files of the earlier run, so `&&` starts the check only after a success.
 
 ```bash
 testset=mons
 ARTISATOMIC_TESTMODE=1 uv run -m artisatomic \
     --ionhandlersfile "tests/$testset/artisatomicionhandlers.json" \
-    --output-folder "tests/$testset/output"
+    --output-folder "tests/$testset/output" &&
 (cd "tests/$testset/output" && md5sum --strict -c ../checksums.txt)
 ```
 
@@ -74,6 +75,6 @@ nothing. The test `test_chargetransfer_output_matches_the_checksum` checks the s
 pytest. Regenerate the checksum with:
 
 ```bash
-PYTHONPATH="$PWD" uv run makeartischargetransferfile -output_folder tests/chargetransfer/output
-(cd tests/chargetransfer/output && md5sum *.txt > ../checksums.txt)
+PYTHONPATH="$PWD" uv run makeartischargetransferfile -output_folder tests/chargetransfer/output &&
+(cd tests/chargetransfer/output && md5sum chargetransfer.txt > ../checksums.txt)
 ```
