@@ -10,6 +10,7 @@ The documentation is at <https://artisatomic.readthedocs.io>. It has these pages
 - [Data sources](https://artisatomic.readthedocs.io/en/latest/datasources.html): the data set of each handler and how to get it.
 - [Output files](https://artisatomic.readthedocs.io/en/latest/outputfiles.html): the files of a run and their comments.
 - [Commands](https://artisatomic.readthedocs.io/en/latest/commands.html): the help text of each command.
+- [Output checksum test sets](https://artisatomic.readthedocs.io/en/latest/tests.html): how to check the output files against the reference checksums.
 - [Development](https://artisatomic.readthedocs.io/en/latest/development.html): the tests, the checks and the code layout.
 
 ## Installation
