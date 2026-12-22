@@ -1,6 +1,7 @@
 """Check the gamma command: its arguments, its decay tables and its use of the NuDat responses, with no network."""
 
 import contextlib
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -43,6 +44,15 @@ class NetworkRequestError(Exception):
 def stop_at_request(*_args: object, **_kwargs: object):
     """Stand in for requests.Session."""
     raise NetworkRequestError
+
+
+def test_tab_completion_stops_before_the_download(monkeypatch):
+    """The shell starts the command with no argument to complete an option."""
+    monkeypatch.setattr("sys.argv", ["makeartisgammaspecfiles"])
+    monkeypatch.setattr(gamma.argcomplete, "autocomplete", sys.exit)
+    monkeypatch.setattr(gamma.requests, "Session", stop_at_request)
+    with pytest.raises(SystemExit):
+        gamma.main()
 
 
 def test_a_nuclide_with_two_beta_minus_rows_stops_the_command(monkeypatch, tmp_path):
