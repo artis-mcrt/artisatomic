@@ -69,9 +69,9 @@ Add a separate set if the new ions are unrelated to the ions of an existing set.
 2. Run the example above with `testset=<name>`. The checksum command fails, because `checksums.txt` does not exist yet.
 3. Verify the values in the four output files. Then write `checksums.txt` with the second `md5sum` command above.
 4. Add `<name>` to the `testname` matrix of the `tests` job in the [test workflow](https://github.com/artis-mcrt/artisatomic/blob/main/.github/workflows/test.yml).
-   Without this entry, CI does not run the set, and no test reports the omission.
-5. If the set needs more data, add a step to that job to prepare the data.
-6. Add a row to the table above. Update the paragraph that says which sets need downloaded data.
+   Without this entry, the workflow does not run the set, and no test fails.
+5. That job prepares only the CMFGEN data for each set. For other data, add a step or change the `if` condition of a step.
+6. Add a row to the table above. Update the paragraph that gives the number of sets and the data that they need.
 
 ## The charge transfer set
 
