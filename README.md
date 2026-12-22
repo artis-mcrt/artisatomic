@@ -19,7 +19,7 @@ git clone https://github.com/artis-mcrt/artisatomic.git
 cd artisatomic
 ```
 
-To use a [uv](https://docs.astral.sh/uv/) project virtual environment with locked dependency versions run:
+To install the locked versions into a project environment, use [uv](https://docs.astral.sh/uv/) 0.13.12 or later:
 ```sh
 uv sync --frozen
 source .venv/bin/activate
@@ -34,14 +34,19 @@ python3 -m pip install -e .
 
 ### Ca III with the data in the repository
 
-Run these commands from the repository root. The `adas` handler reads the Ca III data that Git tracks.
+Use this example to check the installation. The `adas` handler reads a Ca III file that Git tracks.
+The built-in ion selection takes Ca III from the CMFGEN data set, which also gives photoionisation cross sections.
+Run these commands from the repository root.
 
 ```sh
 printf '%s\n' '[[20, [[3, "adas"]]]]' > ca_iii.json
 makeartisatomicfiles --ionhandlersfile ca_iii.json --output-folder artis_files_ca_iii
 ```
 
+Three warnings are normal: two about the selection rules, and one about transitions with zero frequency.
+
 In `artis_files_ca_iii`, `adata.txt` contains 86 levels and `transitiondata.txt` contains 3,164 transitions.
+The ADAS file gives a transition probability (A) for 1,340 of them. The other 1,824 have only a collision strength, so the program sets A = 0.
 This selection has no Ca IV target, so `phixsdata_v2.txt` contains no photoionisation tables.
 
 ### Several ion stages with CMFGEN
@@ -99,7 +104,7 @@ The package installs three more commands:
 
   recombrates.txt has no rates for an ion with an atomic number above 30 and no Nahar file, and ARTIS uses its own rates for it. The same applies to an ion for which CHIANTI has no radiative recombination parameters and no `.trparams` file. For such an ion, the command gives a warning that names the ion.
 - `makeartischargetransferfile` writes chargetransfer.txt, the charge transfer rate file. The default output folder is `artis_files/data` in the repository, and not in the working directory.
-- `makeartisgammaspecfiles` downloads the NuDat3 decay tables and writes a gamma spectrum for each nuclide that has gamma lines. It needs a network connection and has no option. It writes the files into `artis_files/data` in the repository.
+- `makeartisgammaspecfiles` downloads the NuDat3 decay tables and writes a gamma spectrum for each nuclide that has gamma lines. It needs a network connection. It writes the files into `artis_files/data` in the repository. The option `-decaydatafolder` gives the folder of the decay files that list the nuclides.
 
 The page [Commands](https://artisatomic.readthedocs.io/en/latest/commands.html) gives the details of each command.
 
