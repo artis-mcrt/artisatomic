@@ -21,6 +21,9 @@ Set `-phixsinterpolation` to the cross section mode of the ARTIS run:
 
 The file comment of phixsdata_v2.txt records the mode. ARTIS does not read the mode from that comment.
 
+The last point of an output table is at `1 + (nphixspoints - 1) * phixsnuincrement` times the threshold frequency.
+If the source table ends before that point, the program continues the cross section as the inverse cube of the frequency.
+
 The reduction preserves the recombination integral of each source table at `-optimaltemperature`.
 ARTIS integrates from the threshold to the last point of a table, and the reduction uses the same range.
 In linear mode, each value is an average of the source with the weight of the linear basis function of its point.
@@ -28,15 +31,24 @@ In classic mode, each value is an average of the source over the interval from i
 The last classic value is for the interval above the last point. ARTIS takes no cross section above the last point, so it does not use that value.
 
 A coarse grid still changes the shape of the cross section and the rates at other temperatures.
-The combination of routes with different shapes can also change the rate of a target.
 If those errors are important, decrease `-phixsnuincrement` and increase `-nphixspoints` together.
 More points with the same step only extend the frequency range of a table.
+The options `-nphixspoints 199 -phixsnuincrement 0.015` halve the default step and keep the last point at 3.97 times the threshold frequency.
+
+All targets of a level share one table, which can also change their rates. See [Photoionisation targets](datasources.md#photoionisation-targets).
 
 ## makeartisrecombratefile
 
-`makeartisrecombratefile` writes recombrates.txt into the output folder of `makeartisatomicfiles`.
+`makeartisrecombratefile` reads compositiondata.txt in the output folder of `makeartisatomicfiles`.
+It writes recombrates.txt into the same folder.
+Each rate is for the recombination from one selected ion stage to the next lower selected stage.
+An element with only one selected ion stage therefore gets no rates.
+
+`makeartisatomicfiles` does not change or remove an earlier recombrates.txt.
+Run `makeartisrecombratefile` again after you change the ion selection.
 
 ```{program-output} makeartisrecombratefile --help
+:nostderr:
 ```
 
 The repository does not hold the Nahar files. The command looks for them in the folder
@@ -75,20 +87,21 @@ The CHIANTI routine `recomb_rate.pro` also uses a `.trparams` file in place of t
 1e5 K, the ratio of the sum to the total rate is from 0.15 to 5.1. The paper that describes the
 recombination data of CHIANTI is Dere, K. P., Landi, E., Young, P. R., Del Zanna, G., Landini, M.,
 Mason, H. E., 2009, Astronomy & Astrophysics, 498, 915-929,
-doi:10.1051/0004-6361/200911712.
+doi:10.1051/0004-6361/200911712
+([abstract](https://ui.adsabs.harvard.edu/abs/2009A%26A...498..915D)).
 
 CHIANTI 10.1 and CHIANTI 11.0.2 have a `.trparams` file for seven ions. Each file holds the result
 of a unified calculation of the radiative and the dielectronic recombination:
 
 | File | Recombination | Reference |
 | --- | --- | --- |
-| `fe_2.trparams` | Fe II to Fe I | Nahar, S. N., Bautista, M. A., Pradhan, A. K., 1997, The Astrophysical Journal, 479, 497-503, doi:10.1086/303874 |
-| `fe_3.trparams` | Fe III to Fe II | Nahar, S. N., 1997, Physical Review A, 55, 1980-1987, doi:10.1103/PhysRevA.55.1980 |
-| `fe_4.trparams` | Fe IV to Fe III | Nahar, S. N., 1996, Physical Review A, 53, 2417-2424, doi:10.1103/PhysRevA.53.2417 |
-| `fe_5.trparams` | Fe V to Fe IV | Nahar, S. N., Bautista, M. A., Pradhan, A. K., 1998, Physical Review A, 58, 4593-4602, doi:10.1103/PhysRevA.58.4593 |
-| `fe_6.trparams` | Fe VI to Fe V | Nahar, S. N., Bautista, M. A., 1999, The Astrophysical Journal Supplement Series, 120, 327-334, doi:10.1086/313185 |
-| `ni_3.trparams` | Ni III to Ni II | Nahar, S. N., Bautista, M. A., 2001, The Astrophysical Journal Supplement Series, 137, 201-207, doi:10.1086/322540 |
-| `s_3.trparams` | S III to S II | Nahar, S. N., 1996, The Astrophysical Journal Supplement Series, 106, 213-214, doi:10.1086/192336. This erratum corrects Nahar, S. N., 1995, The Astrophysical Journal Supplement Series, 101, 423-434, doi:10.1086/192248 |
+| `fe_2.trparams` | Fe II to Fe I | Nahar, S. N., Bautista, M. A., Pradhan, A. K., 1997, The Astrophysical Journal, 479, 497-503, [doi:10.1086/303874](https://doi.org/10.1086/303874) |
+| `fe_3.trparams` | Fe III to Fe II | Nahar, S. N., 1997, Physical Review A, 55, 1980-1987, [doi:10.1103/PhysRevA.55.1980](https://doi.org/10.1103/PhysRevA.55.1980) |
+| `fe_4.trparams` | Fe IV to Fe III | Nahar, S. N., 1996, Physical Review A, 53, 2417-2424, [doi:10.1103/PhysRevA.53.2417](https://doi.org/10.1103/PhysRevA.53.2417) |
+| `fe_5.trparams` | Fe V to Fe IV | Nahar, S. N., Bautista, M. A., Pradhan, A. K., 1998, Physical Review A, 58, 4593-4602, [doi:10.1103/PhysRevA.58.4593](https://doi.org/10.1103/PhysRevA.58.4593) |
+| `fe_6.trparams` | Fe VI to Fe V | Nahar, S. N., Bautista, M. A., 1999, The Astrophysical Journal Supplement Series, 120, 327-334, [doi:10.1086/313185](https://doi.org/10.1086/313185) |
+| `ni_3.trparams` | Ni III to Ni II | Nahar, S. N., Bautista, M. A., 2001, The Astrophysical Journal Supplement Series, 137, 201-207, [doi:10.1086/322540](https://doi.org/10.1086/322540) |
+| `s_3.trparams` | S III to S II | Nahar, S. N., 1996, The Astrophysical Journal Supplement Series, 106, 213-214, doi:10.1086/192336 ([PDF file](https://articles.adsabs.harvard.edu/pdf/1996ApJS..106..213N)). The file names this erratum as its source. The erratum corrects Nahar, S. N., 1995, The Astrophysical Journal Supplement Series, 101, 423-434, doi:10.1086/192248 ([PDF file](https://articles.adsabs.harvard.edu/pdf/1995ApJS..101..423N)) |
 
 ## makeartischargetransferfile
 
@@ -103,7 +116,7 @@ in `atomic-data-chargetransfer`, so the command needs no download.
 
 `makeartisgammaspecfiles` downloads the NuDat3 decay tables and writes a gamma spectrum for each nuclide that has gamma lines.
 The command needs a network connection. It reads the nuclides from `betaminusdecays.txt` and
-`alphadecays.txt`, and it writes a gamma file only for a nuclide of those two files. The default folder
+`alphadecays.txt`, and it adds scandium-44, which neither file holds. The default folder
 of the two files is the data folder of artistools. Those files can be older than the files of ARTIS.
 Give the `data` folder of an ARTIS checkout with `-decaydatafolder` to use the nuclides of ARTIS.
 The command writes each file `gamma_<nuclide>.txt` into `artis_files/data` in the repository, and no
@@ -114,7 +127,19 @@ command names each nuclide whose sum differs by more than 10 % from the gamma en
 A difference can be correct: the decay file can include the energy of X-ray lines, which the gamma file
 does not hold. The command therefore does not stop.
 
+The command uses the gamma lines of the ground level with an intensity of at least `5e-5` per decay. For each nuclide:
+
+- It replaces the gamma file if the NuDat table has such a line.
+- It removes the old file if the table has no such line.
+- It keeps the old file and reports an error if the table is absent or incomplete, or has no ground level.
+  It does the same if any gamma line of the ground level has no energy or no intensity, even if other lines
+  meet the limit.
+
+An unknown table header, or a network failure that remains after the retries, stops the command. The remaining
+nuclides then keep their old files. A failed run can thus leave new and old files together, so check the exit status.
+
 ```{program-output} makeartisgammaspecfiles --help
+:nostderr:
 ```
 
 ## hdf5_to_parquet.py

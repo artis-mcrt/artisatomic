@@ -43,7 +43,7 @@ Run each command in the data folder of the handler, unless the step names a diff
 | `floers25calibwithforbidden` | The data is not public. `README.txt` of the folder says where the folder `OutputFiles_withforbidden` must be. | |
 | `gsnist` | No step. Git tracks `groundstates.dat`. | |
 | `kurucz` | Download the zztar files with the `curl` and `tar` commands in `README.txt` of the folder. The built-in ion selection also needs Sr III and Zr III. Download `gf3802.lines` and `gf4002.lines` into `extendedatoms`, as `README.txt` says. | 84 MiB download, and 26 MiB for the two files of `extendedatoms` |
-| `lisbon` | Put the data into `atomic-data-lisbon`. As an alternative, set `ARTISATOMIC_LISBON_PATH` to the folder of the data. The repository does not hold the data. | |
+| `lisbon` | Put the two files of each ion into `atomic-data-lisbon`. For Nd II, the paths in that folder are `Nd/NdII/NdII_Levels.csv` and `Nd/NdII/NdII_Transitions.csv`. As an alternative, set `ARTISATOMIC_LISBON_PATH` to a different folder with the same layout. The repository does not hold the data. | |
 | `mons` | `./setup_mons_data.sh` | 20.2 GiB download |
 | `tanakajplt` | `. ./setup_jplt_data.sh` | 1.4 GiB download, 0.7 GiB after the extraction |
 
@@ -68,14 +68,34 @@ The README file of each data folder gives the reference of the data set and the 
 A photoionisation table connects an initial level to one or more levels of the next ion stage.
 The highest selected stage of each element has no target stage in the selection, so it gets no photoionisation table.
 
-For each lower stage, the program uses the cross section tables that its data source supplies.
-If the source supplies no tables, the program can estimate hydrogenic cross sections for the lowest levels.
+For each lower stage, the program uses the cross section tables that the handler supplies.
+If the handler has no cross section data for an ion, the program can estimate hydrogenic cross sections for the lowest levels.
+If it has data for even one level, the other levels get no estimate.
+
 The estimate needs the principal quantum number of each level. Some handlers, such as `mons`, cannot determine this number.
 The estimate also needs the hydrogen tables from CMFGEN, even for a different handler.
 If the CMFGEN data set is missing, the error message names the download script.
 
 Set `--nlevels-hydrogenic-for-unknown-phixs 0` to disable the estimate. The program still writes the tables from the data source.
 The option `--nophixs` skips all cross sections and omits `phixsdata_v2.txt`.
+
+### Photoionisation targets
+
+Each initial level with data has one cross section table, and each of its targets gets a fraction of that table.
+The table has the shape of the sum of the reduced tables of the targets. A reduced table is a source table on the output grid.
+The program removes each target with a fraction of 2% or less, but never a target with the largest fraction.
+It then calculates the table and the fractions again from the targets that remain.
+
+The CMFGEN reader and the Co II data of `cmfgen_qubphixs` have different rules:
+
+| | CMFGEN reader | Co II data of `cmfgen_qubphixs` |
+|---|---|---|
+| source of the fractions | the sum of the values in each reduced table | the recombination integral of each reduced table, divided by the integral of their sum at the same threshold |
+| cut at 2% | one time | again until it removes no target |
+| recombination rate of a target that remains | can change if the reduced tables have different shapes | stays the same at `-optimaltemperature`, for the threshold of the source |
+| target that matches no level of the next ion stage | becomes the ground level | gets no cross section |
+
+A CMFGEN target can be a term. After the cut, its levels share its fraction in proportion to their statistical weights, so a level can get less than 2%.
 
 ## Environment variables
 
