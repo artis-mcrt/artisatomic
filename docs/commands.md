@@ -31,10 +31,11 @@ In classic mode, each value is an average of the source over the interval from i
 The last classic value is for the interval above the last point. ARTIS takes no cross section above the last point, so it does not use that value.
 
 A coarse grid still changes the shape of the cross section and the rates at other temperatures.
-The combination of routes with different shapes can also change the rate of a target.
 If those errors are important, decrease `-phixsnuincrement` and increase `-nphixspoints` together.
 More points with the same step only extend the frequency range of a table.
 The options `-nphixspoints 199 -phixsnuincrement 0.015` halve the default step and keep the last point at 3.97 times the threshold frequency.
+
+All targets of a level share one table, which can also change their rates. See [Photoionisation targets](datasources.md#photoionisation-targets).
 
 ## makeartisrecombratefile
 
