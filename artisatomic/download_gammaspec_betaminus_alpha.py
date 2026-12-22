@@ -157,7 +157,7 @@ def main():
     argcomplete.autocomplete(parser)
     args = parser.parse_args()
     decaydatafolder = args.decaydatafolder if args.decaydatafolder is not None else at.get_path("datadir")
-    print(f"The nuclides come from betaminusdecays.txt and alphadecays.txt in {decaydatafolder}")
+    print(f"The nuclides are scandium-44 and those of betaminusdecays.txt and alphadecays.txt in {decaydatafolder}")
     outfolder = PYDIR.parent / "artis_files" / "data"
     outfolder.mkdir(parents=True, exist_ok=True)
 
