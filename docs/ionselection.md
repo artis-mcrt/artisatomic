@@ -43,6 +43,11 @@ makeartisatomicfiles -ionhandlersfile tests/cmfgen_lowz/artisatomicionhandlers.j
 A file with the name `artisatomicionhandlers.json` in the working directory controls every run in that directory that has no `-ionhandlersfile` option. Use `-ionhandlersfile` with a different file name. As an alternative, remove the file after the run.
 ```
 
+```{warning}
+If an earlier release left the folder `atomic-data-qub`, `makeartisatomicfiles` moves its files to `atomic-data-adas`, even with `--listions`.
+If `atomic-data-adas` has a file with the same name, the old file stays, and the program gives a warning. No handler reads the old file.
+```
+
 ## The built-in ion selection
 
 With no ion handlers file, the program selects each ion for which one of these handlers finds data. The first handler that offers an ion reads that ion.

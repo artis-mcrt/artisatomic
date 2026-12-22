@@ -19,6 +19,12 @@ If these checks fail, read the error message in the terminal.
 During conversion, the program writes to a work folder. It moves the files into the output folder after a successful run.
 If a reader fails, the terminal shows the error. The program saves the log as `artisatomiclog_failed.txt` and keeps the output of the previous successful run.
 
+```{warning}
+A successful run removes the logs of an earlier release from the folder `atomic_data_logs` in the output folder.
+It removes each file with the name of an ion log, for example `fe2.txt`. It also removes `artisatomicionhandlers.json`, unless the run uses that file.
+Before the run, copy the files that you need.
+```
+
 ## Comments in the output files
 `adata.txt` and `transitiondata.txt` start with a file comment. In `phixsdata_v2.txt`, the file comment follows the point count and the frequency step.
 The file comment explains the fields and gives the options that apply to all ions. Level numbers and ion stages start at 1.
