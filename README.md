@@ -19,7 +19,7 @@ git clone https://github.com/artis-mcrt/artisatomic.git
 cd artisatomic
 ```
 
-To use a [uv](https://docs.astral.sh/uv/) project virtual environment with locked dependency versions run:
+To install the locked versions into a project environment, use [uv](https://docs.astral.sh/uv/) 0.13.12 or later:
 ```sh
 uv sync --frozen
 source .venv/bin/activate
@@ -104,7 +104,7 @@ The package installs three more commands:
 
   recombrates.txt has no rates for an ion with an atomic number above 30 and no Nahar file, and ARTIS uses its own rates for it. The same applies to an ion for which CHIANTI has no radiative recombination parameters and no `.trparams` file. For such an ion, the command gives a warning that names the ion.
 - `makeartischargetransferfile` writes chargetransfer.txt, the charge transfer rate file. The default output folder is `artis_files/data` in the repository, and not in the working directory.
-- `makeartisgammaspecfiles` downloads the NuDat3 decay tables and writes a gamma spectrum for each nuclide that has gamma lines. It needs a network connection and has no option. It writes the files into `artis_files/data` in the repository.
+- `makeartisgammaspecfiles` downloads the NuDat3 decay tables and writes a gamma spectrum for each nuclide that has gamma lines. It needs a network connection. It writes the files into `artis_files/data` in the repository. The option `-decaydatafolder` gives the folder of the decay files that list the nuclides.
 
 The page [Commands](https://artisatomic.readthedocs.io/en/latest/commands.html) gives the details of each command.
 

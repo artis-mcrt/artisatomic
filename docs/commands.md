@@ -34,7 +34,13 @@ More points with the same step only extend the frequency range of a table.
 
 ## makeartisrecombratefile
 
-`makeartisrecombratefile` writes recombrates.txt into the output folder of `makeartisatomicfiles`.
+`makeartisrecombratefile` reads compositiondata.txt in the output folder of `makeartisatomicfiles`.
+It writes recombrates.txt into the same folder.
+Each rate is for the recombination from one selected ion stage to the next lower selected stage.
+An element with only one selected ion stage therefore gets no rates.
+
+`makeartisatomicfiles` does not change or remove an earlier recombrates.txt.
+Run `makeartisrecombratefile` again after you change the ion selection.
 
 ```{program-output} makeartisrecombratefile --help
 ```
@@ -103,7 +109,7 @@ in `atomic-data-chargetransfer`, so the command needs no download.
 
 `makeartisgammaspecfiles` downloads the NuDat3 decay tables and writes a gamma spectrum for each nuclide that has gamma lines.
 The command needs a network connection. It reads the nuclides from `betaminusdecays.txt` and
-`alphadecays.txt`, and it writes a gamma file only for a nuclide of those two files. The default folder
+`alphadecays.txt`, and it adds scandium-44, which neither file holds. The default folder
 of the two files is the data folder of artistools. Those files can be older than the files of ARTIS.
 Give the `data` folder of an ARTIS checkout with `-decaydatafolder` to use the nuclides of ARTIS.
 The command writes each file `gamma_<nuclide>.txt` into `artis_files/data` in the repository, and no
@@ -113,6 +119,17 @@ ARTIS takes the gamma energy of a nuclide from the sum of the lines of its gamma
 command names each nuclide whose sum differs by more than 10 % from the gamma energy of the decay file.
 A difference can be correct: the decay file can include the energy of X-ray lines, which the gamma file
 does not hold. The command therefore does not stop.
+
+The command uses the gamma lines of the ground level with an intensity of at least `5e-5` per decay. For each nuclide:
+
+- It replaces the gamma file if the NuDat table has such a line.
+- It removes the old file if the table has no such line.
+- It keeps the old file and reports an error if the table is absent or incomplete, or has no ground level.
+  It does the same if any gamma line of the ground level has no energy or no intensity, even if other lines
+  meet the limit.
+
+An unknown table header, or a network failure that remains after the retries, stops the command. The remaining
+nuclides then keep their old files. A failed run can thus leave new and old files together, so check the exit status.
 
 ```{program-output} makeartisgammaspecfiles --help
 ```
@@ -128,9 +145,8 @@ layouts that it reads.
 
 ## Tab completion
 
-`makeartisatomicfiles`, `makeartisrecombratefile` and `makeartischargetransferfile` use
-[argcomplete](https://kislyuk.github.io/argcomplete/). To complete the options of a command in bash
-or zsh, run this line:
+The four console scripts use [argcomplete](https://kislyuk.github.io/argcomplete/).
+To complete the options of a command in bash or zsh, run this line:
 
 ```sh
 eval "$(register-python-argcomplete makeartisatomicfiles)"
