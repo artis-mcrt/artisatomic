@@ -36,7 +36,7 @@ adata.txt, transitiondata.txt and phixsdata_v2.txt have a comment block before t
 A comment block does not repeat a number of the header line of the ion, for example the count of levels or the ionisation energy.
 
 The option `-electrontemperature` (default 6000 K) requests a temperature for the collision strengths.
-The reader takes the values at the nearest temperature in the table of the ion, for example 4500 K for Ca III.
+The reader takes the values at the nearest temperature in the table of the ion, for example 5000 K for Sr I.
 If the ion has such a table, its comment block in `transitiondata.txt` gives the temperature that the reader used.
 
 In `phixsdata_v2.txt`, only ions with a cross section table have a comment block. An ion below the top ion can get no table from the hydrogenic estimate or from its CMFGEN photoionisation files. The comment block of that ion in `adata.txt` then gives the reason. The comment blocks contain ASCII characters only.
