@@ -90,7 +90,7 @@ The CMFGEN reader and the Co II data of `cmfgen_qubphixs` have different rules:
 
 | | CMFGEN reader | Co II data of `cmfgen_qubphixs` |
 |---|---|---|
-| source of the fractions | the sum of the values in each reduced table | the recombination integral of each reduced table |
+| source of the fractions | the sum of the values in each reduced table | the recombination integral of each reduced table, divided by the integral of their sum at the same threshold |
 | cut at 2% | one time | again until it removes no target |
 | recombination rate of a target that remains | can change if the reduced tables have different shapes | stays the same at `-optimaltemperature`, for the threshold of the source |
 | target that matches no level of the next ion stage | becomes the ground level | gets no cross section |
