@@ -21,6 +21,9 @@ Set `-phixsinterpolation` to the cross section mode of the ARTIS run:
 
 The file comment of phixsdata_v2.txt records the mode. ARTIS does not read the mode from that comment.
 
+The last point of an output table is at `1 + (nphixspoints - 1) * phixsnuincrement` times the threshold frequency.
+If the source table ends before that point, the program continues the cross section as the inverse cube of the frequency.
+
 The reduction preserves the recombination integral of each source table at `-optimaltemperature`.
 ARTIS integrates from the threshold to the last point of a table, and the reduction uses the same range.
 In linear mode, each value is an average of the source with the weight of the linear basis function of its point.
@@ -31,6 +34,7 @@ A coarse grid still changes the shape of the cross section and the rates at othe
 The combination of routes with different shapes can also change the rate of a target.
 If those errors are important, decrease `-phixsnuincrement` and increase `-nphixspoints` together.
 More points with the same step only extend the frequency range of a table.
+The options `-nphixspoints 199 -phixsnuincrement 0.015` halve the default step and keep the last point at 3.97 times the threshold frequency.
 
 ## makeartisrecombratefile
 
