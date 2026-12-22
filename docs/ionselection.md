@@ -76,7 +76,7 @@ makeartisatomicfiles -ionhandlersfile my_ions.json
 
 Do not write the output to `artisatomicionhandlers.json` in the working directory. The shell empties that file before the program reads it, and the program then stops.
 
-The first command needs the Floers+25 data set, also with this limit. The second command needs the data of each ion in the file. For this selection, that is the CMFGEN data set.
+The first command needs the Floers+25 data set, also with this limit. With this selection, the second command needs the CMFGEN data set.
 
 `--listions` also checks an ion handlers file. The file `ca_iii.json` of the [quick start](index.md#ca-iii-with-the-data-in-the-repository) needs only data that Git tracks, for this check and for the conversion:
 
