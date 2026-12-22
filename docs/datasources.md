@@ -69,8 +69,8 @@ A photoionisation table connects an initial level to one or more levels of the n
 The highest selected stage of each element has no target stage in the selection, so it gets no photoionisation table.
 
 For each lower stage, the program uses the cross section tables that the handler supplies.
-If the handler supplies no table for an ion, the program can estimate hydrogenic cross sections for the lowest levels.
-If it supplies a table for even one level, the other levels get no estimate.
+If the handler has no cross section data for an ion, the program can estimate hydrogenic cross sections for the lowest levels.
+If it has data for even one level, the other levels get no estimate.
 
 The estimate needs the principal quantum number of each level. Some handlers, such as `mons`, cannot determine this number.
 The estimate also needs the hydrogen tables from CMFGEN, even for a different handler.
