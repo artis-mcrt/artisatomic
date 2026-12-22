@@ -87,20 +87,21 @@ The CHIANTI routine `recomb_rate.pro` also uses a `.trparams` file in place of t
 1e5 K, the ratio of the sum to the total rate is from 0.15 to 5.1. The paper that describes the
 recombination data of CHIANTI is Dere, K. P., Landi, E., Young, P. R., Del Zanna, G., Landini, M.,
 Mason, H. E., 2009, Astronomy & Astrophysics, 498, 915-929,
-doi:10.1051/0004-6361/200911712.
+doi:10.1051/0004-6361/200911712
+([abstract](https://ui.adsabs.harvard.edu/abs/2009A%26A...498..915D)).
 
 CHIANTI 10.1 and CHIANTI 11.0.2 have a `.trparams` file for seven ions. Each file holds the result
 of a unified calculation of the radiative and the dielectronic recombination:
 
 | File | Recombination | Reference |
 | --- | --- | --- |
-| `fe_2.trparams` | Fe II to Fe I | Nahar, S. N., Bautista, M. A., Pradhan, A. K., 1997, The Astrophysical Journal, 479, 497-503, doi:10.1086/303874 |
-| `fe_3.trparams` | Fe III to Fe II | Nahar, S. N., 1997, Physical Review A, 55, 1980-1987, doi:10.1103/PhysRevA.55.1980 |
-| `fe_4.trparams` | Fe IV to Fe III | Nahar, S. N., 1996, Physical Review A, 53, 2417-2424, doi:10.1103/PhysRevA.53.2417 |
-| `fe_5.trparams` | Fe V to Fe IV | Nahar, S. N., Bautista, M. A., Pradhan, A. K., 1998, Physical Review A, 58, 4593-4602, doi:10.1103/PhysRevA.58.4593 |
-| `fe_6.trparams` | Fe VI to Fe V | Nahar, S. N., Bautista, M. A., 1999, The Astrophysical Journal Supplement Series, 120, 327-334, doi:10.1086/313185 |
-| `ni_3.trparams` | Ni III to Ni II | Nahar, S. N., Bautista, M. A., 2001, The Astrophysical Journal Supplement Series, 137, 201-207, doi:10.1086/322540 |
-| `s_3.trparams` | S III to S II | Nahar, S. N., 1996, The Astrophysical Journal Supplement Series, 106, 213-214, doi:10.1086/192336. This erratum corrects Nahar, S. N., 1995, The Astrophysical Journal Supplement Series, 101, 423-434, doi:10.1086/192248 |
+| `fe_2.trparams` | Fe II to Fe I | Nahar, S. N., Bautista, M. A., Pradhan, A. K., 1997, The Astrophysical Journal, 479, 497-503, [doi:10.1086/303874](https://doi.org/10.1086/303874) |
+| `fe_3.trparams` | Fe III to Fe II | Nahar, S. N., 1997, Physical Review A, 55, 1980-1987, [doi:10.1103/PhysRevA.55.1980](https://doi.org/10.1103/PhysRevA.55.1980) |
+| `fe_4.trparams` | Fe IV to Fe III | Nahar, S. N., 1996, Physical Review A, 53, 2417-2424, [doi:10.1103/PhysRevA.53.2417](https://doi.org/10.1103/PhysRevA.53.2417) |
+| `fe_5.trparams` | Fe V to Fe IV | Nahar, S. N., Bautista, M. A., Pradhan, A. K., 1998, Physical Review A, 58, 4593-4602, [doi:10.1103/PhysRevA.58.4593](https://doi.org/10.1103/PhysRevA.58.4593) |
+| `fe_6.trparams` | Fe VI to Fe V | Nahar, S. N., Bautista, M. A., 1999, The Astrophysical Journal Supplement Series, 120, 327-334, [doi:10.1086/313185](https://doi.org/10.1086/313185) |
+| `ni_3.trparams` | Ni III to Ni II | Nahar, S. N., Bautista, M. A., 2001, The Astrophysical Journal Supplement Series, 137, 201-207, [doi:10.1086/322540](https://doi.org/10.1086/322540) |
+| `s_3.trparams` | S III to S II | Nahar, S. N., 1996, The Astrophysical Journal Supplement Series, 106, 213-214, doi:10.1086/192336 ([PDF file](https://articles.adsabs.harvard.edu/pdf/1996ApJS..106..213N)). The file names this erratum as its source. The erratum corrects Nahar, S. N., 1995, The Astrophysical Journal Supplement Series, 101, 423-434, doi:10.1086/192248 ([PDF file](https://articles.adsabs.harvard.edu/pdf/1995ApJS..101..423N)) |
 
 ## makeartischargetransferfile
 
