@@ -119,7 +119,8 @@ The command uses the gamma lines of the ground level with an intensity of at lea
 - It replaces the gamma file if the NuDat table has such a line.
 - It removes the old file if the table has no such line.
 - It keeps the old file and reports an error if the table is absent or incomplete, or has no ground level.
-  It does the same if a gamma line of the ground level has no energy or no intensity.
+  It does the same if any gamma line of the ground level has no energy or no intensity, even if other lines
+  meet the limit.
 
 An unknown table header, or a network failure that remains after the retries, stops the command. The remaining
 nuclides then keep their old files. A failed run can thus leave new and old files together, so check the exit status.
