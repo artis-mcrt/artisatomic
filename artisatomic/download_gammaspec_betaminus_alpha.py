@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# PYTHON_ARGCOMPLETE_OK
 """Download the NuDat3 decay tables of the NNDC and write the gamma spectra that ARTIS uses."""
 
 import argparse
@@ -6,6 +7,7 @@ import io
 import math
 from pathlib import Path
 
+import argcomplete
 import artistools as at
 import polars as pl
 import requests
@@ -149,12 +151,13 @@ def main():
         help=(
             "Folder that holds betaminusdecays.txt and alphadecays.txt, for example the data folder of an ARTIS"
             " checkout. The default is the data folder of artistools. Its files can be older than the files of"
-            " ARTIS, and the command writes a gamma file only for a nuclide of the two files."
+            " ARTIS. The command requests the nuclides of the two files and scandium-44."
         ),
     )
+    argcomplete.autocomplete(parser)
     args = parser.parse_args()
     decaydatafolder = args.decaydatafolder if args.decaydatafolder is not None else at.get_path("datadir")
-    print(f"The nuclides come from betaminusdecays.txt and alphadecays.txt in {decaydatafolder}")
+    print(f"The nuclides are scandium-44 and those of betaminusdecays.txt and alphadecays.txt in {decaydatafolder}")
     outfolder = PYDIR.parent / "artis_files" / "data"
     outfolder.mkdir(parents=True, exist_ok=True)
 
