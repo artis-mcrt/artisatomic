@@ -48,6 +48,7 @@ An element with only one selected ion stage therefore gets no rates.
 Run `makeartisrecombratefile` again after you change the ion selection.
 
 ```{program-output} makeartisrecombratefile --help
+:nostderr:
 ```
 
 The repository does not hold the Nahar files. The command looks for them in the folder
@@ -137,6 +138,7 @@ An unknown table header, or a network failure that remains after the retries, st
 nuclides then keep their old files. A failed run can thus leave new and old files together, so check the exit status.
 
 ```{program-output} makeartisgammaspecfiles --help
+:nostderr:
 ```
 
 ## hdf5_to_parquet.py
