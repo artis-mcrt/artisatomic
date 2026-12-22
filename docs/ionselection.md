@@ -43,6 +43,11 @@ makeartisatomicfiles -ionhandlersfile tests/cmfgen_lowz/artisatomicionhandlers.j
 A file with the name `artisatomicionhandlers.json` in the working directory controls every run in that directory that has no `-ionhandlersfile` option. Use `-ionhandlersfile` with a different file name. As an alternative, remove the file after the run.
 ```
 
+```{warning}
+If an earlier release left the folder `atomic-data-qub`, `makeartisatomicfiles` moves its files to `atomic-data-adas`, even with `--listions`.
+If `atomic-data-adas` has a file with the same name, the old file stays, and the program gives a warning. No handler reads the old file.
+```
+
 ## The built-in ion selection
 
 With no ion handlers file, the program selects each ion for which one of these handlers finds data. The first handler that offers an ion reads that ion.
@@ -63,7 +68,7 @@ The built-in ion selection needs these data sets. The page [Data sources](dataso
 
 The selection also takes the JPLT ions if the folder `atomic-data-tanaka-jplt/data_v2.1` exists. With no such folder, the selection has no JPLT ion, and the program gives no warning. The ADAS ions also come only from the files that exist.
 
-No data source of the built-in ion selection holds Sr V. Thus the check of the ion stages stops a selection that holds Sr IV and Sr VI. An example is `-maxionstage 6` with the default values of the other two limits.
+No data source of the built-in ion selection holds Sr V. Thus the check of the ion stages stops a selection that holds Sr IV and Sr VI, which only the JPLT files give. An example is `-maxionstage 6` with the JPLT files and the default values of the other two limits.
 
 ## Show the selection
 
@@ -76,6 +81,14 @@ makeartisatomicfiles -ionhandlersfile my_ions.json
 
 Do not write the output to `artisatomicionhandlers.json` in the working directory. The shell empties that file before the program reads it, and the program then stops.
 
+The first command needs the Floers+25 data set, also with this limit. With this selection, the second command needs the CMFGEN data set.
+
+`--listions` also checks an ion handlers file. The file `ca_iii.json` of the [quick start](index.md#ca-iii-with-the-data-in-the-repository) needs only data that Git tracks, for this check and for the conversion:
+
+```sh
+makeartisatomicfiles --listions -ionhandlersfile ca_iii.json
+```
+
 ## Repeat a run
 
 A run that ends with no error writes `artisatomicionhandlers_used.json` into the output folder, in the format of an ion handlers file. Give that record to a later run to select the same ions and handlers:
@@ -85,3 +98,11 @@ makeartisatomicfiles -ionhandlersfile artis_files/artisatomicionhandlers_used.js
 ```
 
 Do not give an ion limit to the later run. The record holds only the ions that the limits kept.
+
+The record holds no other setting. To get the same results, also keep these the same:
+
+- the version of artisatomic;
+- the input data and the test mode;
+- the other conversion options, for example `-electrontemperature` and `-nophixs`.
+
+To get identical file comments, also set the [creation time](outputfiles.md#comments-in-the-output-files).
