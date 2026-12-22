@@ -138,5 +138,5 @@ eval "$(register-python-argcomplete makeartisatomicfiles makeartisrecombratefile
 Activate the Python environment of the package before you run the line.
 If zsh gives the error `command not found: compdef`, run `autoload -Uz compinit && compinit` before the line.
 
-In the startup file of the shell, add the activation, `compinit` (only in zsh) and this line, in this order.
+In the startup file of the shell, add the activation (with its full path), `compinit` (only in zsh) and this line, in this order.
 Each new shell then has the completion.
