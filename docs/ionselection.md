@@ -68,7 +68,7 @@ The built-in ion selection needs these data sets. The page [Data sources](dataso
 
 The selection also takes the JPLT ions if the folder `atomic-data-tanaka-jplt/data_v2.1` exists. With no such folder, the selection has no JPLT ion, and the program gives no warning. The ADAS ions also come only from the files that exist.
 
-No data source of the built-in ion selection holds Sr V. Thus the check of the ion stages stops a selection that holds Sr IV and Sr VI. An example is `-maxionstage 6` with the default values of the other two limits.
+No data source of the built-in ion selection holds Sr V. Thus the check of the ion stages stops a selection that holds Sr IV and Sr VI, which only the JPLT files give. An example is `-maxionstage 6` with the JPLT files and the default values of the other two limits.
 
 ## Show the selection
 
@@ -80,6 +80,14 @@ makeartisatomicfiles -ionhandlersfile my_ions.json
 ```
 
 Do not write the output to `artisatomicionhandlers.json` in the working directory. The shell empties that file before the program reads it, and the program then stops.
+
+The first command needs the Floers+25 data set, also with this limit. With this selection, the second command needs the CMFGEN data set.
+
+`--listions` also checks an ion handlers file. The file `ca_iii.json` of the [quick start](index.md#ca-iii-with-the-data-in-the-repository) needs only data that Git tracks, for this check and for the conversion:
+
+```sh
+makeartisatomicfiles --listions -ionhandlersfile ca_iii.json
+```
 
 ## Repeat a run
 
