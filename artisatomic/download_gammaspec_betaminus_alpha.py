@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 # PYTHON_ARGCOMPLETE_OK
-"""Download the NuDat3 decay tables of the NNDC and write the gamma spectra that ARTIS uses."""
+"""Download the NuDat3 decay tables of the NNDC and write gamma spectra for ARTIS.
+
+The nuclides are those of betaminusdecays.txt and alphadecays.txt, and scandium-44.
+"""
 
 import argparse
 import io

@@ -14,7 +14,7 @@ build:
             - asdf plugin add uv
             - asdf install uv latest
             - asdf global uv latest
-        # uv takes Python 3.15 from .python-version, and isal has no Python 3.15 wheel for x86-64.
+        # uv takes Python 3.15 from .python-version, but the docs job of test.yml and this build use Python 3.14.
         # The method uv of python.install has no Python option, so these jobs give the version.
         create_environment:
             - uv venv --python 3.14 "${READTHEDOCS_VIRTUALENV_PATH}"

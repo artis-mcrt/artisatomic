@@ -12,3 +12,8 @@ ARTIS members find the files that Git does not track in the Google Drive folder.
 
 The Sr I file 38_1.adf04.zst has its reference in 38_1.bib: Dougan, D. J., McElroy, N. E.,
 Ballance, C. P., Ramsbottom, C. A. (2025), MNRAS, 541, 367-383, doi:10.1093/mnras/staf1013.
+
+The adas handler reads the file <atomic number>_<ion stage>.adf04 of an ion, for example 38_1.adf04
+for Sr I. The file can have the extension .zst, .gz or .xz of a compression. The Co files are different:
+co_tyndall holds the adf04 file of Co III (adf04_v1) and the cross section files. The folder
+co_tyndall_test_sample holds a sample of them for the test mode.

@@ -8,7 +8,7 @@ Data set:
 Flörs, A. GSI Database for Kilonova Radiative Transfer. Zenodo.
 All versions (resolves to the latest): https://doi.org/10.5281/zenodo.15835360
 
-setup_floers25_data.sh and url.txt download record 19335084.
+setup_floers25_data.sh downloads record 19335084, and url.txt gives its addresses.
 The earlier record 15835361 (DOI 10.5281/zenodo.15835361) is the same dataset, one version back.
 
 setup_floers25_data.sh creates OutputFiles from the Zenodo archives. The reader also looks for a

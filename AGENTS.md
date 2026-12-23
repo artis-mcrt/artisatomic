@@ -25,7 +25,7 @@ Use these terms and spellings in the prose. Identifiers, output-file formats and
 
 artisatomic converts published atomic data (for example CMFGEN, Kurucz, JPLT, DREAM, Floers+25, ADAS, MONS) into the ARTIS atomic database format. The output files are adata.txt, compositiondata.txt, transitiondata.txt, and phixsdata_v2.txt. The command `makeartisatomicfiles` starts the conversion.
 
-The tool has no configuration interface for the ion selection. To change ions or data sources, edit the Python code or supply an ion handlers file in the JSON format. The option `-ionhandlersfile` names that file. With no such option, the program reads `artisatomicionhandlers.json` in the working directory, if it exists. The options `-minionstage` (default 1), `-maxionstage` (default 5) and `-maxatomicnumber` (no limit) also limit the built-in ion selection. The program stops if one of those options comes with an ion handlers file, because that file selects the ions itself.
+An ion handlers file in the JSON format selects the ions and their data sources. The option `-ionhandlersfile` names that file. With no such option, the program reads `artisatomicionhandlers.json` in the working directory, if it exists. With no file, the program uses the built-in ion selection. To change that selection, edit `artisatomic/ionhandlers.py`. The options `-minionstage` (default 1), `-maxionstage` (default 5) and `-maxatomicnumber` (no limit) limit the built-in ion selection. The program stops if one of those options comes with an ion handlers file, because that file selects the ions itself.
 
 The command-line scripts (`makeartisatomicfiles`, `makeartisrecombratefile`, `makeartischargetransferfile`, and `makeartisgammaspecfiles`) are the only callers of the package, and this repository holds all of them. Change a function signature or a module layout when you must.
 
@@ -39,12 +39,14 @@ uv sync --frozen
 
 This installs the package in editable mode with the `dev` dependency group. It installs no optional
 extra. The command `uv sync --frozen --extra chianti` adds ChiantiPy, matplotlib and scipy, which
-`makeartisrecombratefile` needs for an ion with no Nahar file and no CHIANTI `.trparams` file.
+`makeartisrecombratefile` needs for an ion with no Nahar file and no CHIANTI `.trparams` file. The
+type checkers pass without the extra `chianti`, because `makerecombratefile.py` imports ChiantiPy
+through `importlib.import_module()`.
+
 The extra `hdf5` adds h5py, which only
 `artisatomic/hdf5_to_parquet.py` and its tests need. h5py has no wheel for Python 3.15, so on
 Python 3.15 uv builds h5py from source, which needs an HDF5 library. With Python 3.14, uv installs
-a wheel: `uv sync --frozen --python 3.14 --extra hdf5`. The type checkers pass without the
-extra, because `makerecombratefile.py` imports ChiantiPy through `importlib.import_module()`.
+a wheel: `uv sync --frozen --python 3.14 --extra hdf5`.
 
 Some readers require large external data sets. The `atomic-data-*` directories contain download scripts (for example `atomic-data-hillier/setup_cmfgen_data.sh`) but not the data itself. Run the applicable script before you run tests that read that data.
 
@@ -59,8 +61,8 @@ Run all commands through uv so they use the locked environment:
 - Lint and autofix: `uv run ruff check --fix .`
 - Format: `uv run ruff format .`
 - Type checks: `uv run pyrefly check`, `uv run ty check`
-- Pre-commit hooks: `prek install` once, then hooks run on each commit
-- Documentation: `uv run --python 3.14 --group docs sphinx-build -W --keep-going -b html docs docs/_build/html`
+- Pre-commit hooks: `uv run prek install` once, then hooks run on each commit
+- Documentation: `uv run --isolated --python 3.14 --group docs sphinx-build -W --keep-going -b html docs docs/_build/html`
 
 CI (`.github/workflows/test.yml`) runs the lint check, the format check, both type checks, the prek hooks, the tests, the output checksums, and the documentation build. Run them locally before you push.
 
@@ -69,7 +71,7 @@ CI (`.github/workflows/test.yml`) runs the lint check, the format check, both ty
 The output files must stay byte-identical unless the change intends a different output. Each directory in `tests/` (except `chargetransfer`) holds an ion handlers file and the MD5 checksums of the four output files. [tests/README.md](https://github.com/artis-mcrt/artisatomic/blob/main/tests/README.md) gives the recipe to regenerate a set and explains which ions each set covers. Two rules from it matter for every run:
 
 - Set `ARTISATOMIC_TESTMODE=1`. It redirects the Kurucz, ADAS, MONS and Floers+25 readers to their committed samples.
-- Give the ion handlers file of the set with `-ionhandlersfile`. Do not copy it to the repository root. A copy left there silently overrides the ion selection of every later run that has no such option.
+- Give the ion handlers file of the set with `-ionhandlersfile`. Do not copy it to the repository root. A copy left there overrides the ion selection of every later run that has no such option, with no warning.
 
 When a change alters the output on purpose, verify the new values, then regenerate every set that the change touches.
 
@@ -78,7 +80,7 @@ When a change alters the output on purpose, verify the new values, then regenera
 - `artisatomic/__init__.py` re-exports nothing. The package has no public API. Import each name from the submodule that defines it, in the source and in the tests. Python binds a submodule to its package when something imports it, so `from artisatomic import readadasdata` needs no line in `__init__.py`.
 - `artisatomic/base.py` holds shared helpers and constants. It imports nothing from the package, which prevents circular imports. Submodules import from `artisatomic.base`, not from `artisatomic`.
 - `artisatomic/read*.py` modules each read one atomic data source. `artisatomic/ionhandlers.py` selects a handler for each ion.
-- `artisatomic/hdf5_to_parquet.py` converts an HDF5 file to Parquet files. The DREAM and AOIFE readers read those Parquet files, so the package needs no HDF5 library. The script declares its own dependencies, and `uv run` installs h5py for it. The extra `hdf5` gives h5py to the project environment also. h5py 3.16 has no wheel for Python 3.15. Until a release has one, run the script with `uv run --python 3.14` on a computer with no HDF5 library. The script records the SHA-256 hash of the HDF5 file in each Parquet file. The readers stop if the HDF5 file has a different hash. The tests that need h5py have "hdf5_to_parquet" in their names. CI runs them with Python 3.14.
+- `artisatomic/hdf5_to_parquet.py` converts an HDF5 file to Parquet files. The `dream` and `boyle` handlers read those Parquet files, so the package needs no HDF5 library. The script declares its own dependencies, and `uv run` installs h5py for it. The extra `hdf5` gives h5py to the project environment also. h5py 3.16 has no wheel for Python 3.15. Until a release has one, run the script with `uv run --python 3.14` on a computer with no HDF5 library. The script records the SHA-256 hash of the HDF5 file in each Parquet file. The readers stop if the HDF5 file has a different hash. The tests that need h5py have "hdf5_to_parquet" in their names. CI runs them with Python 3.14.
 - `artisatomic/output.py` writes the ARTIS output files. `artisatomic/phixs.py` processes photoionisation cross sections.
 - `clear_files()` in `output.py` writes the file comment at the top of adata.txt, transitiondata.txt and phixsdata_v2.txt. The file comment must explain each field of the file to a reader who has only that file. It also says where each number starts (level numbers and ion stages start at 1). Update it when a writer changes a field. A value that is the same for all ions belongs there, and not in the comment block of each ion.
 - The file comment gives the creation time in UTC. `creation_time_utc()` in `base.py` gives a time of zero in the test mode, so the checksums stay the same. Without the test mode it obeys `SOURCE_DATE_EPOCH`. Do not put a version into the file comment, because the checksums would change with each commit.

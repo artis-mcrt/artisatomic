@@ -175,7 +175,7 @@ handlers: dict[str, Handler] = {
         readfacdata.description_of_ion,
         readfacdata.read_levels_and_transitions,
         readfacdata.get_level_valence_n,
-        source_summary=f"{readfacdata.description}. U II and U III: {readfacdata.description_uranium}",
+        source_summary=readfacdata.source_summary,
     ),
     "mons": Handler(
         readmonsdata.description,
@@ -293,7 +293,7 @@ def read_ion_data(
 
         # The len() == 0 test limits the estimate to the ions for which the handler gave nothing.
         # An ion with even one cross section table keeps its data, so the estimate never replaces
-        # measured data. The top ion gets no estimate because it has no upper ion to photoionise to.
+        # it. The top ion gets no estimate because it has no upper ion to photoionise to.
         if (
             not is_top_ion
             and not args.nophixs

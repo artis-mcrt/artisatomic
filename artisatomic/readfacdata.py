@@ -42,13 +42,12 @@ USE_CALIBRATED: bool = True
 
 # the "source:" line of the comment blocks in the output files (see Handler.description in iondata.py)
 fac_reference = "FAC: Gu, M. F. (2008), Can. J. Phys., 86, 675-689, doi:10.1139/p07-197"
-description = (
-    f"FAC and cFAC output, an early version of the calibrated Floers+25 data. {floers25_reference}. {fac_reference}"
-)
-description_uranium = (
-    "FAC output of the convergence study of Nd and U (folder Paper_Nd_U) that came with the Floers+25 data."
-    f" {floers25_reference}. {fac_reference}"
-)
+source = "FAC and cFAC output, an early version of the calibrated Floers+25 data"
+source_uranium = "FAC output of the convergence study of Nd and U (folder Paper_Nd_U) that came with the Floers+25 data"
+description = f"{source}. {floers25_reference}. {fac_reference}"
+description_uranium = f"{source_uranium}. {floers25_reference}. {fac_reference}"
+# the two sources have the same references, so the list of the handlers gives them one time
+source_summary = f"{source}. U II and U III: {source_uranium}. {floers25_reference}. {fac_reference}"
 
 
 def description_of_ion(atomic_number: int, ion_stage: int) -> str:
