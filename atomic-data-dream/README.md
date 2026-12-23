@@ -1,4 +1,4 @@
-DREAM, the Database on Rare Earths At Mons university: <https://hosting.umons.ac.be/html/agif/databases/dream.html>.
+DREAM, the Database on Rare Earths At Mons university: <https://agif.umons.ac.be/databases/dream.html>.
 Paper: Quinet, P., Palmeri, P. (2020), Atoms, 8, 18, doi:10.3390/atoms8020018.
 
 Make the HDF5 file with <https://github.com/afloers/DREAM_atomic_data>. Save it as
@@ -6,7 +6,7 @@ Make the HDF5 file with <https://github.com/afloers/DREAM_atomic_data>. Save it 
 repository:
 
 ```sh
-artisatomic/hdf5_to_parquet.py atomic-data-dream/DREAM_atomic_data_20241106-1325.h5
+uv run --python 3.14 artisatomic/hdf5_to_parquet.py atomic-data-dream/DREAM_atomic_data_20241106-1325.h5
 ```
 
 The script writes `DREAM_atomic_data_20241106-1325/atomic_data.parquet`, and `readdreamdata.py` reads

@@ -1,6 +1,6 @@
 # Ion selection
 
-`makeartisatomicfiles` has no configuration interface for the ion selection. An ion handlers file selects the ions and the handler that reads each ion. With no such file, the program uses the built-in ion selection.
+An ion handlers file selects the ions and the handler that reads each ion. With no such file, `makeartisatomicfiles` uses the built-in ion selection.
 
 ## The ion handlers file
 

@@ -119,7 +119,7 @@ def build_parser() -> argparse.ArgumentParser:
         type=int,
         default=6000,
         help=(
-            "(Electron and excitation) temperature in K. When artisatomic downsamples the cross sections,"
+            "Electron temperature in K for the photoionisation tables. When artisatomic downsamples the cross sections,"
             " it keeps the recombination rate constant at this temperature."
         ),
     )
@@ -206,7 +206,7 @@ def build_parser() -> argparse.ArgumentParser:
             " rejects a negative value. The result can have fewer tables than this number. A level at or"
             " above the ionisation energy gets no table but still counts towards the limit."
             " An ion with one or more cross sections from its data source keeps them unchanged, so"
-            " the estimate never replaces or extends measured data. The option does not apply to the"
+            " the estimate never replaces or extends them. The option does not apply to the"
             " top ion, which has no upper ion to photoionise to."
         ),
     )

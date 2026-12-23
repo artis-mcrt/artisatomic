@@ -26,8 +26,9 @@ If the source table ends before that point, the program continues the cross sect
 
 The reduction preserves the recombination integral of each source table at `-optimaltemperature`.
 ARTIS integrates from the threshold to the last point of a table, and the reduction uses the same range.
-In linear mode, each value is an average of the source with the weight of the linear basis function of its point.
-In classic mode, each value is an average of the source over the interval from its point to the next point.
+Each value is a weighted average of the source. The weight at the frequency ν is ν² exp(−hν/kT), where T is the value of `-optimaltemperature`.
+In linear mode, the program multiplies this weight by the linear basis function of the point.
+In classic mode, the average is over the interval from the point to the next point.
 The last classic value is for the interval above the last point. ARTIS takes no cross section above the last point, so it does not use that value.
 
 A coarse grid still changes the shape of the cross section and the rates at other temperatures.
@@ -54,9 +55,10 @@ Run `makeartisrecombratefile` again after you change the ion selection.
 The repository does not hold the Nahar files. The command looks for them in the folder
 `atomic-data-nahar` in the repository root. The name of a file starts with the element symbol in lower case
 and the ion stage of the ion after the recombination. Then come `.rrc`, optional characters, and `.txt`.
-For example, `fe2.rrc.txt` holds the rates of the recombination to Fe II. The command skips a name
-that holds a space or a bracket. If two names remain for one ion, the command uses the first name in
-sorted order and gives a warning.
+For example, `fe2.rrc.txt` holds the rates of the recombination to Fe II. Each optional character
+is a letter, a digit, a period, a hyphen or an underscore. The command skips a name with a different
+character there, for example a space or a bracket, and gives a warning. If two names remain for one
+ion, the command uses the first name in sorted order and gives a warning.
 
 An ion with no Nahar file and an atomic number of 30 or less takes its rates from the CHIANTI
 database. The CHIANTI database is a different download. The environment variable `XUVTOP` gives the
@@ -116,14 +118,16 @@ in `atomic-data-chargetransfer`, so the command needs no download.
 
 `makeartisgammaspecfiles` downloads the NuDat3 decay tables and writes a gamma spectrum for each nuclide that has gamma lines.
 The command needs a network connection. It reads the nuclides from `betaminusdecays.txt` and
-`alphadecays.txt`, and it adds scandium-44, which neither file holds. The default folder
+`alphadecays.txt`, and it adds scandium-44, which neither file holds. It writes no file for the other nuclides
+with hard-coded decay data in ARTIS, for example nickel-56 and cobalt-56. The default folder
 of the two files is the data folder of artistools. Those files can be older than the files of ARTIS.
 Give the `data` folder of an ARTIS checkout with `-decaydatafolder` to use the nuclides of ARTIS.
 The command writes each file `gamma_<nuclide>.txt` into `artis_files/data` in the repository, and no
 option changes that folder.
 
 ARTIS takes the gamma energy of a nuclide from the sum of the lines of its gamma file. At its end, the
-command names each nuclide whose sum differs by more than 10 % from the gamma energy of the decay file.
+command names each nuclide whose NuDat sum differs by more than 10 % from the gamma energy of the decay file.
+The NuDat sum also includes the weak lines that the gamma file leaves out.
 A difference can be correct: the decay file can include the energy of X-ray lines, which the gamma file
 does not hold. The command therefore does not stop.
 
@@ -145,10 +149,15 @@ nuclides then keep their old files. A failed run can thus leave new and old file
 ## hdf5_to_parquet.py
 
 `artisatomic/hdf5_to_parquet.py` is a script and not a console script. It converts an HDF5 file to
-Parquet files for the DREAM and AOIFE readers. The docstring at the top of the script explains the
-layouts that it reads.
+Parquet files for the `dream` and `boyle` handlers. Run it in the repository root:
 
-```{program-output} python -m artisatomic.hdf5_to_parquet --help
+```sh
+uv run --python 3.14 artisatomic/hdf5_to_parquet.py atomic-data-helium-boyle/aoife.hdf5
+```
+
+uv installs h5py for the script. h5py 3.16 has no wheel for Python 3.15, so the command names Python 3.14.
+
+```{program-output} python ../artisatomic/hdf5_to_parquet.py --help
 ```
 
 ## Tab completion

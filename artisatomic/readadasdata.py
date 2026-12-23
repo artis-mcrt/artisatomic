@@ -583,8 +583,8 @@ def read_adf04(
             log_comment(
                 flog,
                 ("adata",),
-                "Each level of the file is an LS term, so the XJ field gives the statistical weight of the term and"
-                " not a J value. The levels have no J value. The rules of LS coupling apply in place of the delta J rule.",
+                "Each level of the file is an LS term, so the XJ field is (g - 1) / 2 for the statistical weight g of the"
+                " term, and not a J value. The levels have no J value. The rules of LS coupling apply in place of the delta J rule.",
             )
 
         for adas_id, fileconfig, multiplicity, l_hex, j, energy_percm in levelrows:

@@ -4,7 +4,7 @@
 
 >The Python package converts atomic data from several sources (for example CMFGEN, Kurucz, JPLT, ADAS) into the ARTIS format.
 
-The documentation is at <https://artisatomic.readthedocs.io>. It has these pages:
+The documentation on <https://artisatomic.readthedocs.io> has these pages:
 
 - [Ion selection](https://artisatomic.readthedocs.io/en/latest/ionselection.html): how to select the ions and the handler of each ion.
 - [Data sources](https://artisatomic.readthedocs.io/en/latest/datasources.html): the data set of each handler and how to get it.
@@ -53,7 +53,7 @@ This selection has no Ca IV target, so `phixsdata_v2.txt` contains no photoionis
 ### Several ion stages with CMFGEN
 
 This example produces photoionisation tables for ions with a target in the next stage.
-It needs the CMFGEN data set. The download is 363 MiB, and the data set uses 1.8 GiB.
+It needs the CMFGEN data set. The download is 363 MiB, and the data set uses 2.6 GiB.
 For the tools that the download script needs, see [Data sources](https://artisatomic.readthedocs.io/en/latest/datasources.html).
 
 ```sh

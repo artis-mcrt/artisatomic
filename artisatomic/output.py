@@ -126,7 +126,7 @@ FORMAT
 line 1:  npoints, the count of points of each table (option -nphixspoints)
 line 2:  step, the distance between two points as a fraction of the threshold frequency
          (option -phixsnuincrement)
-Then the file has one table for each level that has a cross section.
+Then the file has one table for each level with photoionisation data. A table can hold only zeros.
   header line:  Z  upper_ion_stage  upper_level  lower_ion_stage  lower_level  threshold_energy
   target list:  only if upper_level is -1. One line with ntargets, then ntargets lines:
                 upper_level  fraction

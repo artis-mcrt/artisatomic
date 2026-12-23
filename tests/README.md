@@ -36,8 +36,8 @@ The test mode takes precedence over `SOURCE_DATE_EPOCH`. For the Floers+25 set, 
 
 Do not copy the file of a set to the repository root. With no `-ionhandlersfile` option,
 `find_handlers_file()` finds `artisatomicionhandlers.json` in the working directory if that file exists.
-Thus a copy left in the repository root silently overrides the built-in ion selection of every later
-local run. A later run that gives `-minionstage`, `-maxionstage` or `-maxatomicnumber` stops with an
+Thus a copy left in the repository root overrides the built-in ion selection of every later local run,
+with no warning. A later run that gives `-minionstage`, `-maxionstage` or `-maxatomicnumber` stops with an
 error instead.
 
 Of the seven atomic data sets, only `mons` runs without the CMFGEN data set.
@@ -45,7 +45,7 @@ The hydrogenic estimate uses the CMFGEN tables for H I. The MONS level names con
 The `jplt` set also needs the JPLT download. The remaining input files come from the repository.
 
 When a set needs a new ion, add the ion to a sample if possible.
-For example, `testdata.tar.xz` contains the ions for the Floers+25 tests. The full Floers+25 data set uses 5.5 GiB.
+For example, `testdata.tar.xz` contains the ions for the Floers+25 tests. The full Floers+25 data set is a download of 1.6 GiB.
 
 ## What each set is for
 
@@ -54,11 +54,11 @@ trimming a set for speed can silently delete coverage while looking like a routi
 
 | set | ions | why these |
 |---|---|---|
-| `adas` | Ca III, Co II–IV, Sr I | The `adas` handler and the `cmfgen_qubphixs` handler, from the committed `co_tyndall_test_sample/`. Co II uses `cmfgen_qubphixs`: CMFGEN levels with the QUB cross sections. The sample of each Co II cross section file holds 140 of the 200,000 rows, with the energy and the 40 target columns. It holds the threshold row of each target. `atomic-data-adas/make_co_test_sample.py` cut the sample, and `photo_input` gives the quantum numbers of the targets. Co III uses `adas` on the QUB adf04 file. Co IV is a placeholder of one level, because no file gives it. **Sr I** uses the `adas` handler on the committed `38_1.adf04.zst`. That file is complete, so it carries the `-1` row that ends the collision block, and the Co sample stops before that row. The Sr I file and the Ca III file use zstd compression. The Co sample files are gzip compressed. Sr I is the top ion, so it writes no phixs block. Every one of its 1596 output transitions carries a collision strength, and 224 of them come from an upsilon value with no A-value. **Ca III** uses the `adas` handler on the committed `20_3.adf04.zst`, a file from OPEN-ADAS in LS coupling. It is the only file that gives the configurations in Eissner notation, so it tests the conversion to standard notation. Each of its 86 levels is an LS term. The XJ field gives the statistical weight of the term, so the levels have no J. It writes 3164 transitions, and 1824 of them come from an upsilon value with no A-value. |
+| `adas` | Ca III, Co II–IV, Sr I | The `adas` handler and the `cmfgen_qubphixs` handler, from the committed `co_tyndall_test_sample/`. Co II uses `cmfgen_qubphixs`: CMFGEN levels with the QUB cross sections. The sample of each Co II cross section file holds 140 of the 200,000 rows, with the energy and the 40 target columns. It holds the threshold row of each target. `atomic-data-adas/make_co_test_sample.py` cut the sample, and `photo_input` gives the quantum numbers of the targets. Co III uses `adas` on the QUB adf04 file. Co IV is a placeholder of one level, because no file gives it. **Sr I** uses the `adas` handler on the committed `38_1.adf04.zst`. That file is complete, with a collision block that ends with the `-1` row and then the comment lines. The Sr I file and the Ca III file use zstd compression. The Co sample files are gzip compressed. Sr I is the top ion, so it writes no phixs block. Every one of its 1596 output transitions carries a collision strength, and 224 of them come from an upsilon value with no A-value. **Ca III** uses the `adas` handler on the committed `20_3.adf04.zst`, a file from OPEN-ADAS in LS coupling. It is the only file that gives the configurations in Eissner notation, so it tests the conversion to standard notation. Each of its 86 levels is an LS term. The XJ field is (g - 1) / 2 for the statistical weight g of the term, so the levels have no J. It writes 3164 transitions, and 1824 of them come from an upsilon value with no A-value. |
 | `cmfgen` | O I–IV, Fe I–V, Co II–IV, Ni II–V | The main CMFGEN set. **O I and O III** carry term-named collision data against J-split levels (O II names each level with its J), so they are what drives the term-to-J upsilon redistribution into the output (O III's `col_data` names all of its rows but three by term). O I has two photoionisation files, and its levels carry both merge markers. Stages above O II exist so O II is not the top ion and its cross sections are read at all. |
 | `cmfgen_lowz` | H I–II, He I–III, C I–IV, N I–III, F II–III, P IV–V | The awkward corners of the CMFGEN reader. **N I** has four phot files and **F II** three, the tests of the multi-file merge beyond two. F III also has four, but it is the top ion of the set, so the run reads none of them. **H II, He III, F II and F III** get no collision strengths, because `ions_data` names no collision data file for them. The files `FLU/II/tst/col_data.dat` and `FLU/III/tst/col_data.dat` hold the values of Ne III and Ne IV. **H II and He III** are bare nuclei. The single dummy level of each skips the oscillator file. He III makes He II a lower ion, so the run reads the cross sections of He II. **H I and He II** have no `Format date` line, so they take the `hillier_rowformat_noheader` legacy branch. **C I** declares 3 transitions in its collision data file, but the file has 7 lines. The reader takes all 7 lines, and CMFGEN takes only the first 3. For **H I and He II**, the reader takes only the declared count of lines, as CMFGEN does. **C II** `2s_2p(3Po)3p_2Pe` and **F II** `2s2_2p4_1Se` have a fit block with a count of one number, so the fit takes the other two numbers from the next blocks. **C II and N III** supply the `13w` merge-marker configurations, **He I and C IV** the `5z` ones. |
-| `floers25` | La III (uncalibrated), Yb II–III (calibrated) | Both Floers+25 branches — the reader opens a different pair of filenames for each. **Yb II** is deliberately not a top ion, so the floers25 level names are also exercised through the hydrogenic phixs estimate. These are the smallest ions that cover both branches — 176 KB of `testdata.tar.xz`, against 73 MB of transitions for Dy III alone. |
-| `jplt` | Se I–IV + Se V, Nb I–IV | **Se II and III** are the only ions in the matrix using the v2.1 LS-term level-name format; Se I, Se IV and all of Nb use the older format. This matters beyond level names: JPLT supplies no photoionisation data, so `get_level_valence_n()` feeds the hydrogenic estimate written to `phixsdata_v2.txt`. **Se V** is read by `gsnist`, which is that handler's only coverage. Se is read by two handlers, as Co is in the `adas` set. |
+| `floers25` | La III (uncalibrated), Yb II–III (calibrated) | Both Floers+25 branches — the reader opens a different pair of filenames for each. **Yb II** is deliberately not a top ion, so the floers25 level names are also exercised through the hydrogenic phixs estimate. These are the smallest ions that cover both branches — 175 kB of `testdata.tar.xz`, against 73 MB of transitions for Dy III alone. |
+| `jplt` | Se I–IV + Se V, Nb I–IV | **Se II and III** are the only ions in the matrix using the v2.1 LS-term level-name format; Se I, Se IV and all of Nb use the older format. This matters beyond level names: JPLT supplies no photoionisation data, so `get_level_valence_n()` feeds the hydrogenic estimate written to `phixsdata_v2.txt`. **Se V** is read by `gsnist`, which is the only coverage of that handler in these sets. Se is read by two handlers, as Co is in the `adas` set. |
 | `kurucz` | O II, Sr I–II, Y I–II | The Kurucz gfall reader, from the committed `test_sample/`. **O II** is the only ion of the set with lines between two levels of the same parity. The parities of the labels make its four lines between 2p3 2D and 2p3 2P forbidden. **Sr II** comes from `extendedatoms`, and its labels give no parity. |
 | `mons` | Ce V–VI | The MONS lanthanide reader, from the committed `test_sample/`. `atomic-data-mons/make_test_sample.py` cut the sample from the 21.7 GB archive. It holds the lowest 450 levels of Ce V and 400 of Ce VI. It also holds every transition between two of those levels. The set has two ions, so Ce VI is the top ion. The level names carry no configuration, so artisatomic writes no hydrogenic phixs estimate. |
 
@@ -71,18 +71,19 @@ Add a separate set if the new ions are unrelated to the ions of an existing set.
 3. Verify the values in the four output files. Then write `checksums.txt` with the second `md5sum` command above.
 4. Add `<name>` to the `testname` matrix of the `tests` job in the [test workflow](https://github.com/artis-mcrt/artisatomic/blob/main/.github/workflows/test.yml).
    Without this entry, the workflow does not run the set, and no test fails.
-5. That job prepares only the CMFGEN data for each set. For other data, add a step or change the `if` condition of a step.
+5. That job prepares the CMFGEN data for every set. It prepares the Floers+25 data and the JPLT data only for the set of each.
+   For other data, add a step or change the `if` condition of a step.
 6. Add a row to the table above. Update the paragraph that gives the number of sets and the data that they need.
 
 ## The charge transfer set
 
-`chargetransfer/` is not a matrix entry: the `chargetransfer` job of the workflow runs
-`python -m artisatomic.makechargetransferfile` and checks `chargetransfer.txt` against
+`chargetransfer/` is not a matrix entry: the `chargetransfer` job of the workflow runs the module
+`artisatomic.makechargetransferfile` and checks `chargetransfer.txt` against
 `checksums.txt`. The source files are tracked in `atomic-data-chargetransfer`, so the job downloads
 nothing. The test `test_chargetransfer_output_matches_the_checksum` checks the same checksum under
 pytest. Regenerate the checksum with:
 
 ```bash
-PYTHONPATH="$PWD" uv run makeartischargetransferfile -output_folder tests/chargetransfer/output &&
+uv run makeartischargetransferfile -output_folder tests/chargetransfer/output &&
 (cd tests/chargetransfer/output && md5sum chargetransfer.txt > ../checksums.txt)
 ```

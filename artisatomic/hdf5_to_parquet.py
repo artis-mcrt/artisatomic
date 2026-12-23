@@ -8,21 +8,24 @@
 The readers of artisatomic read Parquet files with polars, so artisatomic needs no HDF5 library.
 Run this script once for each HDF5 file, and again after a change to the HDF5 file:
 
-    artisatomic/hdf5_to_parquet.py atomic-data-helium-boyle/aoife.hdf5
+    uv run --python 3.14 artisatomic/hdf5_to_parquet.py atomic-data-helium-boyle/aoife.hdf5
 
-uv installs the dependencies in the header above. h5py 3.16 has no wheel for Python 3.15, so uv
-builds h5py from source there, which needs an HDF5 library. Without one, run the script with
-uv run --python 3.14. The script writes the tables into a folder that has the
-name of the HDF5 file without its extension. It replaces the earlier content of that folder. It
-stops if that folder holds a file that it cannot identify as a table of the same HDF5 file. The
-path of a table in the folder is the path of its object in the HDF5 file. The script does not
-change or delete the HDF5 file.
+uv installs the dependencies of the script. h5py 3.16 has no wheel for Python 3.15, so uv builds
+h5py from source there, which needs an HDF5 library.
+
+The script writes the tables into a folder that has the name of the HDF5 file without its
+extension. It replaces the earlier content of that folder. It stops if that folder holds a file
+that it cannot identify as a table of the same HDF5 file. The path of a table in the folder is the
+path of its object in the HDF5 file. The script does not change or delete the HDF5 file.
 
 The script reads two layouts:
 
 - A group with a pandas_type attribute holds a frame that DataFrame.to_hdf() of pandas wrote in
-  the "fixed" format. The script rebuilds the frame without pandas.
-- Each other HDF5 data set becomes a table. The fields of a compound type become the columns.
+  the "fixed" format. The script rebuilds the frame without pandas. It stops if the frame has no
+  index of several levels.
+- Each other HDF5 data set of one or two dimensions becomes a table. The fields of a compound type
+  become the columns. The script skips a data set with a different shape, or with a type that
+  Parquet cannot hold, and prints its name.
 
 The key-value metadata of each Parquet file holds these items:
 
