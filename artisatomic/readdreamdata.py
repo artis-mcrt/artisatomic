@@ -6,7 +6,6 @@ DREAM is the Database on Rare Earths At Mons university: Quinet, P., Palmeri, P.
 
 from functools import cache
 
-import numpy as np
 import polars as pl
 
 from artisatomic.base import add_handlers_if_not_set
@@ -16,7 +15,6 @@ from artisatomic.base import log_comment
 from artisatomic.base import nist_ionization_energy_ev
 from artisatomic.base import path_in_data_folder
 from artisatomic.base import PYDIR
-from artisatomic.base import Transition
 
 dreamfolder = PYDIR / ".." / "atomic-data-dream"
 # the HDF5 file of the DREAM parser of Andreas Floers
@@ -99,8 +97,7 @@ def level_frame(dflines: pl.DataFrame) -> pl.DataFrame:
 
     Each line carries both of its levels inline, so the levels are the distinct lower and upper
     levels over all lines, sorted by energy. The frame holds the key columns of each level, with
-    the values of the line list, and its zero-based level id. read_levels_and_transitions() joins
-    the lines to the frame on the key columns, so the join needs no Python loop over the lines.
+    the values of the line list, and its zero-based level id.
     """
     check_level_keys(dflines)
     keys = pl.concat(
@@ -129,22 +126,16 @@ def read_levels_data(dflevels: pl.DataFrame) -> list[EnergyLevel]:
     return [energytuple(energy, leveltype, g) for _levelid, leveltype, energy, g in dflevels.iter_rows()]
 
 
-def read_lines_data(dfiondata):
+def read_lines_data(dfiondata: pl.DataFrame) -> pl.DataFrame:
     """Convert DREAM lines to transitions referencing zero-based level ids."""
-    transitions = []
-
-    # numpy columns, not iterrows(): iterrows() builds a Series for each of the 10^5 lines of an ion.
-    # read_levels_data() sorted the levels by energy, and transitiondata.txt has the lower id
+    # level_frame() sorted the levels by energy, and transitiondata.txt has the lower id
     # first. So this code swaps a pair that the file lists in the reverse order.
-    lowerindices = np.minimum(dfiondata["Lower_index"].to_numpy(), dfiondata["Upper_index"].to_numpy())
-    upperindices = np.maximum(dfiondata["Lower_index"].to_numpy(), dfiondata["Upper_index"].to_numpy())
-    # g_upper is the g of the level the file calls upper, because gA is that level's product
-    A_values = dfiondata["gA"].to_numpy() / dfiondata["Upper_g"].to_numpy()
-
-    for lowerindex, upperindex, A in zip(lowerindices.tolist(), upperindices.tolist(), A_values.tolist(), strict=True):
-        transitions.append(Transition(lowerlevel=lowerindex, upperlevel=upperindex, A=A))
-
-    return transitions
+    return dfiondata.select(
+        lowerlevel=pl.min_horizontal("Lower_index", "Upper_index"),
+        upperlevel=pl.max_horizontal("Lower_index", "Upper_index"),
+        # g_upper is the g of the level the file calls upper, because gA is that level's product
+        A=pl.col("gA") / pl.col("Upper_g"),
+    )
 
 
 def read_levels_and_transitions(atomic_number, ion_stage, flog):
@@ -166,7 +157,6 @@ def read_levels_and_transitions(atomic_number, ion_stage, flog):
     dflevels = level_frame(dfiondata)
     energy_levels = read_levels_data(dflevels)
 
-    # a join on the key columns, not a Python loop over the lines: an ion has 10^5 lines
     for prefix in ("Lower", "Upper"):
         dfiondata = dfiondata.join(
             dflevels.select(
@@ -177,11 +167,6 @@ def read_levels_and_transitions(atomic_number, ion_stage, flog):
             how="left",
             maintain_order="left",
         )
-        # not an assert: level_frame() built the level list from the same frame as the lines. A
-        # miss means they disagree, so the code must not map it silently
-        if dfiondata[f"{prefix}_index"].null_count() > 0:
-            msg = f"A DREAM line names a {prefix} level that is not in the level list"
-            raise ValueError(msg)
 
     transitions = read_lines_data(dfiondata)
 

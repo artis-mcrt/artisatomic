@@ -1590,8 +1590,8 @@ def test_readdreamdata_reads_the_parquet_file(tmp_path, monkeypatch):
         (1000.0, 7.0, 0),
         (20000.0, 11.0, 1),
     ]
-    assert [(t.lowerlevel, t.upperlevel) for t in transitions] == [(0, 2), (1, 2)]
-    assert [t.A for t in transitions] == pytest.approx([1.0e8, 2.0e8])
+    assert transitions.select("lowerlevel", "upperlevel").rows() == [(0, 2), (1, 2)]
+    assert transitions["A"].to_list() == pytest.approx([1.0e8, 2.0e8])
 
 
 def test_converted_parquet_path_checks_the_hash_of_the_hdf5_file(tmp_path):
@@ -2262,8 +2262,8 @@ def test_readlisbondata_reads_the_levels_and_lines_csv(tmp_path):
     # the levels are already in energy order here, so every level keeps its file index
     energy_levels, levelid_of_fileindex = readlisbondata.read_levels_data(dflevels)
     assert levelid_of_fileindex == {0: 0, 1: 1}
-    assert [level.levelname for level in energy_levels] == ["4f(2)0, j=0.0, index=0", "4f(2)4, j=2.0, index=1"]
-    assert [level.g for level in energy_levels] == [1.0, 5.0]
+    assert energy_levels["levelname"].to_list() == ["4f(2)0, j=0.0, index=0", "4f(2)4, j=2.0, index=1"]
+    assert energy_levels["g"].to_list() == [1.0, 5.0]
 
     transitions = readlisbondata.read_lines_data(energy_levels, dflines, levelid_of_fileindex)
     assert transitions.select("lowerlevel", "upperlevel").rows() == [(0, 1)]
@@ -2320,12 +2320,12 @@ def test_readlisbondata_maps_file_indices_to_energy_sorted_ids():
     energy_levels, levelid_of_fileindex = readlisbondata.read_levels_data(dflevels)
 
     # levels come back in ascending energy, so the file's order is exactly reversed
-    assert [level.energyabovegsinpercm for level in energy_levels] == [0.0, 1000.0, 5000.0]
+    assert energy_levels["energyabovegsinpercm"].to_list() == [0.0, 1000.0, 5000.0]
     assert levelid_of_fileindex == {2: 0, 1: 1, 0: 2}
     # a null parity never matches another, so the Laporte rule cannot fire...
-    assert all(level.parity is None for level in energy_levels)
-    # ...and J is what the delta J rule has to go on, so it must reach the level tuple
-    assert [level.j for level in energy_levels] == [0.0, 1.0, 2.0]
+    assert energy_levels["parity"].is_null().all()
+    # ...and J is what the delta J rule has to go on, so it must reach the level frame
+    assert energy_levels["j"].to_list() == [0.0, 1.0, 2.0]
 
     # one line from the file's level 2 (the ground state) to its level 0 (the top level). The second
     # row is the same line with the file's labels in the reverse order
@@ -2347,7 +2347,7 @@ def test_readlisbondata_maps_file_indices_to_energy_sorted_ids():
     assert transitions["A"].to_list() == [expected_a, expected_a]
     assert transition_count_of_level(transitions, len(energy_levels)) == [2, 0, 2]
     # the names carry the file index, so two levels with one label and J stay apart
-    assert [level.levelname for level in energy_levels] == [
+    assert energy_levels["levelname"].to_list() == [
         "gs, j=0.0, index=2",
         "mid, j=1.0, index=1",
         "top, j=2.0, index=0",
@@ -2439,9 +2439,9 @@ def test_readlisbondata_drops_the_levels_above_the_ionisation_energy(tmp_path, m
     ionization_energy_in_ev, energy_levels, transitions = readlisbondata.read_levels_and_transitions(60, 3, flog)
 
     assert ionization_energy_in_ev == 22.09
-    assert [level.energyabovegsinpercm for level in energy_levels] == [0.0, 1000.0, 2000.0]
+    assert energy_levels["energyabovegsinpercm"].to_list() == [0.0, 1000.0, 2000.0]
     # the level ids are contiguous, and each name still carries the level's own file index
-    assert [level.levelname for level in energy_levels] == [
+    assert energy_levels["levelname"].to_list() == [
         "4f-3(9)0, j=1.0, index=0",
         "4f-3(9)1, j=1.0, index=1",
         "4f-3(9)2, j=1.0, index=2",
@@ -2468,7 +2468,7 @@ def test_readlisbondata_keeps_a_level_at_the_ionisation_energy(tmp_path, monkeyp
 
     _, energy_levels, _ = readlisbondata.read_levels_and_transitions(60, 3, io.StringIO())
 
-    assert [level.energyabovegsinpercm for level in energy_levels] == [0.0, at_ionization]
+    assert energy_levels["energyabovegsinpercm"].to_list() == [0.0, at_ionization]
 
 
 def test_readlisbondata_stops_on_an_ion_whose_levels_are_all_above_the_ionisation_energy(tmp_path, monkeypatch):
@@ -2520,7 +2520,7 @@ def test_readlisbondata_reads_a_compressed_csv(tmp_path, monkeypatch, extension)
 
     _, energy_levels, transitions = readlisbondata.read_levels_and_transitions(60, 3, io.StringIO())
 
-    assert [level.energyabovegsinpercm for level in energy_levels] == [0.0, 1000.0, 2000.0]
+    assert energy_levels["energyabovegsinpercm"].to_list() == [0.0, 1000.0, 2000.0]
     assert transitions.select("lowerlevel", "upperlevel").rows() == [(0, 1), (1, 2)]
 
 

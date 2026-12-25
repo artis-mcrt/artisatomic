@@ -146,14 +146,6 @@ class EnergyLevel(t.NamedTuple):
     parity: int | None  # None where the data set gives no parity
 
 
-class Transition(t.NamedTuple):
-    """One bound-bound transition, keyed by zero-based level id."""
-
-    lowerlevel: int
-    upperlevel: int
-    A: float
-
-
 class PhixsChannels(t.NamedTuple):
     """The cross sections of one ion by target channel, for a data source that gives each target its quantum numbers.
 
