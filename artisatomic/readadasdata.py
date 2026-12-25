@@ -880,7 +880,7 @@ def read_cmfgen_qubphixs_photoionizations(atomic_number, ion_stage, dfenergyleve
         channels = read_co2_phixs_channels(atomic_number, ion_stage, args, flog)
         levelcount = dfenergylevels.height
         # zeros and no targets until resolve_phixs_channels() fills them, after the run reads Co III
-        return PhixsData(np.zeros((levelcount, args.nphixspoints)), np.full(levelcount, np.nan), channels=channels)
+        return PhixsData(np.zeros((levelcount, args.nphixspoints)), channels=channels)
     return readhillierdata.read_phixs_tables(atomic_number, ion_stage, dfenergylevels, args, flog)
 
 
@@ -1274,9 +1274,9 @@ phixs_fillers = {(27, 3): _fill_co3_phixs}
 def _read_qub_phixs(fill_arrays, atomic_number, ion_stage, levelcount: int, args, flog) -> PhixsData:
     """Read the photoionisation cross sections for one ion, downsampled onto the output grid.
 
-    Returns the cross sections, the threshold energies and the upper-ion target fractions per
-    level, all indexed by zero-based level id. Levels with no data keep an empty target list,
-    which is how write_phixs_data() knows to skip them.
+    Returns the cross sections and the upper-ion target fractions per level, both indexed
+    by zero-based level id. Levels with no data keep an empty target list, which is how
+    write_phixs_data() knows to skip them.
 
     fill_arrays is None for an ion with no QUB data. Such an ion gets the empty arrays, not
     zero-filled ones. The caller reads an empty cross section array as "no data", and then applies
@@ -1288,11 +1288,10 @@ def _read_qub_phixs(fill_arrays, atomic_number, ion_stage, levelcount: int, args
             ("phixsdata",),
             "The ADAS data has no photoionisation cross sections for this ion.",
         )
-        return PhixsData(np.empty((0, args.nphixspoints)), np.empty(0), targetfractions=[])
+        return PhixsData(np.empty((0, args.nphixspoints)), targetfractions=[])
     log_source(flog, ("phixsdata",), "the cross sections", qub_cobalt_phixs_description)
     photoionization_crosssections = np.zeros((levelcount, args.nphixspoints))
     photoionization_targetfractions: list[list[tuple[int, float]]] = [[] for _ in range(levelcount)]
-    photoionization_thresholds_ev = np.full(levelcount, np.nan)
     fill_arrays(
         atomic_number,
         ion_stage,
@@ -1302,9 +1301,7 @@ def _read_qub_phixs(fill_arrays, atomic_number, ion_stage, levelcount: int, args
         photoionization_crosssections,
         photoionization_targetfractions,
     )
-    return PhixsData(
-        photoionization_crosssections, photoionization_thresholds_ev, targetfractions=photoionization_targetfractions
-    )
+    return PhixsData(photoionization_crosssections, targetfractions=photoionization_targetfractions)
 
 
 def get_level_valence_n(levelname: str) -> int | None:

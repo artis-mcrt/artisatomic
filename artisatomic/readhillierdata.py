@@ -2039,9 +2039,8 @@ class PhotFileReader:
 def read_phixs_tables(atomic_number, ion_stage, dfenergy_levels: pl.DataFrame, args, flog) -> PhixsData:
     """Read one ion's CMFGEN photoionisation cross sections, downsampled onto the output grid.
 
-    Returns the cross sections, the threshold energies, and the target configurations with their
-    fractions per level, all indexed by zero-based level id. A level with no data keeps None in
-    the target list. get_photoiontargetfractions() relies on the None to tell such a level apart
+    Returns the cross sections, and the target configurations with their fractions per level, both
+    indexed by zero-based level id. A level with no data keeps None in the target list. get_photoiontargetfractions() relies on the None to tell such a level apart
     from a level whose targets all came out zero. The files give fit coefficients and not
     tabulated cross sections for most levels. See phixs_type_labels for the fit types and the
     get_*_phixstable() functions that evaluate them.
@@ -2062,10 +2061,9 @@ def read_phixs_tables(atomic_number, ion_stage, dfenergy_levels: pl.DataFrame, a
         msg = f"The photoionisation files of Z={atomic_number} ion_stage {ion_stage} are not in route order: {photfilenames}"
         raise ValueError(msg)
     if not photfilenames:
-        # empty arrays, not zero-filled ones: read_ion_data() reads an empty cross section array
-        # as "no data" and applies the hydrogenic estimate. A zero-filled array would pass as data.
+        # an empty array and not zeros: read_ion_data() then applies the hydrogenic estimate
         log_comment(flog, ("phixsdata",), "CMFGEN has no photoionisation file for this ion.")
-        return PhixsData(np.empty((0, args.nphixspoints)), np.empty(0), targetconfigs=[None] * levelcount)
+        return PhixsData(np.empty((0, args.nphixspoints)), targetconfigs=[None] * levelcount)
     log_source(flog, ("phixsdata",), "the cross sections", description)
 
     # the type 2, 3 and 8 fits interpolate the hydrogenic tables
@@ -2086,7 +2084,6 @@ def read_phixs_tables(atomic_number, ion_stage, dfenergy_levels: pl.DataFrame, a
     # zero rows stay for the levels that get no table. Their target entry stays None, which marks
     # them as levels with no photoionisation data.
     photoionization_crosssections = np.zeros((levelcount, args.nphixspoints))
-    photoionization_thresholds_ev = np.full(levelcount, np.nan)
     # None means "no photoionisation data for this level". get_photoiontargetfractions() relies
     # on that, so do not initialise this to empty lists.
     photoionization_targetconfig_fractions: list[list[tuple[str, float]] | None] = [None] * levelcount
@@ -2315,7 +2312,6 @@ def read_phixs_tables(atomic_number, ion_stage, dfenergy_levels: pl.DataFrame, a
 
     return PhixsData(
         photoionization_crosssections,
-        photoionization_thresholds_ev,
         targetconfigs=photoionization_targetconfig_fractions,
     )
 
@@ -3286,7 +3282,6 @@ def get_photoiontargetfractions(
                                     " The match ignores the name separators. The part is ambiguous, so"
                                     " artisatomic cannot share the fraction."
                                 )
-                                log_and_print(flog, f"ERROR: {msg}")
                                 raise ValueError(msg)
                         matchednames = sorted(
                             {name for partnames in names_of_strippedname.values() for name in partnames}

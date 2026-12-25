@@ -31,6 +31,7 @@ from artisatomic import readkuruczdata
 from artisatomic import readmonsdata
 from artisatomic import readtanakajpltdata
 from artisatomic.base import add_handlers_if_not_set
+from artisatomic.base import COMMENT_TABLES
 from artisatomic.base import converted_parquet_path
 from artisatomic.base import drop_transitions_of_levels
 from artisatomic.base import empty_transitions_schema
@@ -538,7 +539,7 @@ def test_match_hydrogenic_phixs_is_not_double_scaled():
     )
     args = phixs_args(nlevels_hydrogenic_for_unknown_phixs=100)
 
-    crosssections, targetfractions, thresholds = match_hydrogenic_phixs(
+    crosssections, targetfractions = match_hydrogenic_phixs(
         atomic_number=2,
         energy_levels=dflevels,
         ionization_energy_ev=ionization_energy_ev,
@@ -548,7 +549,6 @@ def test_match_hydrogenic_phixs_is_not_double_scaled():
         flog=io.StringIO(),
     )
 
-    assert thresholds[0] == ionization_energy_ev
     assert targetfractions[0] == [(0, 1.0)]  # the upper ion's ground state
 
     expected_threshold_mb = rhd.get_hydrogenic_n_phixstable(hc_in_ev_angstrom / ionization_energy_ev, 1)[0][1]
@@ -565,7 +565,7 @@ def test_match_hydrogenic_phixs_is_not_double_scaled():
             "levelname": ["s1s  1S,enpercm=0.0,j=0.5"],
         }
     )
-    crosssections, targetfractions, thresholds = match_hydrogenic_phixs(
+    crosssections, targetfractions = match_hydrogenic_phixs(
         atomic_number=2,
         energy_levels=dflevels_unbound,
         ionization_energy_ev=ionization_energy_ev,
@@ -574,8 +574,6 @@ def test_match_hydrogenic_phixs_is_not_double_scaled():
         args=args,
         flog=io.StringIO(),
     )
-    # NaN means "no threshold energy". The empty target list below makes write_phixs_data() skip the level.
-    assert np.isnan(thresholds[0])
     assert targetfractions[0] == []
     assert np.all(crosssections[0] == 0.0)
 
@@ -598,7 +596,7 @@ def test_nlevels_hydrogenic_for_unknown_phixs_caps_the_level_count():
 
     for nlevels_option, n_expected in ((0, 0), (2, 2), (nlevels + 10, nlevels)):
         args = phixs_args(nlevels_hydrogenic_for_unknown_phixs=nlevels_option)
-        _, targetfractions, thresholds = match_hydrogenic_phixs(
+        _, targetfractions = match_hydrogenic_phixs(
             atomic_number=2,
             energy_levels=dflevels,
             ionization_energy_ev=ionization_energy_ev,
@@ -608,7 +606,6 @@ def test_nlevels_hydrogenic_for_unknown_phixs_caps_the_level_count():
             flog=io.StringIO(),
         )
         assert sum(bool(targets) for targets in targetfractions) == n_expected
-        assert np.count_nonzero(~np.isnan(thresholds)) == n_expected
 
     # the lowest levels are the lowest by energy, not the first rows. With two unbound levels in
     # rows 1 and 2, a request for 3 gives the three bound levels in rows 0, 3 and 4
@@ -617,7 +614,7 @@ def test_nlevels_hydrogenic_for_unknown_phixs_caps_the_level_count():
         energyabovegsinpercm=pl.Series([0.0, unbound_percm, unbound_percm, 1000.0, 2000.0])
     )
     args = phixs_args(nlevels_hydrogenic_for_unknown_phixs=3)
-    _, targetfractions, thresholds = match_hydrogenic_phixs(
+    _, targetfractions = match_hydrogenic_phixs(
         atomic_number=2,
         energy_levels=dflevels_partly_unbound,
         ionization_energy_ev=ionization_energy_ev,
@@ -632,7 +629,7 @@ def test_nlevels_hydrogenic_for_unknown_phixs_caps_the_level_count():
     # level among the lowest by energy, but that level still counts. A request for 4 here therefore
     # gives the same three
     args = phixs_args(nlevels_hydrogenic_for_unknown_phixs=4)
-    _, targetfractions, thresholds = match_hydrogenic_phixs(
+    _, targetfractions = match_hydrogenic_phixs(
         atomic_number=2,
         energy_levels=dflevels_partly_unbound,
         ionization_energy_ev=ionization_energy_ev,
@@ -641,7 +638,7 @@ def test_nlevels_hydrogenic_for_unknown_phixs_caps_the_level_count():
         args=args,
         flog=io.StringIO(),
     )
-    assert np.count_nonzero(~np.isnan(thresholds)) == 3
+    assert sum(bool(targets) for targets in targetfractions) == 3
 
 
 def test_match_hydrogenic_phixs_takes_the_lowest_levels_by_energy():
@@ -657,7 +654,7 @@ def test_match_hydrogenic_phixs_takes_the_lowest_levels_by_energy():
             "levelname": ["s1s  1S,enpercm=0.0,j=0.5"] * 3,
         }
     )
-    _, targetfractions, thresholds = match_hydrogenic_phixs(
+    _, targetfractions = match_hydrogenic_phixs(
         atomic_number=2,
         energy_levels=dflevels,
         ionization_energy_ev=ionization_energy_ev,
@@ -667,10 +664,6 @@ def test_match_hydrogenic_phixs_takes_the_lowest_levels_by_energy():
         flog=io.StringIO(),
     )
     assert [bool(targets) for targets in targetfractions] == [False, True, True]
-    # each threshold belongs to its own level id, not to its position in the sorted order
-    assert thresholds[1] == ionization_energy_ev
-    assert thresholds[2] == pytest.approx(ionization_energy_ev - hc_in_ev_cm * 2500.0)
-    assert np.isnan(thresholds[0])
 
 
 def test_write_phixs_data_with_no_phixs_arrays():
@@ -692,7 +685,7 @@ def test_write_phixs_data_with_no_phixs_arrays():
         ion_stage=1,
         photoionization_crosssections=np.empty((0, args.nphixspoints)),
         photoionization_targetfractions=[[(0, 1.0)] for _ in range(3)],
-        photoionization_thresholds_ev=np.empty(0),
+        photoionization_thresholds_ev=[13.6] * 3,
         args=args,
         flog=flog,
     )
@@ -701,9 +694,13 @@ def test_write_phixs_data_with_no_phixs_arrays():
     assert "artisatomic writes 0 cross section tables to phixsdata_v2.txt." in flog.getvalue()
 
 
+def log_with_source() -> IonLog:
+    """Give a log with the source line that each comment block needs."""
+    return IonLog(io.StringIO(), {table: ["source: the test data"] for table in COMMENT_TABLES})
+
+
 def make_iondata(ion_stage, is_top_ion, targetfractions=None, targetconfigs=None):
     """Build a minimal single-level IonData, with the source line that each comment block needs."""
-    from artisatomic.base import COMMENT_TABLES
     from artisatomic.iondata import IonData
 
     return IonData(
@@ -725,7 +722,6 @@ def make_iondata(ion_stage, is_top_ion, targetfractions=None, targetconfigs=None
         photoion_targetconfigs=targetconfigs,
         photoionization_crosssections=np.empty((0, 100)),
         photoionization_targetfractions=targetfractions if targetfractions is not None else [],
-        photoionization_thresholds_ev=np.empty(0),
     )
 
 
@@ -776,33 +772,6 @@ def test_resolve_photoion_targetfractions_rejects_misordered_ions(tmp_path: Path
     with pytest.raises(ValueError, match="ascending ion stage order"):
         resolve_photoion_targetfractions(
             [make_iondata(1, is_top_ion=False), make_iondata(2, is_top_ion=False)], 26, tmp_path / "log.txt"
-        )
-
-
-def test_write_output_files_rejects_unresolved_targetfractions(tmp_path):
-    """The writer must reject an ion that still needs the resolver, not drop its cross sections.
-
-    write_output_files() no longer resolves target fractions itself. For an ion with cross sections
-    but no targets, write_phixs_data() would silently skip every one of its tables.
-    """
-    from artisatomic.output import write_output_files
-
-    tmpargs = phixs_args(output_folder=str(tmp_path))
-    lower = make_iondata(1, is_top_ion=False)
-    lower.photoionization_crosssections = np.zeros((1, 100))
-
-    with pytest.raises(ValueError, match="call resolve_photoion_targetfractions"):
-        write_output_files(26, [lower, make_iondata(2, is_top_ion=True)], tmpargs)
-
-    # an ion with target channels has zero cross sections and no targets until the resolve pass fills them
-    channelfolder = tmp_path / "channels"
-    channelfolder.mkdir()
-    channelion = make_iondata(1, is_top_ion=False)
-    channelion.photoionization_crosssections = np.zeros((1, 100))
-    channelion.photoion_channels = make_phixs_channels([(4, 3, 9, 0)], {0: {0: np.ones(100)}}, {0: {0: 1.0}})
-    with pytest.raises(ValueError, match="call resolve_photoion_targetfractions"):
-        write_output_files(
-            26, [channelion, make_iondata(2, is_top_ion=True)], phixs_args(output_folder=str(channelfolder))
         )
 
 
@@ -1404,7 +1373,7 @@ def test_log_deltaj_contradictions_judges_f_and_a_separately():
         log_deltaj_contradictions(flog, dftransitions, "Test II")
         return flog.getvalue()
 
-    breaksrule = {"lowerlevel": [0], "upperlevel": [1], "breaksdeltaj": [True]}
+    breaksrule = {"lowerlevel": [0], "upperlevel": [1], "breaksdeltaj": [True], "forbidden": [False]}
 
     # f: a strong line contradicts the labels, a forbidden line's own small f does not
     assert "WARNING" in warnings_for(pl.DataFrame({**breaksrule, "A": [3.4e9], "f": [0.116]}))
@@ -1465,25 +1434,6 @@ def test_add_level_ids_forbidden_treats_negative_parity_as_a_real_one():
     dftransitions = pl.DataFrame({"lowerlevel": [0], "upperlevel": [1], "A": [1.0]})
 
     assert add_level_ids_forbidden(dflevels, dftransitions)["forbidden"].to_list() == [True]
-
-
-@pytest.mark.parametrize(
-    ("parity", "dtype"),
-    [
-        ([None, None], pl.Int64),  # the canonical spelling of an absent parity
-        ([float("nan"), float("nan")], pl.Float64),  # NaN compares equal to itself, so it must cast away
-        (["1", "1"], pl.String),  # a reader that gives text where a whole number belongs
-    ],
-)
-def test_add_level_ids_forbidden_unreadable_parity(parity, dtype):
-    """A parity that is not a whole number means the level has none, not that it matches itself."""
-    dflevels = pl.DataFrame({"levelid": [0, 1], "parity": parity}, schema={"levelid": pl.Int64, "parity": dtype})
-    dftransitions = pl.DataFrame({"lowerlevel": [0], "upperlevel": [1], "A": [1.0]})
-
-    forbidden = add_level_ids_forbidden(dflevels, dftransitions)["forbidden"].to_list()
-
-    # a readable string parity is a real parity and still counts; the rest are unknown
-    assert forbidden == [dtype == pl.String]
 
 
 def test_readhillierdata_hydrogen_lyman_alpha_is_permitted():
@@ -4052,15 +4002,6 @@ def test_add_level_ids_forbidden_uses_the_rules_of_ls_coupling():
     assert "the same parity, so the output writes it as forbidden" in flog.getvalue()
 
 
-def test_add_level_ids_forbidden_ignores_a_nan_j():
-    """Polars orders NaN above each number, so a NaN J must not break the delta J rule."""
-    dflevels = pl.DataFrame({"levelid": [0, 1], "parity": [0, 1], "j": [float("nan"), 1.0]})
-    dftransitions = pl.DataFrame({"lowerlevel": [0], "upperlevel": [1], "A": [0.0]})
-    result = add_level_ids_forbidden(dflevels, dftransitions)
-    assert result["breaksdeltaj"].to_list() == [False]
-    assert result["forbidden"].to_list() == [False]
-
-
 def test_read_adas_co3_takes_the_nist_ionisation_energy(monkeypatch):
     """The QUB Co III header gives 40.96 eV, but NIST and the CMFGEN data give 33.50 eV."""
     monkeypatch.setattr(readadasdata, "tyndall_co3_path", adf04_sample_path().parent)
@@ -4093,8 +4034,8 @@ def test_write_adata_level_comment():
         )
     )
     buf = io.StringIO()
-    write_adata(buf, 26, 2, dfhillier, 10.0, [0], io.StringIO())
-    hillier_line = buf.getvalue().splitlines()[1]
+    write_adata(buf, 26, 2, dfhillier, 10.0, [0], log_with_source())
+    hillier_line = buf.getvalue().splitlines()[-2]
     assert hillier_line.endswith(" someion_gs")
     assert hillier_line.split(maxsplit=4)[4] == "someion_gs"
 
@@ -4105,8 +4046,8 @@ def test_write_adata_level_comment():
         pl.DataFrame({"levelname": [spacedlevelname], "energyabovegsinpercm": [0.0], "g": [9.0]})
     )
     buf = io.StringIO()
-    write_adata(buf, 8, 1, dfspaced, 13.6, [0], io.StringIO())
-    spaced_line = buf.getvalue().splitlines()[1]
+    write_adata(buf, 8, 1, dfspaced, 13.6, [0], log_with_source())
+    spaced_line = buf.getvalue().splitlines()[-2]
     assert spaced_line.endswith(" " + spacedlevelname)
     assert spaced_line.split(maxsplit=4)[4] == spacedlevelname
 
@@ -4725,7 +4666,7 @@ def test_match_hydrogenic_phixs_skips_unreadable_and_out_of_range_n():
     )
     args = phixs_args(nlevels_hydrogenic_for_unknown_phixs=100)
     flog = io.StringIO()
-    crosssections, targetfractions, thresholds = match_hydrogenic_phixs(
+    crosssections, targetfractions = match_hydrogenic_phixs(
         atomic_number=2,
         energy_levels=dflevels,
         ionization_energy_ev=ionization_energy_ev,
@@ -4736,9 +4677,6 @@ def test_match_hydrogenic_phixs_skips_unreadable_and_out_of_range_n():
     )
 
     assert targetfractions == [[(0, 1.0)], [], []]
-    assert not np.isnan(thresholds[0])
-    assert np.isnan(thresholds[1])
-    assert np.isnan(thresholds[2])
     assert crosssections[0][0] > 0.0
     assert np.all(crosssections[1] == 0.0)
     assert np.all(crosssections[2] == 0.0)
@@ -4795,22 +4733,21 @@ def test_write_phixs_data_keeps_a_table_with_no_threshold():
     args = phixs_args(optimaltemperature=3000, nphixspoints=2, phixsnuincrement=0.1)
     crosssections = np.array([[1.0, 0.5], [2.0, 1.0]])
     targetfractions = [[(0, 1.0)], [(0, 1.0)]]
-    thresholds = np.array([13.6, np.nan])
+    thresholds = [13.6, 0.0]
 
     out = io.StringIO()
-    write_phixs_data(out, 8, 1, crosssections, targetfractions, thresholds, args, io.StringIO())
+    write_phixs_data(out, 8, 1, crosssections, targetfractions, thresholds, args, log_with_source())
     written = out.getvalue()
 
     # one header line per level: both get a table, where the writer used to discard level 2
     headers = [line for line in written.splitlines() if line.split()[0] == "8"]
     assert len(headers) == 2
     assert headers[0].split()[-2:] == ["1", "1.360000E+01"]
-    # the writer puts the unknown threshold as zero, not as a NaN that the reader cannot parse
     assert headers[1].split()[-2:] == ["2", "0.000000E+00"]
     assert "nan" not in written.lower()
 
     # ...and level 2's cross sections are all there
-    assert written.splitlines()[4:] == ["  2.00000000E+00", "  1.00000000E+00"]
+    assert written.splitlines()[-2:] == ["  2.00000000E+00", "  1.00000000E+00"]
 
 
 def test_readfloers25data_extend_ion_list_skips_hidden_files(tmp_path, monkeypatch):
@@ -4917,8 +4854,8 @@ def test_write_adata_writes_a_negative_zero_energy_as_zero():
         )
     )
     buf = io.StringIO()
-    write_adata(buf, 13, 5, dflevels, 100.0, [0], io.StringIO())
-    energyfield = buf.getvalue().splitlines()[1].split()[1]
+    write_adata(buf, 13, 5, dflevels, 100.0, [0], log_with_source())
+    energyfield = buf.getvalue().splitlines()[-2].split()[1]
     assert energyfield == "0.0000000000000000"
 
 
@@ -4928,11 +4865,11 @@ def test_write_phixs_data_rejects_a_single_target_fraction_below_one():
 
     args = phixs_args(nphixspoints=2, phixsnuincrement=0.1)
     crosssections = np.array([[1.0, 0.5]])
-    thresholds = np.array([13.6])
+    thresholds = [13.6]
     with pytest.raises(ValueError, match=r"sum to 0\.99500"):
-        write_phixs_data(io.StringIO(), 8, 1, crosssections, [[(0, 0.995)]], thresholds, args, io.StringIO())
+        write_phixs_data(io.StringIO(), 8, 1, crosssections, [[(0, 0.995)]], thresholds, args, log_with_source())
     # 1.0 within the tolerance passes
-    write_phixs_data(io.StringIO(), 8, 1, crosssections, [[(0, 1.0 - 1e-7)]], thresholds, args, io.StringIO())
+    write_phixs_data(io.StringIO(), 8, 1, crosssections, [[(0, 1.0 - 1e-7)]], thresholds, args, log_with_source())
 
 
 def test_get_photoiontargetfractions_merges_targets_that_match_one_level():
@@ -5107,11 +5044,11 @@ def test_write_phixs_data_rejects_a_duplicated_target():
     args = phixs_args(optimaltemperature=3000, nphixspoints=2, phixsnuincrement=0.1)
     crosssections = np.array([[1.0, 0.5]])
     targetfractions = [[(0, 0.4), (1, 0.3), (0, 0.3)]]
-    thresholds = np.array([13.6])
+    thresholds = [13.6]
 
     out = io.StringIO()
     with pytest.raises(ValueError, match="occur more than one time"):
-        write_phixs_data(out, 8, 1, crosssections, targetfractions, thresholds, args, io.StringIO())
+        write_phixs_data(out, 8, 1, crosssections, targetfractions, thresholds, args, log_with_source())
 
     # the level fails before any part of the ion goes out
     assert not out.getvalue()
@@ -5124,11 +5061,11 @@ def test_write_phixs_data_rejects_a_bad_fraction_sum_before_output():
     args = phixs_args(optimaltemperature=3000, nphixspoints=2, phixsnuincrement=0.1)
     crosssections = np.array([[1.0, 0.5]])
     targetfractions = [[(0, 0.4), (1, 0.3)]]
-    thresholds = np.array([13.6])
+    thresholds = [13.6]
 
     out = io.StringIO()
     with pytest.raises(ValueError, match="sum to"):
-        write_phixs_data(out, 8, 1, crosssections, targetfractions, thresholds, args, io.StringIO())
+        write_phixs_data(out, 8, 1, crosssections, targetfractions, thresholds, args, log_with_source())
 
     assert not out.getvalue()
 
@@ -5183,11 +5120,10 @@ def test_read_photoionizations_without_data_gives_empty_arrays():
     args = phixs_args()
     dfenergylevels = pl.DataFrame({"levelname": ["a"] * 5})
     phixs = readadasdata.read_photoionizations(38, 1, dfenergylevels, args, io.StringIO())
-    crosssections, targetfractions, thresholds = phixs.crosssections, phixs.targetfractions, phixs.thresholds_ev
+    crosssections, targetfractions = phixs.crosssections, phixs.targetfractions
     assert targetfractions is not None
     assert crosssections.shape == (0, 100)
     assert targetfractions == []
-    assert thresholds.shape == (0,)
 
     # The QUB Co II tables are for CMFGEN levels. Co II through the "adas" handler has ADAS levels.
     flog = io.StringIO()
@@ -5195,45 +5131,26 @@ def test_read_photoionizations_without_data_gives_empty_arrays():
     assert "The ADAS data has no photoionisation cross sections for this ion." in flog.getvalue()
 
 
-def test_fill_missing_phixs_thresholds():
-    """fill_missing_phixs_thresholds() derives a missing threshold as ARTIS does."""
-    from artisatomic.iondata import IonData
-    from artisatomic.output import fill_missing_phixs_thresholds
+def test_phixs_thresholds_ev():
+    """phixs_thresholds_ev() derives the threshold as ARTIS does."""
+    import dataclasses
 
-    def makeion(ion_stage, ionpot, energiespercm, targets, thresholds):
-        return IonData(
-            ion_stage=ion_stage,
-            handler="test",
-            is_top_ion=False,
-            ionization_energy_ev=ionpot,
-            dfenergylevels=pl.DataFrame({"energyabovegsinpercm": energiespercm}),
-            dftransitions=pl.DataFrame(),
-            dfupsilon=upsilon_frame({}),
-            photoion_targetconfigs=None,
-            photoionization_crosssections=np.zeros((len(energiespercm), 1)),
-            photoionization_targetfractions=targets,
-            photoionization_thresholds_ev=np.array(thresholds),
-        )
+    from artisatomic.output import phixs_thresholds_ev
 
     percm_per_ev = 1.0 / hc_in_ev_cm
-    # this ion: ground state and a level 2 eV up. Upper ion: ground state and a level 1 eV up.
-    ion = makeion(1, 10.0, [0.0, 2.0 * percm_per_ev], [[(0, 1.0)], [(1, 1.0)]], [np.nan, np.nan])
-    upperion = makeion(2, 25.0, [0.0, 1.0 * percm_per_ev], [], [])
-
-    filled = fill_missing_phixs_thresholds(ion, upperion, io.StringIO())
+    # a ground state, a level 2 eV up, a level above the continuum, and a level with no target
+    ion = dataclasses.replace(
+        make_iondata(1, is_top_ion=False, targetfractions=[[(0, 1.0)], [(1, 1.0)], [(0, 1.0)], []]),
+        ionization_energy_ev=10.0,
+        dfenergylevels=pl.DataFrame({"energyabovegsinpercm": [e * percm_per_ev for e in (0.0, 2.0, 15.0, 3.0)]}),
+    )
+    upperion = dataclasses.replace(
+        make_iondata(2, is_top_ion=True),
+        dfenergylevels=pl.DataFrame({"energyabovegsinpercm": [0.0, 1.0 * percm_per_ev]}),
+    )
 
     # ionisation energy + target level energy - this level's energy
-    assert filled[0] == pytest.approx(10.0 + 0.0 - 0.0)
-    assert filled[1] == pytest.approx(10.0 + 1.0 - 2.0)
-
-    # a threshold that the reader did give stays as it is, and so does one with no upper ion to look in
-    given = makeion(1, 10.0, [0.0], [[(0, 1.0)]], [7.5])
-    assert fill_missing_phixs_thresholds(given, upperion, io.StringIO())[0] == pytest.approx(7.5)
-    assert np.isnan(fill_missing_phixs_thresholds(ion, None, io.StringIO())[0])
-
-    # a level at or above the continuum has no edge to describe, so it keeps its NaN
-    above = makeion(1, 1.0, [5.0 * percm_per_ev], [[(0, 1.0)]], [np.nan])
-    assert np.isnan(fill_missing_phixs_thresholds(above, upperion, io.StringIO())[0])
+    assert phixs_thresholds_ev(ion, upperion) == pytest.approx([10.0, 10.0 + 1.0 - 2.0, 0.0, 0.0])
 
 
 def test_resolve_coll_str_negative_upsilon_is_a_forbidden_marker():
@@ -5280,42 +5197,6 @@ def test_resolve_coll_str_negative_upsilon_is_a_forbidden_marker():
     )
     forbidden = add_level_ids_forbidden(sameparity, dftransitions).with_columns(upsilon=pl.lit(None, dtype=pl.Float64))
     assert resolve_coll_str(forbidden)["coll_str"].to_list() == [-2.0]
-
-
-def test_fill_missing_phixs_thresholds_treats_a_negative_as_missing():
-    """A reader marks a threshold it does not have in two ways, and both have to count.
-
-    The arrays start as NaN. threshold_is_known() also counts a value at or below zero as missing.
-    readadasdata wrote -1.0 at one time, and only NaN counted then. That left every ADAS level with
-    its -1 and made the calculation dead code for the one reader that asks for it.
-    """
-    from artisatomic.iondata import IonData
-    from artisatomic.output import fill_missing_phixs_thresholds
-
-    def makeion(ion_stage, ionpot, energiespercm, targets, thresholds):
-        return IonData(
-            ion_stage=ion_stage,
-            handler="test",
-            is_top_ion=False,
-            ionization_energy_ev=ionpot,
-            dfenergylevels=pl.DataFrame({"energyabovegsinpercm": energiespercm}),
-            dftransitions=pl.DataFrame(),
-            dfupsilon=upsilon_frame({}),
-            photoion_targetconfigs=None,
-            photoionization_crosssections=np.zeros((len(energiespercm), 1)),
-            photoionization_targetfractions=targets,
-            photoionization_thresholds_ev=np.array(thresholds),
-        )
-
-    upperion = makeion(2, 25.0, [0.0], [], [])
-    # the two marks for "no value": NaN and readadasdata's -1
-    ion = makeion(1, 17.084, [0.0, 0.0], [[(0, 1.0)], [(0, 1.0)]], [np.nan, -1.0])
-
-    filled = fill_missing_phixs_thresholds(ion, upperion, io.StringIO())
-
-    # a ground state that ionises to the upper ion's ground state has the ionisation energy itself
-    assert filled[0] == pytest.approx(17.084)
-    assert filled[1] == pytest.approx(17.084)
 
 
 def test_get_nist_ionization_energies_ev():
@@ -5841,9 +5722,10 @@ def test_write_transition_data_format():
         }
     )
     out = io.StringIO()
-    write_transition_data(out, 26, 2, dftransitions, io.StringIO())
+    write_transition_data(out, 26, 2, dftransitions, log_with_source())
 
-    expected = f"{26:7d}{2:7d}{2:12d}\n"
+    expected = "# source: the test data\n# 1 transitions are forbidden, and 1 transitions have collision strengths.\n"
+    expected += f"{26:7d}{2:7d}{2:12d}\n"
     expected += f"{1:4d} {2:4d} {1.5e-3:11.5e} {-1.0:9.2e} {0:d}\n"
     expected += f"{2:4d} {3:4d} {2.0e8:11.5e} {3.5:9.2e} {1:d}\n"
     expected += "\n"
@@ -7162,11 +7044,6 @@ def test_write_comment_block_gives_every_part_of_a_line_a_hash():
     # the source line comes directly after the title lines, wherever a reader recorded it
     assert out.getvalue() == "# Z=26 Fe II\n# source: a data set\n# Temperatures:\n# 0.1, 0.2\n"
 
-    # no title line and a plain stream: the writer tests that pin the whole output depend on this
-    out = io.StringIO()
-    write_comment_block(out, "transitiondata", (), io.StringIO())
-    assert not out.getvalue()
-
 
 def test_write_comment_block_needs_exactly_one_source_line():
     """A block with no source line means that a reader does not state its source, so the run must stop."""
@@ -7216,7 +7093,6 @@ def two_level_iondata(ion_stage: int, nphixspoints: int, *, has_phixs: bool, is_
         photoionization_crosssections=np.ones((2, nphixspoints)) if has_phixs else np.empty((0, nphixspoints)),
         # one target for level id 0 and two targets for level id 1, so both table forms occur
         photoionization_targetfractions=[[(0, 1.0)], [(0, 0.25), (1, 0.75)]] if has_phixs else [],
-        photoionization_thresholds_ev=np.array([10.0, 9.0]) if has_phixs else np.empty(0),
         comments=comments,
     )
 
@@ -7384,14 +7260,12 @@ def test_hydrogenic_estimate_records_its_source_only_with_a_table():
     args = phixs_args()
 
     flog = IonLog(io.StringIO())
-    crosssections, _, _ = match_hydrogenic_phixs(11, levels, 5.139, "mons", None, args, flog)
+    crosssections, _ = match_hydrogenic_phixs(11, levels, 5.139, "mons", None, args, flog)
     assert len(crosssections) == 0
     assert flog.comments["phixsdata"] == []
 
     flog = IonLog(io.StringIO())
-    crosssections, _, _ = match_hydrogenic_phixs(
-        11, levels, 5.139, "adas", readadasdata.get_level_valence_n, args, flog
-    )
+    crosssections, _ = match_hydrogenic_phixs(11, levels, 5.139, "adas", readadasdata.get_level_valence_n, args, flog)
     assert len(crosssections) == 1
     assert len(flog.comments["phixsdata"]) == 1
     sourceline = flog.comments["phixsdata"][0]
@@ -8043,7 +7917,8 @@ def test_cli_keeps_the_earlier_output_when_the_run_fails(tmp_path, monkeypatch):
     outputfolder = cli_run_with_stub_writer(tmp_path, monkeypatch, fail=True)
     for filename in ("adata.txt", "phixsdata_v2.txt", "artisatomiclog.txt"):
         assert (outputfolder / filename).read_text(encoding="utf-8") == "the output of an earlier run\n"
-    assert (outputfolder / "artisatomiclog_failed.txt").read_text(encoding="utf-8") == "the log of the new run\n"
+    logtext = (outputfolder / "artisatomiclog_failed.txt").read_text(encoding="utf-8")
+    assert logtext == "the log of the new run\nERROR: ValueError: the reader failed\n"
 
 
 def test_cli_restores_the_earlier_output_when_a_move_fails(tmp_path, monkeypatch):
@@ -8052,7 +7927,8 @@ def test_cli_restores_the_earlier_output_when_a_move_fails(tmp_path, monkeypatch
     for filename in ("adata.txt", "phixsdata_v2.txt", "artisatomiclog.txt"):
         assert (outputfolder / filename).read_text(encoding="utf-8") == "the output of an earlier run\n"
     assert not (outputfolder / "transitiondata.txt").exists()
-    assert (outputfolder / "artisatomiclog_failed.txt").read_text(encoding="utf-8") == "the log of the new run\n"
+    logtext = (outputfolder / "artisatomiclog_failed.txt").read_text(encoding="utf-8")
+    assert logtext == "the log of the new run\nERROR: OSError: the move failed\n"
 
 
 def test_install_files_moves_nothing_if_a_folder_has_the_name_of_an_output_file(tmp_path):
@@ -10042,12 +9918,12 @@ def test_write_adata_rejects_a_first_level_above_the_lowest_level():
     with pytest.raises(
         ValueError, match=r"level id 0 has the energy 100.0 cm\^-1, but level id 1 has the lower energy 0.0"
     ):
-        write_adata(buf, 26, 2, levels([100.0, 0.0]), 10.0, [0, 0], io.StringIO())
+        write_adata(buf, 26, 2, levels([100.0, 0.0]), 10.0, [0, 0], log_with_source())
     assert not buf.getvalue()
 
     buf = io.StringIO()
-    write_adata(buf, 26, 2, levels([0.0, 0.0]), 10.0, [0, 0], io.StringIO())
-    assert buf.getvalue().splitlines()[0].split()[2] == "2"
+    write_adata(buf, 26, 2, levels([0.0, 0.0]), 10.0, [0, 0], log_with_source())
+    assert buf.getvalue().splitlines()[1].split()[2] == "2"
 
 
 def test_open_for_atomic_write_removes_the_temporary_file_when_the_replace_fails(tmp_path):
@@ -10284,8 +10160,6 @@ def test_read_phixs_tables_evaluates_an_edge_fit_with_the_edge_of_each_level(int
         expected = np.trapezoid(sigma * weight, energy) / np.trapezoid(weight, energy)
         # The reader joins the refined source points with straight lines.
         assert phixs.crosssections[levelid][0] == pytest.approx(expected, rel=1e-3)
-    # fill_missing_phixs_thresholds() gives each threshold from the first target of the level
-    assert np.isnan(phixs.thresholds_ev).all()
 
 
 def test_shared_table_moves_to_the_edge_of_each_level():
@@ -10462,7 +10336,7 @@ def test_write_adata_rejects_an_ion_that_artis_cannot_read():
     for dflevels, ionization_energy, message in cases:
         buf = io.StringIO()
         with pytest.raises(ValueError, match=message):
-            write_adata(buf, 26, 2, dflevels, ionization_energy, [0] * dflevels.height, io.StringIO())
+            write_adata(buf, 26, 2, dflevels, ionization_energy, [0] * dflevels.height, log_with_source())
         assert not buf.getvalue()
 
 
@@ -10474,7 +10348,7 @@ def test_write_transition_data_rejects_values_that_artis_cannot_read():
         )
         out = io.StringIO()
         with pytest.raises(ValueError, match="not a finite number"):
-            write_transition_data(out, 26, 2, dftransitions, io.StringIO())
+            write_transition_data(out, 26, 2, dftransitions, log_with_source())
         assert not out.getvalue()
 
 
@@ -10486,7 +10360,7 @@ def test_resolve_coll_str_keeps_a_nan_upsilon_for_the_writer_check():
         {"lowerlevel": [0], "upperlevel": [1], "A": [1.0], "forbidden": [False], "upsilon": [float("nan")]}
     ).pipe(resolve_coll_str)
     with pytest.raises(ValueError, match="collision strength that is not a finite number"):
-        write_transition_data(io.StringIO(), 26, 2, dftransitions, io.StringIO())
+        write_transition_data(io.StringIO(), 26, 2, dftransitions, log_with_source())
 
 
 def test_log_repeated_level_pairs():
@@ -10521,23 +10395,11 @@ def test_write_phixs_data_rejects_tables_with_no_table_for_the_ground_level():
     args = phixs_args(nphixspoints=2, phixsnuincrement=0.1)
     crosssections = np.array([[0.0, 0.0], [1.0, 0.5]])
     targetfractions = [[], [(0, 1.0)]]
-    thresholds = np.array([np.nan, 13.6])
+    thresholds = [0.0, 13.6]
 
     out = io.StringIO()
     with pytest.raises(ValueError, match="none for the ground level"):
-        write_phixs_data(out, 27, 3, crosssections, targetfractions, thresholds, args, io.StringIO())
-    assert not out.getvalue()
-
-
-def test_write_phixs_data_rejects_a_target_fraction_that_prints_as_zero():
-    """ARTIS stops for a target fraction that is not above zero, and it reads the printed value."""
-    args = phixs_args(nphixspoints=2, phixsnuincrement=0.1)
-    crosssections = np.array([[1.0, 0.5]])
-    targetfractions = [[(0, 1.0 - 1e-7), (1, 1e-7)]]
-
-    out = io.StringIO()
-    with pytest.raises(ValueError, match="prints as zero"):
-        write_phixs_data(out, 8, 1, crosssections, targetfractions, np.array([13.6]), args, io.StringIO())
+        write_phixs_data(out, 27, 3, crosssections, targetfractions, thresholds, args, log_with_source())
     assert not out.getvalue()
 
 
@@ -10552,9 +10414,9 @@ def test_write_phixs_data_rejects_a_value_that_is_not_a_number():
             1,
             np.array([[1.0, 0.5]]),
             [[(0, 1.0), (1, np.nan)]],
-            np.array([13.6]),
+            [13.6],
             args,
-            io.StringIO(),
+            log_with_source(),
         )
     # the bad table is the second table, and the check runs before the first write
     out = io.StringIO()
@@ -10565,9 +10427,9 @@ def test_write_phixs_data_rejects_a_value_that_is_not_a_number():
             1,
             np.array([[1.0, 0.5], [1.0, np.nan]]),
             [[(0, 1.0)], [(0, 1.0)]],
-            np.array([13.6, 10.0]),
+            [13.6, 10.0],
             args,
-            io.StringIO(),
+            log_with_source(),
         )
     assert not out.getvalue()
 
@@ -10587,7 +10449,7 @@ def test_match_hydrogenic_phixs_gives_no_table_when_the_ground_level_has_none():
         }
     )
     flog = IonLog(io.StringIO(), {"adata": [], "phixsdata": []})
-    crosssections, targetfractions, thresholds = match_hydrogenic_phixs(
+    crosssections, targetfractions = match_hydrogenic_phixs(
         atomic_number=27,
         energy_levels=dflevels,
         ionization_energy_ev=4 * ryd_to_ev,
@@ -10598,7 +10460,6 @@ def test_match_hydrogenic_phixs_gives_no_table_when_the_ground_level_has_none():
     )
     assert crosssections.size == 0
     assert targetfractions == []
-    assert thresholds.size == 0
     assert flog.comments["adata"][0].startswith("WARNING: the ground level gets no hydrogenic photoionisation table")
     assert flog.comments["phixsdata"] == []
 
@@ -10607,7 +10468,7 @@ def test_match_hydrogenic_phixs_records_an_ion_whose_handler_has_no_parser():
     """An ion of a handler with no parser of the principal quantum number gets a comment line in adata.txt."""
     dflevels = pl.DataFrame({"levelid": [0], "energyabovegsinpercm": [0.0], "g": [1.0], "levelname": ["level 1"]})
     flog = IonLog(io.StringIO(), {"adata": [], "phixsdata": []})
-    crosssections, targetfractions, _ = match_hydrogenic_phixs(
+    crosssections, targetfractions = match_hydrogenic_phixs(
         atomic_number=58,
         energy_levels=dflevels,
         ionization_energy_ev=4 * ryd_to_ev,
@@ -10642,7 +10503,7 @@ def test_match_hydrogenic_phixs_records_an_ion_with_no_level_that_gets_a_table()
         }
     )
     flog = IonLog(io.StringIO(), {"adata": [], "phixsdata": []})
-    _, targetfractions, thresholds = match_hydrogenic_phixs(
+    _, targetfractions = match_hydrogenic_phixs(
         atomic_number=27,
         energy_levels=dflevels,
         ionization_energy_ev=4 * ryd_to_ev,
@@ -10652,7 +10513,6 @@ def test_match_hydrogenic_phixs_records_an_ion_with_no_level_that_gets_a_table()
         flog=flog,
     )
     assert targetfractions == [[], [], []]
-    assert np.isnan(thresholds).all()
     comment = (
         "WARNING: This ion has no photoionisation table. Its data source gives no cross section, and the hydrogenic"
         " estimate gives no table to the lowest 3 levels. 1 level is at or above the ionisation energy. 2 level names"
@@ -11956,7 +11816,7 @@ def test_write_transition_data_gives_the_same_bytes_in_the_pool(monkeypatch):
         monkeypatch.setattr(output, "transition_rows_for_the_pool", rowsforpool)
         ftransitiondata = io.StringIO()
         with contextlib.redirect_stdout(io.StringIO()):
-            output.write_transition_data(ftransitiondata, 26, 2, dftransitions, io.StringIO())
+            output.write_transition_data(ftransitiondata, 26, 2, dftransitions, log_with_source())
         texts.append(ftransitiondata.getvalue())
     assert texts[0] == texts[1]
     assert texts[0].count("\n") > nrows

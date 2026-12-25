@@ -36,7 +36,7 @@ def match_hydrogenic_phixs(
     get_level_valence_n: Callable[[str], int | None] | None,
     args,
     flog,
-) -> tuple[npt.NDArray[np.float64], list[list[tuple[int, float]]], npt.NDArray[np.float64]]:
+) -> tuple[npt.NDArray[np.float64], list[list[tuple[int, float]]]]:
     """Estimate photoionisation cross sections for a data set that supplies none.
 
     This applies to any handler, not to one source only. The function assigns a hydrogenic cross
@@ -70,7 +70,7 @@ def match_hydrogenic_phixs(
             f" {ion_handler} handler has no parser for the principal quantum number that the hydrogenic estimate"
             " needs.",
         )
-        return np.empty((0, args.nphixspoints)), [], np.empty(0)
+        return np.empty((0, args.nphixspoints)), []
 
     log_and_print(
         flog,
@@ -82,7 +82,6 @@ def match_hydrogenic_phixs(
 
     photoionization_crosssections = np.zeros((energy_levels.height, args.nphixspoints))
     photoionization_targetfractions: list[list[tuple[int, float]]] = [[] for _ in range(energy_levels.height)]
-    photoionization_thresholds_ev = np.full(energy_levels.height, np.nan)
     phixstables = {}
     # The lowest levels by energy, whatever order the reader kept them in. The stable sort keeps
     # levels of one energy in id order, and the code indexes every array here by level id.
@@ -120,7 +119,6 @@ def match_hydrogenic_phixs(
             levels_outside_tables += 1
             continue
 
-        photoionization_thresholds_ev[levelindex] = threshold_ev
         lambda_angstrom = hc_in_ev_angstrom / threshold_ev
         # get_hydrogenic_n_phixstable() already scales by the effective charge, since its
         # scale factor 7.91 / (E_threshold / Ryd) / n is the Kramers result 7.91 * n / Z_eff^2
@@ -151,7 +149,7 @@ def match_hydrogenic_phixs(
             "WARNING: the ground level gets no hydrogenic photoionisation table, so artisatomic gives no table to any"
             " level of this ion. ARTIS needs a table for the ground level if an excited level has one.",
         )
-        return np.empty((0, args.nphixspoints)), [], np.empty(0)
+        return np.empty((0, args.nphixspoints)), []
 
     reduced_phixs_dict = reduce_phixs_tables(
         phixstables,
@@ -187,7 +185,7 @@ def match_hydrogenic_phixs(
                 " hydrogenic tables.",
             )
 
-    return photoionization_crosssections, photoionization_targetfractions, photoionization_thresholds_ev
+    return photoionization_crosssections, photoionization_targetfractions
 
 
 # Every multi-route target of the CMFGEN test sets is above 3%, so the value only acts on the QUB Co data.

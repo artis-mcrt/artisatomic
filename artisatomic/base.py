@@ -193,7 +193,6 @@ class PhixsData(t.NamedTuple):
     """
 
     crosssections: npt.NDArray[np.float64]  # (levelcount, nphixspoints), in Mb
-    thresholds_ev: npt.NDArray[np.float64]  # (levelcount,)
     targetconfigs: list[list[tuple[str, float]] | None] | None = None
     targetfractions: list[list[tuple[int, float]]] | None = None
     # the third form of the targets (see PhixsChannels). The cross sections are then zero until

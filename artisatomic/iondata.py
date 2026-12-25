@@ -63,7 +63,6 @@ class IonData:
     photoion_targetconfigs: list[list[tuple[str, float]] | None] | None
     photoionization_crosssections: npt.NDArray[np.float64]  # cross sections in Mb, indexed by level id
     photoionization_targetfractions: list[list[tuple[int, float]]]  # indexed by level id
-    photoionization_thresholds_ev: npt.NDArray[np.float64]  # indexed by level id
     # The lines for the comment block of each output file (see base.IonLog). Each pass records
     # into the same lists: the read pass first, then the resolve pass, then the write pass.
     comments: dict[str, list[str]] = field(default_factory=empty_comments)
@@ -240,7 +239,7 @@ def read_ion_data(
     handlerspec = handlers[handler]
 
     dfupsilon = pl.DataFrame(schema=upsilon_schema)
-    phixs = PhixsData(crosssections=np.empty((0, args.nphixspoints)), thresholds_ev=np.empty(0))
+    phixs = PhixsData(crosssections=np.empty((0, args.nphixspoints)))
 
     with log_path(args.output_folder).open("a", encoding="utf-8") as logstream:
         flog = IonLog(logstream)
@@ -281,10 +280,10 @@ def read_ion_data(
             get_level_valence_n = handlerspec.get_level_valence_n
             if get_level_valence_n is not None and handlerspec.valence_n_takes_nelectrons:
                 get_level_valence_n = functools.partial(get_level_valence_n, nelectrons=atomic_number - ion_stage + 1)
-            crosssections, targetfractions, thresholds_ev = match_hydrogenic_phixs(
+            crosssections, targetfractions = match_hydrogenic_phixs(
                 atomic_number, dfenergylevels, ionization_energy_ev, handler, get_level_valence_n, args, flog
             )
-            phixs = PhixsData(crosssections, thresholds_ev, targetfractions=targetfractions)
+            phixs = PhixsData(crosssections, targetfractions=targetfractions)
 
     # all rows, and not the first 100 (see leveltuples_to_pldataframe())
     dftransitions = (
@@ -302,7 +301,6 @@ def read_ion_data(
         photoion_targetconfigs=phixs.targetconfigs,
         photoionization_crosssections=phixs.crosssections,
         photoionization_targetfractions=phixs.targetfractions or [],
-        photoionization_thresholds_ev=phixs.thresholds_ev,
         comments=flog.comments,
         photoion_channels=phixs.channels,
     )

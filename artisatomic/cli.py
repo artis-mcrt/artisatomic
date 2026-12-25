@@ -374,9 +374,9 @@ def main() -> None:
     with stop_signals_as_exit():
         try:
             write_files(ion_handlers, argparse.Namespace(**{**vars(args), "output_folder": str(workfolder)}))
-        except BaseException:
+        except BaseException as error:
             with signals_held(), output_folder_lock(outputfolder):
-                discard_run(workfolder, outputfolder)
+                discard_run(workfolder, outputfolder, error)
             raise
 
         # A signal waits until the end of the cleanup. Between the last move and the cleanup, no handler
@@ -384,8 +384,8 @@ def main() -> None:
         with signals_held(), output_folder_lock(outputfolder):
             try:
                 earlierfolder = install_files(workfolder, outputfolder)
-            except BaseException:
-                discard_run(workfolder, outputfolder)
+            except BaseException as error:
+                discard_run(workfolder, outputfolder, error)
                 raise
 
             # the output folder holds the full new output, so a failure of the cleanup must not make the run fail
@@ -509,11 +509,14 @@ def output_folder_lock(outputfolder: Path) -> Generator[None]:
             os.close(folderfd)
 
 
-def discard_run(workfolder: Path, outputfolder: Path) -> None:
-    """Remove the work folder of a run that failed. Keep its log as failedlogname in the output folder."""
+def discard_run(workfolder: Path, outputfolder: Path, error: BaseException) -> None:
+    """Remove the work folder of a run that failed. Keep its log, with the error, as failedlogname."""
     from artisatomic.base import log_path
 
     if log_path(workfolder).is_file():
+        # a full disk can be the cause of the failure
+        with contextlib.suppress(OSError), log_path(workfolder).open("a", encoding="utf-8") as logstream:
+            logstream.write(f"ERROR: {type(error).__name__}: {error}\n")
         log_path(workfolder).replace(outputfolder / failedlogname)
     shutil.rmtree(workfolder)
     print(f"The run failed. The output folder keeps the files of the earlier run. See {failedlogname}.")
