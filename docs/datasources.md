@@ -1,6 +1,6 @@
 # Data sources
 
-A handler reads the data of one ion from one data source. The repository holds a data folder for each data source, except FAC and Lisbon. Two more data folders have no handler: `atomic-data-chargetransfer` holds the source files of `makeartischargetransferfile`. `atomic-data-storey` holds Co II collision strengths for a comparison, and no code reads them. Each data folder holds a README file. Some data folders also hold a download script. Most data folders do not hold the data itself.
+A handler reads the data of one ion from one data source. The repository holds a data folder for each data source, except FAC and Lisbon. One more data folder has no handler: `atomic-data-chargetransfer` holds the source files of `makeartischargetransferfile`. Each data folder holds a README file. Some data folders also hold a download script. Most data folders do not hold the data itself.
 
 `makeartisatomicfiles --listhandlers` prints each handler with its data source, and with the reference where the repository holds one.
 
