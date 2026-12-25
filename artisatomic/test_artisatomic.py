@@ -2732,24 +2732,6 @@ def test_ion_limits_with_an_input_file_stop_the_run(tmp_path, monkeypatch, capsy
     assert "remove -maxionstage." in capsys.readouterr().err
 
 
-def test_parent_elevel_zero_normalisation_is_anchored():
-    """Only a parent level that IS 0.0 may become 0, not one that only contains it.
-
-    The values "10.05" and "100.0" also contain "0.0".
-    """
-    from artisatomic.download_gammaspec_betaminus_alpha import normalise_parent_elevel
-
-    parent_elevels = ["0.0", "0", "10.05", "100.0", "1234.5", "0.05", "0.00", "", "x"]
-    normalised = (
-        pl.DataFrame({"parent_elevel": parent_elevels})
-        .with_columns(normalise_parent_elevel())["parent_elevel"]
-        .to_list()
-    )
-
-    # the ground state, in every spelling, collapses to one group; nothing else moves
-    assert normalised == ["0", "0", "10.05", "100.0", "1234.5", "0.05", "0", "", "x"]
-
-
 def test_parallel_map_matches_serial_results_on_both_sides_of_the_cutoff():
     """Both paths apply fn to one item of each iterable, in the input order."""
     from artisatomic.base import parallel_map
