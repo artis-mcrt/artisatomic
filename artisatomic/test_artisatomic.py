@@ -2538,18 +2538,22 @@ def test_readlisbondata_stops_on_an_ion_whose_levels_are_all_above_the_ionisatio
         readlisbondata.read_levels_and_transitions(60, 3, io.StringIO())
 
 
-def test_readlisbondata_stops_on_a_level_with_no_energy(tmp_path, monkeypatch):
-    """A level with a blank energy stops the run, and the message names the levels file.
+@pytest.mark.parametrize(("row", "column"), [("1,4f4,4f-3(9)1,3,0.0,", "energy"), ("1,4f4,4f-3(9)1,,0.0,1000.0", "g")])
+def test_readlisbondata_stops_on_a_level_with_a_blank_field(tmp_path, monkeypatch, row, column):
+    """A level with a blank energy or a blank g stops the run, and the message names the levels file.
 
     The drop of the levels above the ionisation energy keeps such a level, because a null
     comparison is null. The check runs before the drop, so it sees every level of the file.
     """
     from artisatomic import readlisbondata
 
-    write_lisbon_fixture(tmp_path, [0.0, "", 2000.0])
+    write_lisbon_fixture(tmp_path, [0.0, 1000.0, 2000.0])
+    levelsfile = tmp_path / "Nd" / "NdIII" / "NdIII_Levels.csv"
+    levelstext = levelsfile.read_text(encoding="utf-8")
+    levelsfile.write_text(levelstext.replace("1,4f4,4f-3(9)1,3,0.0,1000.0", row), encoding="utf-8")
     monkeypatch.setenv("ARTISATOMIC_LISBON_PATH", str(tmp_path))
 
-    with pytest.raises(ValueError, match="The Lisbon levels file has rows with no value"):
+    with pytest.raises(ValueError, match=f"The Lisbon levels file has rows with no value: {{'{column}': 1}}"):
         readlisbondata.read_levels_and_transitions(60, 3, io.StringIO())
 
 
@@ -2619,7 +2623,7 @@ def test_readlisbondata_names_a_file_that_stops_after_its_provenance_lines(tmp_p
         readlisbondata.read_levels_and_transitions(60, 3, io.StringIO())
 
 
-def test_readlisbondata_stops_on_a_file_that_holds_fewer_rows_than_its_header_declares(tmp_path, monkeypatch):
+def test_readlisbondata_stops_on_a_file_with_a_different_count_of_rows_than_its_header_declares(tmp_path, monkeypatch):
     """The Lisbon header declares the row count, as the FAC header does.
 
     A copy of a shared-drive file can stop between two rows. The short file then parses without
@@ -2633,7 +2637,12 @@ def test_readlisbondata_stops_on_a_file_that_holds_fewer_rows_than_its_header_de
     linesfile.write_text(linesfile.read_text(encoding="utf-8").rsplit("\n", maxsplit=2)[0] + "\n", encoding="utf-8")
     monkeypatch.setenv("ARTISATOMIC_LISBON_PATH", str(tmp_path))
 
-    with pytest.raises(ValueError, match="declares Number Transitions = 2 but holds 1 rows"):
+    with pytest.raises(ValueError, match=r"= 2 but holds 1 rows\. The file is incomplete"):
+        readlisbondata.read_levels_and_transitions(60, 3, io.StringIO())
+
+    text = linesfile.read_text(encoding="utf-8")
+    linesfile.write_text(text + text.splitlines()[-1] + "\n" + text.splitlines()[-1] + "\n", encoding="utf-8")
+    with pytest.raises(ValueError, match=r"= 2 but holds 3 rows\. The file has too many rows"):
         readlisbondata.read_levels_and_transitions(60, 3, io.StringIO())
 
     # a header with no count at all means that the file stopped inside its own header
@@ -11046,6 +11055,7 @@ def read_small_coldata(
     temperature: float,
     ion: tuple[int, int] = (15, 2),
     count: int | None = None,
+    headercomment: str = "",
 ) -> tuple[pl.DataFrame, str]:
     """Read a collision data file with three temperatures and the levels A, B and C. Give the frame and the log.
 
@@ -11058,7 +11068,7 @@ def read_small_coldata(
         (f"{count:d}                               !Number of transitions\n" if count >= 0 else "")
         + "3                               !Number of T values OMEGA tabulated at\n"
         "1.0                             !Scaling factor for OMEGA (non-FILE values).\n"
-        "    Transition\\T      0.10D0    1.00D0    10.0D0\n"
+        f"    Transition\\T      0.10D0    1.00D0    10.0D0{headercomment}\n"
     ) + "".join(f"{row}\n" for row in rows)
     filepath = tmp_path / "col_data"
     filepath.write_text(coldata, encoding="utf-8")
@@ -11239,6 +11249,24 @@ def test_collision_readers_take_each_row_of_a_file_with_no_count_line(tmp_path, 
     assert "has no '!Number of transitions' line" in log
     monkeypatch.setattr(readhillierdata, "find_file_check_extension", lambda _filename: tmp_path / "col_data")
     assert readhillierdata.collision_file_level_names(15, 2) == {"A", "B", "C"}
+
+
+def test_collision_readers_name_a_file_that_is_not_utf8(tmp_path, monkeypatch):
+    """A folder with no conversion to utf-8 stops the run, and the message gives the setup script."""
+    coldatafile = tmp_path / "col_data"
+    coldatafile.write_bytes("Mel\u00e9ndez\n".encode("iso-8859-1"))
+    monkeypatch.setattr(readhillierdata, "coldata_filename", lambda *_ion: coldatafile)
+    with pytest.raises(ValueError, match=r"col_data is not utf-8\. .*setup_cmfgen_data\.sh"):
+        readhillierdata.collision_file_level_names(28, 4)
+
+
+@pytest.mark.parametrize("comment", ["! 0.5D0", "!0.5D0"])
+def test_read_coldata_cuts_the_header_at_a_comment(tmp_path, monkeypatch, comment):
+    """A comment mark can be a token of its own, or the start of a token."""
+    rows = ["A-B  1.000  0.500  2.000"]
+    dfupsilon, log = read_small_coldata(tmp_path, monkeypatch, rows, 1e5, headercomment=f" {comment} 1.0D0")
+    assert upsilon_dict(dfupsilon) == {(0, 1): pytest.approx(2.0)}
+    assert "The header comments out some temperatures." in log
 
 
 def test_read_coldata_rejects_a_second_count_line_between_the_rows(tmp_path, monkeypatch):

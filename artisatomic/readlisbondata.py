@@ -137,7 +137,7 @@ def read_levels_data(dflevels):
     never fires. It does supply J, which is part of each level name, so the delta J rule alone
     decides whether a transition is forbidden here.
 
-    read_levels_and_transitions() rejects a level with no energy before it calls this function.
+    read_levels_and_transitions() rejects a level with no energy or no g before it calls this function.
     """
     # each level carries its file index through the sort. The sort is stable, so levels of one
     # energy keep the order of the file
@@ -248,9 +248,9 @@ def read_levels_and_transitions(atomic_number, ion_stage, flog):
         raise ValueError(msg)
 
     # not an assert: a blank energy sorts before every number in polars, so it would take level
-    # id 0 and shift every other id. float() on it then reports neither the file nor the row.
-    # This runs before the drop below, which keeps such a level but cannot see it
-    check_no_nulls(dfalllevels.select("energy"), "The Lisbon levels file")
+    # id 0 and shift every other id. float() on it, or on a blank g, then reports neither the file
+    # nor the row. This runs before the drop below, which keeps such a level but cannot see it
+    check_no_nulls(dfalllevels.select("energy", g="j"), "The Lisbon levels file")
 
     # drop the levels above the ionisation energy, as the FAC reader does, but keep their file
     # indices. With them, the filter below knows whether a line names a dropped level
