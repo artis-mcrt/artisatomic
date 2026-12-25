@@ -2707,19 +2707,6 @@ def test_keep_ions_within_limits():
     assert keep_ions_within_limits(ion_handlers, None, None, None) == ion_handlers
 
 
-def test_process_exists_sends_no_signal_on_windows(monkeypatch):
-    """On Windows, os.kill() does not test a process, so the function must not call it."""
-    from artisatomic import cli
-
-    def fail_kill(_pid, _signum):
-        msg = "os.kill() must not run on Windows"
-        raise AssertionError(msg)
-
-    monkeypatch.setattr(cli.sys, "platform", "win32")
-    monkeypatch.setattr(cli.os, "kill", fail_kill)
-    assert cli.process_exists(123456)
-
-
 def test_read_csv_columns_stops_for_an_empty_field(tmp_path, monkeypatch):
     """An empty field reads as a null, and all() ignores a null unless the check fills it."""
     with zipfile.ZipFile(tmp_path / "archive.zip", "w") as ziparchive:
@@ -8239,8 +8226,6 @@ def test_cli_finishes_the_install_before_a_sigterm_during_the_moves(tmp_path, mo
 
     from artisatomic import cli
 
-    if not hasattr(signal, "SIGTERM") or os.name != "posix":
-        pytest.skip("the test sends SIGTERM to its own process")
     original_install_files = cli.install_files
 
     def install_files(workfolder: Path, outputfolder: Path) -> Path:
@@ -8264,8 +8249,6 @@ def test_cli_holds_a_sigterm_during_the_wait_for_the_output_folder_lock(tmp_path
 
     from artisatomic import cli
 
-    if not hasattr(signal, "SIGTERM") or os.name != "posix":
-        pytest.skip("the test sends SIGTERM to its own process")
     original_lock = cli.output_folder_lock
 
     @contextmanager
@@ -8289,8 +8272,6 @@ def test_cli_keeps_an_ignored_sighup_ignored():
 
     from artisatomic import cli
 
-    if not hasattr(signal, "SIGHUP"):
-        pytest.skip("the platform has no SIGHUP")
     previous = signal.signal(signal.SIGHUP, signal.SIG_IGN)
     try:
         with cli.stop_signals_as_exit():
@@ -8370,26 +8351,6 @@ def test_cli_holds_a_lock_on_the_output_folder_during_the_moves(tmp_path, monkey
     monkeypatch.setattr(cli, "install_files", install_files)
     outputfolder = cli_run_with_stub_writer(tmp_path, monkeypatch)
     assert lockheld == [True]
-    assert (outputfolder / "adata.txt").read_text(encoding="utf-8") == "the output of the new run\n"
-
-
-def test_cli_starts_without_fcntl(tmp_path, monkeypatch):
-    """Windows has no fcntl. The command must still start, and a run must still write its files."""
-    import builtins
-
-    original_import = builtins.__import__
-
-    def import_without_fcntl(name: str, *import_args: t.Any, **import_kwargs: t.Any) -> t.Any:
-        if name == "fcntl":
-            raise ImportError(name)
-        return original_import(name, *import_args, **import_kwargs)
-
-    monkeypatch.setattr(builtins, "__import__", import_without_fcntl)
-    # a new import of the module, so that an import of fcntl at the top of cli.py fails here also
-    from artisatomic import cli
-
-    importlib.reload(cli)
-    outputfolder = cli_run_with_stub_writer(tmp_path, monkeypatch)
     assert (outputfolder / "adata.txt").read_text(encoding="utf-8") == "the output of the new run\n"
 
 

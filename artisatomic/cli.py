@@ -4,6 +4,7 @@
 
 import argparse
 import contextlib
+import fcntl
 import json
 import math
 import os
@@ -546,12 +547,7 @@ def remove_stale_work_folders(outputfolder: Path) -> None:
 
 
 def process_exists(pid: int) -> bool:
-    """Whether a process with this id exists on this host. On Windows the function always gives True.
-
-    On Windows, os.kill() does not test a process: it sends a console event or stops the process.
-    """
-    if sys.platform == "win32":
-        return True
+    """Whether a process with this id exists on this host."""
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
@@ -566,16 +562,10 @@ def output_folder_lock(outputfolder: Path) -> Generator[None]:
     """Hold an exclusive lock on the output folder. A second run waits until the first run releases it.
 
     The operating system releases the lock when the process stops, so a run that crashes leaves no
-    lock. Windows has no flock(), so there the function gives no lock. Some file systems refuse
-    flock() (Lustre with the option noflock, NFS with no lock daemon), and a folder with no read
-    permission refuses the open. There the function gives a warning and no lock, so a run does not
-    fail after all of its work.
+    lock. Some file systems refuse flock() (Lustre with the option noflock, NFS with no lock daemon),
+    and a folder with no read permission refuses the open. There the function gives a warning and no
+    lock, so a run does not fail after all of its work.
     """
-    try:
-        import fcntl
-    except ImportError:
-        yield
-        return
     folderfd = None
     try:
         try:
