@@ -117,17 +117,53 @@ def test_listhandlers_prints_each_handler_with_its_source(tmp_path, monkeypatch,
     # U II and U III of the fac handler come from a different folder
     assert "Paper_Nd_U" in lines[lines.index("fac") + 1]
     assert "Co III has" in lines[lines.index("adas") + 1]
+    # a standard output with the encoding cp1252 cannot take each character of the references
+    assert "".join(lines).isascii()
     assert all(handler.summary for handler in handlers.values())
     assert not (tmp_path / "artis_files").exists()
 
 
-def test_listhandlers_prints_ascii_only(tmp_path, monkeypatch, capsys):
-    """A standard output with the encoding cp1252 cannot take each character of the references."""
+@pytest.mark.parametrize("ions", [[], [[26, []]], [[26, []], [27, []]]])
+def test_a_selection_with_no_ion_stops_the_run(tmp_path, monkeypatch, capsys, ions):
+    """The command rejects a selection with no ion before it creates the output folder."""
     monkeypatch.chdir(tmp_path)
-    run_main(monkeypatch, "--listhandlers")
-    output = capsys.readouterr().out
-    assert output.isascii()
-    assert "Flors" in output
+    (tmp_path / inputhandlersfile).write_text(json.dumps(ions), encoding="utf-8")
+    with pytest.raises(SystemExit) as exit_info:
+        run_main(monkeypatch)
+    assert exit_info.value.code == 2
+    assert "No ions selected" in capsys.readouterr().err
+    assert not (tmp_path / "artis_files").exists()
+
+
+def test_an_element_with_no_ion_stays_beside_a_selected_ion(tmp_path, monkeypatch):
+    """An element with no ion stays valid if a different element has an ion."""
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / inputhandlersfile).write_text(json.dumps([[26, []], [34, [[5, "gsnist"]]]]), encoding="utf-8")
+    run_main(monkeypatch, "--nophixs")
+    rows = (tmp_path / "artis_files" / "compositiondata.txt").read_text(encoding="utf-8").splitlines()
+    assert rows[3].split()[:4] == ["26", "0", "0", "0"]
+    assert rows[4].split()[:4] == ["34", "1", "5", "5"]
+
+
+def test_a_file_at_the_output_folder_path_gives_a_usage_error(tmp_path, monkeypatch, capsys):
+    """A file with the name of the output folder is an error of the input, as a bad option is."""
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / inputhandlersfile).write_text(json.dumps([[34, [[5, "gsnist"]]]]), encoding="utf-8")
+    (tmp_path / "artis_files").write_text("", encoding="utf-8")
+    with pytest.raises(SystemExit) as exit_info:
+        run_main(monkeypatch, "--nophixs")
+    assert exit_info.value.code == 2
+    assert "artis_files" in capsys.readouterr().err
+
+
+def test_one_cross_section_point_stops_the_run(tmp_path, monkeypatch, capsys):
+    """One point gives identical integration limits in ARTIS, so the command must reject it."""
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(SystemExit) as exit_info:
+        run_main(monkeypatch, "-nphixspoints", "1")
+    assert exit_info.value.code == 2
+    assert "-nphixspoints must be 2 or more" in capsys.readouterr().err
+    assert not (tmp_path / "artis_files").exists()
 
 
 def test_version_option_prints_the_version(monkeypatch, capsys):
@@ -385,7 +421,7 @@ def test_rename_that_moves_a_handlers_file_here_keeps_the_built_in_ion_selection
 
     monkeypatch.setattr("sys.argv", ["makeartisatomicfiles", "--listions"])
     monkeypatch.setattr(readadasdata, "rename_old_adas_directory", move_a_file_here)
-    monkeypatch.setattr(cli, "get_builtin_ion_handlers", lambda **_limits: builtin)
+    monkeypatch.setattr("artisatomic.ionhandlers.get_builtin_ion_handlers", lambda **_limits: builtin)
     cli.main()
     assert json.loads(capsys.readouterr().out) == [[34, [[5, "gsnist"]]]]
 

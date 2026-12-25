@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 # PYTHON_ARGCOMPLETE_OK
 """Command-line entry point: build an ARTIS atomic database from the configured ions and handlers."""
 
@@ -213,17 +212,6 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def get_builtin_ion_handlers(
-    minionstage: int | None, maxionstage: int | None, maxatomicnumber: int | None
-) -> list[tuple[int, list[tuple[int, str]]]]:
-    """Give the built-in ion selection of ionhandlers.get_builtin_ion_handlers(), with the import only at the call."""
-    from artisatomic import ionhandlers
-
-    return ionhandlers.get_builtin_ion_handlers(
-        minionstage=minionstage, maxionstage=maxionstage, maxatomicnumber=maxatomicnumber
-    )
-
-
 def format_ion_handlers(ion_handlers: list[tuple[int, list[tuple[int, str]]]]) -> str:
     """Give the ion selection as the text of an ion handlers file, with one line for each element."""
     lines = [f"    {json.dumps([atomic_number, listions])}" for atomic_number, listions in ion_handlers]
@@ -347,6 +335,7 @@ def main() -> None:
     # The import loads numpy and polars. It comes before the try block, so an error of the
     # environment gives its traceback and not a usage error.
     from artisatomic.ionhandlers import find_handlers_file
+    from artisatomic.ionhandlers import get_builtin_ion_handlers
     from artisatomic.ionhandlers import read_handlers_file
 
     # parser.error() prints the usage and one line, and stops with status 2. A traceback would hide
@@ -388,8 +377,8 @@ def main() -> None:
         )
 
     # The readers can offer an element that has a gap in its ion stages. -maxionstage 6 gives
-    # Sr I-IV and Sr VI, because no data source here holds Sr V. write_compositionfile() rejects
-    # such a gap.
+    # Sr I-IV and Sr VI, because no data source here holds Sr V. compositiondata.txt gives only the
+    # first and the last ion stage, so it cannot hold such a gap.
     try:
         check_ion_stages_contiguous(ion_handlers)
     except ValueError as error:
@@ -770,7 +759,3 @@ def process_files(ion_handlers: list[tuple[int, list[tuple[int, str]]]], args: a
             resolve_photoion_targetfractions(iondatalist, atomic_number, log_path(args.output_folder))
 
         write_output_files(atomic_number, iondatalist, args)
-
-
-if __name__ == "__main__":
-    main()

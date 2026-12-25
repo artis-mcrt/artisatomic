@@ -315,12 +315,6 @@ def read_pandas_frame(group) -> pl.DataFrame:
 
     # axis0 holds the columns in the order of the frame, which the blocks do not keep
     columnnames = names_of(group["axis0"])
-    allnames = [series.name for series in serieslist] + columnnames
-    duplicates = sorted(name for name, count in Counter(allnames).items() if count > 1)
-    # not an assert: a Parquet file holds each name once, so the data of one column would be lost
-    if duplicates:
-        msg = f"{where} has more than one index level or column with the name {', '.join(duplicates)}."
-        raise ValueError(msg)
     serieslist += [series_from_array(name, blockvalues[name], encoding) for name in columnnames]
 
     return pl.DataFrame(serieslist)
