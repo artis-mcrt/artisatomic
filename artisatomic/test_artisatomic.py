@@ -10929,6 +10929,7 @@ def test_atomic_weights_give_each_element_a_mass():
     assert (elsymbols[84], atomic_weights[84]) == ("Po", 209.0)
     assert (elsymbols[88], atomic_weights[88]) == ("Ra", 226.0)
     assert atomic_weights[26] == 55.845
+    assert atomic_weights[4] == 9.012182
 
 
 def test_leveltuples_to_pldataframe_infers_the_types_from_all_rows():
