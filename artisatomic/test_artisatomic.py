@@ -1701,7 +1701,7 @@ def test_hdf5_to_parquet_unpickles_only_numpy_arrays():
     with pytest.raises(pickle.UnpicklingError, match=r"pathlib\.\S*Path"):
         hdf5_to_parquet.unpickle(pickle.dumps(Path("a")))
 
-    # numpy scalar() unpickles the data of a type with Python objects without ArrayUnpickler
+    # the script refuses a numpy scalar of a type with Python objects, and takes a scalar of a number
     floats = np.array([np.float64(1.5), "n"], dtype=object)
     assert hdf5_to_parquet.unpickle(pickle.dumps(floats)).tolist() == floats.tolist()
     with pytest.raises(pickle.UnpicklingError, match="scalar of Python objects"):

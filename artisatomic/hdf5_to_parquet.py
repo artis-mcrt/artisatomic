@@ -10,9 +10,6 @@ Run this script once for each HDF5 file, and again after a change to the HDF5 fi
 
     uv run --python 3.14 artisatomic/hdf5_to_parquet.py atomic-data-helium-boyle/aoife.hdf5
 
-uv installs the dependencies of the script. h5py 3.16 has no wheel for Python 3.15, so uv builds
-h5py from source there, which needs an HDF5 library.
-
 The script writes the tables into a folder that has the name of the HDF5 file without its
 extension. It replaces the earlier content of that folder. It stops if that folder holds a file
 that it cannot identify as a table of the same HDF5 file. The path of a table in the folder is the
@@ -45,8 +42,7 @@ import json
 import math
 import numbers
 
-# the pandas "fixed" format holds a block of Python objects as a pickle, so this script must
-# unpickle it. ArrayUnpickler permits only the names of numpy arrays
+# the pandas "fixed" format holds a block of Python objects as a pickle
 import pickle  # ruff: ignore[suspicious-pickle-import]
 import shutil
 import string
@@ -116,8 +112,7 @@ class ArrayUnpickler(pickle.Unpickler):  # ruff: ignore[suspicious-pickle-usage]
 def checked_scalar(scalar):
     """Give a version of numpy scalar() that refuses a numpy type that holds Python objects.
 
-    scalar() unpickles the data of such a type with pickle.loads(). That inner unpickle does not use
-    ArrayUnpickler, so it could call any function.
+    numpy 2.5 also stops for such a scalar. This check does not depend on the numpy version.
     """
 
     def scalar_of_no_objects(dtype: object, *args: object) -> object:
@@ -263,8 +258,7 @@ def read_pandas_frame(group) -> pl.DataFrame:
 
     That format holds the frame as blocks. Each block has an HDF5 data set of the values and an
     HDF5 data set of the column names. The function matches the values to the columns by name, so
-    the order of the blocks does not matter. A group of a different pandas format raises a
-    ValueError, because the block layout is the only layout that this function reads.
+    the order of the blocks does not matter.
     """
     where = f"{group.file.filename}:{group.name}"
     pandas_type = as_text(group.attrs.get("pandas_type", b""))
@@ -453,7 +447,6 @@ def tables_of(h5file) -> list[tuple[str, pl.DataFrame, dict[str, str]]]:
 
 def output_folder_of(path: Path) -> Path:
     """Give the output folder of an HDF5 file: the path of the file without its extension."""
-    # not an assert: without an extension, the output folder would have the path of the HDF5 file
     if not path.suffix:
         msg = f"{path} has no extension. The script names the output folder after the file without its extension."
         raise ValueError(msg)
