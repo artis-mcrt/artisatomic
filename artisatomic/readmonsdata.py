@@ -14,7 +14,6 @@ from artisatomic.base import add_handlers_if_not_set
 from artisatomic.base import elsymbols
 from artisatomic.base import empty_transitions_schema
 from artisatomic.base import gf_to_a_coefficient
-from artisatomic.base import log_and_print
 from artisatomic.base import log_comment
 from artisatomic.base import nist_ionization_energy_ev
 from artisatomic.base import path_in_data_folder
@@ -31,7 +30,6 @@ if TESTMODE:
 levels_archive = "outglv_Ln_V--VII.zip"
 transitions_archive = "outggf_Ln_V--VII.zip"
 
-# the "source:" line of the comment blocks in the output files (see Handler.description in iondata.py)
 description = (
     "the University of Mons data set of the lanthanides V-VII. Carvajal Gallego, H., Deprince, J., Maison, L.,"
     " Palmeri, P., Quinet, P. (2024), A&A, 685, A91, doi:10.1051/0004-6361/202347723. Data set:"
@@ -80,9 +78,7 @@ def read_csv_columns(archivename: str, membername: str, columncount: int) -> lis
     return [dfcolumns[name].to_numpy() for name in columnnames]
 
 
-def extend_ion_list(
-    ion_handlers,
-):
+def extend_ion_list(ion_handlers):
     """Add every ion with a MONS level file to ion_handlers.
 
     The archive holds La-Lu (Z=57-71) in the ion stages V-VII. The list comes from the archive
@@ -98,11 +94,7 @@ def extend_ion_list(
         if levels_member(atomic_number, ion_stage) in membernames
     ]
 
-    return add_handlers_if_not_set(
-        ion_handlers,
-        monsions,
-        "mons",
-    )
+    return add_handlers_if_not_set(ion_handlers, monsions, "mons")
 
 
 def get_nearest_level_indices(sorted_energies: np.ndarray, energies: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -186,7 +178,6 @@ def read_levels_and_transitions(atomic_number: int, ion_stage: int, flog):
     levelspath = path_in_data_folder(datafilepath / levels_archive, monsfolder)
     log_comment(flog, ("adata",), f"The levels come from {levelspath}/{levels_member(atomic_number, ion_stage)}.")
     energy_levels1000percm, j_arr = read_csv_columns(levels_archive, levels_member(atomic_number, ion_stage), 2)
-    log_and_print(flog, f"The reader got {len(energy_levels1000percm)} levels.")
 
     sortorder = np.argsort(energy_levels1000percm, kind="stable")
     tagged_levels1000percm = tagged_level_energies(energy_levels1000percm, j_arr)[sortorder]
@@ -213,7 +204,6 @@ def read_levels_and_transitions(atomic_number: int, ion_stage: int, flog):
     transition_wavelength_A, energy_levels_lower_1000percm, weighted_oscillator_strength = read_csv_columns(
         transitions_archive, transitions_member(atomic_number, ion_stage), 3
     )
-    log_and_print(flog, f"The reader got {len(energy_levels_lower_1000percm)} transitions.")
 
     energy_levels_upper_1000percm = energy_levels_lower_1000percm + 1e5 / transition_wavelength_A
     energy_levels_lower_percm = energy_levels_lower_1000percm * 1000

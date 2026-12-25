@@ -35,7 +35,6 @@ kuruczdatapath = kuruczfolder.resolve()
 if TESTMODE:
     kuruczdatapath /= "test_sample"
 
-# the "source:" line of the comment blocks in the output files (see Handler.description in iondata.py)
 description = (
     "the Kurucz gfall line lists, http://kurucz.harvard.edu/linelists/gfall/. Kurucz, R. L. (2017), Can. J. Phys., 95,"
     " 825-827, doi:10.1139/cjp-2016-0794"
@@ -1054,7 +1053,6 @@ def read_levels_and_transitions(atomic_number: int, ion_stage: int, flog) -> tup
             " ENERGIES and CONTINUUM."
         )
         raise ValueError(msg)
-    log_and_print(flog, f"The reader got {len(dflevels):d} levels.")
     for names in (
         dflevels.group_by("energyabovegsinpercm", "j", maintain_order=True)
         .agg("levelname")
@@ -1146,7 +1144,6 @@ def read_levels_and_transitions(atomic_number: int, ion_stage: int, flog) -> tup
         f=pl.col("gf") / (2 * pl.col("j_lower") + 1),
     )
 
-    log_and_print(flog, f"The reader got {len(transitions):d} transitions.")
     dflevels = drop_parities_that_strong_lines_contradict(dflevels, transitions, flog)
     transitions = transitions.drop("f")
 
@@ -1162,16 +1159,12 @@ def get_level_valence_n(levelname: str, nelectrons: int | None = None) -> int | 
     electron counts and no n (Co I "d7s2"), and an n that is a count read as n (Ca V "s2p4").
     iondata.py gives it, because the handler registry marks this parser as one that takes it.
 
-    Returns None for a label that it cannot parse. The caller, match_hydrogenic_phixs(), then
-    gives the level no estimate and writes a warning to the log file. A guessed n would give the
-    level a cross section of the wrong size without a trace in the output.
+    Returns None for a label that it cannot parse. A guessed n would give the level a cross section
+    of the wrong size without a trace in the output.
 
     A label can end in a parent term ("6s6p*(3P*)"), an odd-parity mark ("*"), or a prime that
     marks a second series ("d5p'"). All come after the valence orbital, so the parser removes
     them before it reads the orbital.
-
-    Kept separate from the other readers' versions. Each data source names its levels
-    differently, so a shared parser would have to guess the convention of each name.
     """
     n = label_valence_n(levelname)
     if nelectrons is None:

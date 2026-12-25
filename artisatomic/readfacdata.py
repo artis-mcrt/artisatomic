@@ -23,7 +23,6 @@ from artisatomic.base import EnergyLevel
 from artisatomic.base import fixed_width_column
 from artisatomic.base import hc_in_ev_cm
 from artisatomic.base import levelid_of_fileindex_map
-from artisatomic.base import log_and_print
 from artisatomic.base import log_comment
 from artisatomic.base import nist_ionization_energy_ev
 from artisatomic.base import null_if_blank
@@ -40,7 +39,6 @@ from artisatomic.readfloers25data import reference as floers25_reference
 # a switch for the code: the type bool, and not the value True, so the type checkers check both branches
 USE_CALIBRATED: bool = True
 
-# the "source:" line of the comment blocks in the output files (see Handler.description in iondata.py)
 fac_reference = "FAC: Gu, M. F. (2008), Can. J. Phys., 86, 675-689, doi:10.1139/p07-197"
 source = "FAC and cFAC output, an early version of the calibrated Floers+25 data"
 source_uranium = "FAC output of the convergence study of Nd and U (folder Paper_Nd_U) that came with the Floers+25 data"
@@ -234,9 +232,7 @@ def GetLines(filename: Path | str) -> pl.DataFrame:
     return check_row_count(lines, headerlines, "NTRANS", "=", f"The {version_FAC} transitions file")
 
 
-def extend_ion_list(
-    ion_handlers,
-):
+def extend_ion_list(ion_handlers):
     """Add every ion with an FAC data file to ion_handlers under the "fac" handler."""
     basepath = get_basepath()
     # not an assert: this reports a missing data directory and must survive python -O. It also
@@ -261,12 +257,7 @@ def extend_ion_list(
                 # for example a copy of a file that a sync program makes, "58CeIII_calib (1).lev.asc"
                 print(f"WARNING: the FAC discovery skips {path}, because its name gives no ion")
 
-    # add_handlers_if_not_set() keeps the list sorted by atomic number, matching the other readers
-    return add_handlers_if_not_set(
-        ion_handlers,
-        sorted(facions),
-        "fac",
-    )
+    return add_handlers_if_not_set(ion_handlers, sorted(facions), "fac")
 
 
 def read_levels_data(dflevels):
@@ -348,8 +339,6 @@ def read_levels_and_transitions(atomic_number, ion_stage, flog):
 
     energy_levels, ilev_enlevelindex_map = read_levels_data(dflevels)
 
-    log_and_print(flog, f"The reader got {len(energy_levels):d} levels.")
-
     dfalllines = GetLines(filename=lines_file)
 
     # a line that names a dropped level goes with it, because that level has no level id
@@ -359,20 +348,11 @@ def read_levels_and_transitions(atomic_number, ion_stage, flog):
 
     transitions = read_lines_data(dflines, ilev_enlevelindex_map)
 
-    log_and_print(flog, f"The reader got {transitions.height} transitions.")
-
     return ionization_energy_in_ev, energy_levels, transitions
 
 
 def get_level_valence_n(levelname: str) -> int | None:
-    """Principal quantum number of the valence electron, read from an FAC level name.
-
-    Returns None for a name that it cannot parse. The caller, match_hydrogenic_phixs(), then
-    gives the level no estimate and writes a warning to the log file.
-
-    Kept separate from the other readers' versions. Each data source names its levels
-    differently, so a shared parser would have to guess the convention of each name.
-    """
+    """Principal quantum number of the valence electron in an FAC level name, or None if the name gives no n."""
     # level names are "<configuration> Ilev=<index>", and the configuration itself contains
     # spaces. Drop the index suffix first, then take the last orbital
     part = levelname.split(" Ilev=", maxsplit=1)[0].rsplit(" ", maxsplit=1)[-1]

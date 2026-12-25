@@ -31,7 +31,6 @@ jpltfolder = PYDIR / ".." / "atomic-data-tanaka-jplt"
 # not resolved below the data folder: a link there must not put its target into a comment line
 jpltpath = jpltfolder.resolve() / "data_v2.1"
 
-# the "source:" line of the comment blocks in the output files (see Handler.description in iondata.py)
 description = (
     "the Japan-Lithuania opacity database for kilonovae. Tanaka, M., Kato, D., Gaigalas, G.,"
     " Kawaguchi, K. (2020), MNRAS, 496, 1369-1392, doi:10.1093/mnras/staa1576 (version 1), and Kato, D., Tanaka, M.,"
@@ -45,18 +44,12 @@ jplt_filename_pattern = ion_filename_pattern(".txt")
 ionization_energy_warning_fraction = 0.02
 
 
-def extend_ion_list(
-    ion_handlers,
-):
+def extend_ion_list(ion_handlers):
     """Add every ion with a Tanaka et al. Japan-Lithuania data file to ion_handlers."""
     # each name holds the atomic number and the ion stage, e.g. 26_2.txt
     tanakaions = ions_from_filenames(jpltpath.glob("*_*.txt*"), jplt_filename_pattern)
 
-    return add_handlers_if_not_set(
-        ion_handlers,
-        tanakaions,
-        "tanakajplt",
-    )
+    return add_handlers_if_not_set(ion_handlers, tanakaions, "tanakajplt")
 
 
 def read_levels_and_transitions(atomic_number, ion_stage, flog):
@@ -562,13 +555,7 @@ def log_wavelength_misfits(dftransitions: pl.DataFrame, dflevels: pl.DataFrame, 
 
 
 def get_level_valence_n(levelname: str) -> int | None:
-    """Principal quantum number of the valence electron, read from a JPLT level name.
-
-    Returns None for a name that it cannot parse. The caller, match_hydrogenic_phixs(), then
-    gives the level no estimate and writes a warning to the log file.
-
-    Kept separate from the other readers' versions. Each data source names its levels
-    differently, so a shared parser would have to guess the convention of each name.
+    """Principal quantum number of the valence electron in a JPLT level name, or None if the name gives no n.
 
     data_v2.1 mixes two conventions. In the original relativistic one, "{  4s+ 2  4p- 1 }",
     the valence orbital heads the last shell token. In the LS-coupled one of the 2024 files,

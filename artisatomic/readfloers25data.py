@@ -33,7 +33,6 @@ reference = (
     "Flörs, A., da Silva, R. F., Marques, J. P., Sampaio, J. M., Martínez-Pinedo, G. (2026), Phys. Rev. D, 113,"
     " 063041, doi:10.1103/jxqw-7ynk"
 )
-# the "source:" line of the comment blocks in the output files (see Handler.description in iondata.py)
 description = f"the Floers+25 data set, {{variant}}. {reference}. Data set: doi:10.5281/zenodo.15835360"
 # OutputFiles_withforbidden holds a later version of the data, which the Zenodo record does not have
 description_withforbidden_template = (
@@ -109,11 +108,7 @@ def extend_ion_list(
             for s in basepath.glob(f"*_levels_{calibstr}.txt{ext}")
             if not s.name.startswith(".")
         ]
-        ion_handlers = add_handlers_if_not_set(
-            ion_handlers,
-            floersions,
-            handlername,
-        )
+        ion_handlers = add_handlers_if_not_set(ion_handlers, floersions, handlername)
 
     return ion_handlers
 
@@ -519,14 +514,7 @@ def read_levels_and_transitions(
 
 
 def get_level_valence_n(levelname: str) -> int | None:
-    """Principal quantum number of the valence electron, read from a Floers+25 level name.
-
-    Returns None for a name that it cannot parse. The caller, match_hydrogenic_phixs(), then
-    gives the level no estimate and writes a warning to the log file.
-
-    Kept separate from the other readers' versions. Each data source names its levels
-    differently, so a shared parser would have to guess the convention of each name.
-    """
+    """Principal quantum number of the valence electron in a Floers+25 level name, or None if the name gives no n."""
     # level names are "<configuration> J=<J> index=<index>", so drop everything after the config
     part = levelname.split(" ", maxsplit=1)[0].rsplit(".", maxsplit=1)[-1]
     return parse_orbital_n(part)

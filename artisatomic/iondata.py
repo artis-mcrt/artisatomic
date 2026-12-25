@@ -261,6 +261,7 @@ def read_ion_data(
             (ionization_energy_ev, energy_levels, transitions, dfupsilon) = result
         else:
             (ionization_energy_ev, energy_levels, transitions) = result
+        log_and_print(flog, f"The reader gave {len(energy_levels)} levels and {len(transitions)} transitions.")
 
         dfenergylevels = leveltuples_to_pldataframe(energy_levels)
 

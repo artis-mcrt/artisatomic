@@ -14,7 +14,6 @@ from artisatomic.base import elsymbols
 from artisatomic.base import find_file_check_extension_or_raise
 from artisatomic.base import gf_to_a_coefficient
 from artisatomic.base import levelid_of_fileindex_map
-from artisatomic.base import log_and_print
 from artisatomic.base import log_comment
 from artisatomic.base import nist_ionization_energy_ev
 from artisatomic.base import path_for_log
@@ -27,7 +26,6 @@ from artisatomic.base import xopen_check_extension
 # the count of provenance lines at the top of every Lisbon CSV, before the header row
 PROVENANCE_LINES = 8
 
-# the "source:" line of the comment blocks in the output files (see Handler.description in iondata.py)
 description = "the Lisbon Atomic Group data set"
 
 
@@ -260,8 +258,6 @@ def read_levels_and_transitions(atomic_number, ion_stage, flog):
 
     energy_levels, levelid_of_fileindex = read_levels_data(dflevels)
 
-    log_and_print(flog, f"The reader got {len(energy_levels):d} levels.")
-
     linesfile = iondir / f"{elsym}{ion_stage_roman}_Transitions.csv"
     log_comment(
         flog, ("transitiondata",), f"The transitions come from {path_for_log(linesfile, relative_to=lisbonpath)}."
@@ -279,7 +275,5 @@ def read_levels_and_transitions(atomic_number, ion_stage, flog):
     )
 
     transitions = read_lines_data(energy_levels, dflines, levelid_of_fileindex)
-
-    log_and_print(flog, f"The reader got {transitions.height:d} transitions.")
 
     return ionization_energy_in_ev, energy_levels, transitions

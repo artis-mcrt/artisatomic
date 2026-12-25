@@ -128,7 +128,6 @@ def rename_old_adas_directory() -> None:
 # not resolved below the data folder: a link there must not put its target into a comment line
 tyndall_co3_path = adaspath / ("co_tyndall_test_sample" if TESTMODE else "co_tyndall")
 
-# the "source:" line of the comment blocks in the output files (see Handler.description in iondata.py)
 description = (
     "files in the ADAS adf04 format, in the folder atomic-data-adas of the artisatomic repository (see its README.txt)"
 )
@@ -187,20 +186,14 @@ class ADASEnergyLevel(t.NamedTuple):
 ions_not_offered = frozenset({(20, 3)})
 
 
-def extend_ion_list(
-    ion_handlers,
-):
+def extend_ion_list(ion_handlers):
     """Add every ion with an ADAS adf04 file to ion_handlers under the "adas" handler."""
     # the files ship compressed or plain, so match every form of the name that a reader accepts
     adasfiles = [f for ext in compression_extensions for f in adaspath.glob(f"*_*.adf04{ext}")]
     # each name holds the atomic number and the ion stage, e.g. 26_2.adf04
     adasions = [ion for ion in ions_from_filenames(adasfiles, adas_filename_pattern) if ion not in ions_not_offered]
 
-    return add_handlers_if_not_set(
-        ion_handlers,
-        adasions,
-        "adas",
-    )
+    return add_handlers_if_not_set(ion_handlers, adasions, "adas")
 
 
 adf04_section_end = "-1"
@@ -786,7 +779,6 @@ def read_adf04(
             lowerlevel=pl.col("lower") - 1, upperlevel=pl.col("upper") - 1, upsilon=pl.col("upsilon")
         )
 
-    log_and_print(flog, f"The reader got {len(energylevels):d} levels.")
     if skipped_rows:
         log_comment(
             flog,
@@ -977,8 +969,6 @@ def read_adas_levels_and_transitions(atomic_number, ion_stage, flog, args):
     else:
         msg = f"No ADAS data available for Z={atomic_number} ion_stage {ion_stage} (no file {atom_filepath})"
         raise ValueError(msg)
-
-    log_and_print(flog, f"The reader got {len(adas_transitions):d} transitions.")
 
     return ionization_energy_ev, adas_energylevels, adas_transitions, dfupsilon
 
@@ -1318,14 +1308,7 @@ def _read_qub_phixs(fill_arrays, atomic_number, ion_stage, levelcount: int, args
 
 
 def get_level_valence_n(levelname: str) -> int | None:
-    """Principal quantum number of the valence electron, read from an ADAS level name.
-
-    Returns None for a name that it cannot parse. The caller, match_hydrogenic_phixs(), then
-    gives the level no estimate and writes a warning to the log file.
-
-    Kept separate from the other readers' versions. Each data source names its levels
-    differently, so a shared parser would have to guess the convention of each name.
-    """
+    """Principal quantum number of the valence electron in an ADAS level name, or None if the name gives no n."""
     namesplit = levelname.split("_")
     # lower(): adf04 writes some orbitals in upper case ('3S2 3P6 3D5 4P1'), and the orbital
     # tests below compare against the lower-case orbital letters only

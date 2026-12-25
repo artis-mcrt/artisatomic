@@ -12,7 +12,6 @@ import polars as pl
 from artisatomic.base import add_handlers_if_not_set
 from artisatomic.base import converted_parquet_path
 from artisatomic.base import EnergyLevel
-from artisatomic.base import log_and_print
 from artisatomic.base import log_comment
 from artisatomic.base import nist_ionization_energy_ev
 from artisatomic.base import path_in_data_folder
@@ -25,7 +24,6 @@ dreamhdf5path = dreamfolder / "DREAM_atomic_data_20241106-1325.h5"
 # artisatomic/hdf5_to_parquet.py writes this file from the HDF5 file
 dreamdatapath = dreamhdf5path.with_suffix("") / "atomic_data.parquet"
 
-# the "source:" line of the comment blocks in the output files (see Handler.description in iondata.py)
 description = (
     "the DREAM database (Database on Rare Earths At Mons university) of Z >= 57. Quinet, P., Palmeri, P. (2020),"
     " Atoms, 8, 18, doi:10.3390/atoms8020018"
@@ -42,20 +40,14 @@ def read_dreamdata() -> pl.DataFrame:
     )
 
 
-def extend_ion_list(
-    ion_handlers,
-):
+def extend_ion_list(ion_handlers):
     """Add every ion in the DREAM line list to ion_handlers under the "dream" handler."""
     dreamions = [
         (atomic_number, charge + 1)
         for atomic_number, charge in read_dreamdata().select("Z", "C").unique(maintain_order=True).iter_rows()
     ]
 
-    return add_handlers_if_not_set(
-        ion_handlers,
-        dreamions,
-        "dream",
-    )
+    return add_handlers_if_not_set(ion_handlers, dreamions, "dream")
 
 
 def energytuple(energy, leveltype, g) -> EnergyLevel:
@@ -195,7 +187,5 @@ def read_levels_and_transitions(atomic_number, ion_stage, flog):
 
     # DREAM has no ionisation energies, so take them from NIST as the other handlers do
     ionization_energy_in_ev = nist_ionization_energy_ev(atomic_number, ion_stage, flog)
-
-    log_and_print(flog, f"The reader got {len(energy_levels):d} levels.")
 
     return ionization_energy_in_ev, energy_levels, transitions

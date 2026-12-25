@@ -257,7 +257,6 @@ max_hyd_l_n, max_hyd_gaunt_n = -1, -1
 hillier_folder = PYDIR / ".." / "atomic-data-hillier"
 hillier_datadir = hillier_folder.resolve()
 
-# the "source:" line of the comment blocks in the output files (see Handler.description in iondata.py)
 description = (
     "the CMFGEN atomic data compilation of Hillier. Hillier, D. J., Miller, D. L. (1998), ApJ, 496, 407-427,"
     " doi:10.1086/305350"
@@ -3435,14 +3434,6 @@ def read_hyd_phixsdata() -> None:
         hyd_gaunt_factor[n] = gaunt_values
 
 
-def extend_ion_list(
-    ion_handlers: list[tuple[int, list[tuple[int, str]]]],
-):
+def extend_ion_list(ion_handlers: list[tuple[int, list[tuple[int, str]]]]):
     """Add every ion with CMFGEN data to ion_handlers under the "cmfgen" handler."""
-    cmfgenions = list(ions_data)
-
-    return add_handlers_if_not_set(
-        ion_handlers,
-        cmfgenions,
-        "cmfgen",
-    )
+    return add_handlers_if_not_set(ion_handlers, ions_data, "cmfgen")
