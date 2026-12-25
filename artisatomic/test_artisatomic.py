@@ -11109,7 +11109,7 @@ def test_kurucz_reader_rejects_a_file_of_another_ion(monkeypatch):
     """A gfall file of another ion stops the read, and does not give its levels to the requested ion."""
     srii = readkuruczdata.find_gfall(38, 1)
     monkeypatch.setattr(readkuruczdata, "find_gfall", lambda *_: srii)
-    with pytest.raises(ValueError, match=r"holds the lines of Z=38 ion_stage=2, and not of Z=38 ion_stage=1"):
+    with pytest.raises(ValueError, match=r"holds the lines of Z=38 ion_stage=2, and not only of Z=38 ion_stage=1"):
         readkuruczdata.read_levels_and_transitions(38, 1, io.StringIO())
 
 

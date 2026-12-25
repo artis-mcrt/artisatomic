@@ -16,7 +16,6 @@ from artisatomic.base import find_file_check_extension
 from artisatomic.base import fixed_width_column
 from artisatomic.base import gf_to_a_coefficient
 from artisatomic.base import leveltuples_to_pldataframe
-from artisatomic.base import log_and_print
 from artisatomic.base import log_comment
 from artisatomic.base import log_detail
 from artisatomic.base import min_f_asserts_e1
@@ -51,56 +50,20 @@ def parse_gfall(fname: str) -> pl.LazyFrame:
     """
     # Code derived from the GFALL reader of carsus
     # https://github.com/tardis-sn/carsus/blob/master/carsus/io/kurucz/gfall.py
-    gfall_fortran_format = (
-        "F11.4,F7.3,F6.2,F12.3,F5.2,1X,A10,F12.3,F5.2,1X,"
-        "A10,F6.2,F6.2,F6.2,A4,I2,I2,I3,F6.3,I3,F6.3,I5,I5,"
-        "1X,I1,A1,1X,I1,A1,I1,A3,I5,I5,I6"
-    )
-
-    gfall_columns = [
-        "wavelength_nm",
-        "loggf",
-        "z_dot_ioncharge",
-        "energyabovegsinpercm_first",
-        "j_first",
-        "blank1",
-        "label_first",
-        "energyabovegsinpercm_second",
-        "j_second",
-        "blank2",
-        "label_second",
-        "log_gamma_rad",
-        "log_gamma_stark",
-        "log_gamma_vderwaals",
-        "ref",
-        "nlte_level_no_first",
-        "nlte_level_no_second",
-        "isotope",
-        "log_f_hyperfine",
-        "isotope2",
-        "log_iso_abundance",
-        "hyper_shift_first",
-        "hyper_shift_second",
-        "blank3",
-        "hyperfine_f_first",
-        "hyperfine_note_first",
-        "blank4",
-        "hyperfine_f_second",
-        "hyperfine_note_second",
-        "line_strength_class",
-        "line_code",
-        "lande_g_first",
-        "lande_g_second",
-        "isotopic_shift",
-    ]
-    number_match = re.compile(r"\d+(\.\d+)?")
-    type_match = re.compile(r"[FIXA]")
-    type_dict = {"F": pl.Float64, "I": pl.Int64, "X": pl.String, "A": pl.String}
-    field_types = [type_dict[item] for item in number_match.sub("", gfall_fortran_format).split(",")]
-
-    field_widths = list(map(int, re.sub(r"\.\d+", "", type_match.sub("", gfall_fortran_format)).split(",")))
-    # each field starts after the fields before it, so the last width starts no field
-    field_offsets = list(itertools.accumulate(field_widths[:-1], initial=0))
+    # name: (first character, width, type)
+    gfall_fields: dict[str, tuple[int, int, type[pl.DataType]]] = {
+        "loggf": (11, 7, pl.Float64),
+        "z_dot_ioncharge": (18, 6, pl.Float64),
+        "energyabovegsinpercm_first": (24, 12, pl.Float64),
+        "j_first": (36, 5, pl.Float64),
+        "label_first": (42, 10, pl.String),
+        "energyabovegsinpercm_second": (52, 12, pl.Float64),
+        "j_second": (64, 5, pl.Float64),
+        "label_second": (70, 10, pl.String),
+        "isotope": (106, 3, pl.Int64),
+        "log_f_hyperfine": (109, 6, pl.Float64),
+        "log_iso_abundance": (118, 6, pl.Float64),
+    }
 
     # gfall08oct17 (and the 2016 and 2017 versions before it) writes the loggf of the Fe I line at
     # 448.8906 nm as "-1 72". The space is at the position of the decimal point of the F7.3 field.
@@ -108,7 +71,7 @@ def parse_gfall(fname: str) -> pl.LazyFrame:
     # Pickering, J. C., Lind, K., & Brewer, N. R. 2014, ApJS, 215, 23, doi:10.1088/0067-0049/215/2/23).
     # So the reader reads a space at that position, between two digits, as the decimal point. A Fortran
     # read ignores the space and gives -0.172, and gfallvac08oct17 has that value.
-    loggf_offset, loggf_width = field_offsets[1], field_widths[1]
+    loggf_offset, loggf_width, _ = gfall_fields["loggf"]
     loggf_text = pl.col("line").str.slice(loggf_offset, loggf_width)
     loggf_point_missing = loggf_text.str.contains(r"^..\d \d")
     loggf_point_repaired = (
@@ -125,7 +88,7 @@ def parse_gfall(fname: str) -> pl.LazyFrame:
             null_if_blank(loggf_point_repaired if name == "loggf" else fixed_width_column(offset, width))
             .cast(dtype)
             .alias(name)
-            for name, offset, width, dtype in zip(gfall_columns, field_offsets, field_widths, field_types, strict=True)
+            for name, (offset, width, dtype) in gfall_fields.items()
         ),
         loggf_point_missing=loggf_point_missing,
     )
@@ -270,6 +233,16 @@ def with_j_limits(dfgfall: pl.DataFrame, nelectrons: int) -> pl.DataFrame:
             (pl.col(f"twoj_{side}") % 2 == nelectrons % 2)
             & pl.col(f"twoj_{side}").is_between(f"twojmin_{side}", f"twojmax_{side}").fill_null(value=True)
         ).alias(f"possible_{side}")
+        for side in ("lower", "upper")
+    )
+
+
+def line_ends(dfgfall: pl.DataFrame, *extracolumns: str) -> pl.DataFrame:
+    """Give the energy, j, label and extracolumns of the lower level of each line, then of each upper level."""
+    return pl.concat(
+        dfgfall.select(
+            energy=f"energyabovegsinpercm_{side}", **{name: f"{name}_{side}" for name in ("j", "label", *extracolumns)}
+        )
         for side in ("lower", "upper")
     )
 
@@ -442,11 +415,7 @@ def drop_lines_of_a_second_ground_j(dfgfall: pl.DataFrame, flog) -> pl.DataFrame
     level holds its energy and J, so such a row makes a second level at 0 cm^-1, and the sort can make
     it the first level of the ion. The J that most lines give at 0 cm^-1 stays.
     """
-    groundj = pl.concat(
-        dfgfall.filter(pl.col(f"energyabovegsinpercm_{side}") == 0.0).select(j=pl.col(f"j_{side}"))
-        for side in ("lower", "upper")
-    )
-    jcounts = groundj["j"].value_counts(sort=True)
+    jcounts = line_ends(dfgfall).filter(pl.col("energy") == 0.0)["j"].value_counts(sort=True)
     if jcounts.height < 2:
         return dfgfall
     keptj = jcounts["j"][0]
@@ -467,15 +436,9 @@ def warn_impossible_j(dfgfall: pl.DataFrame, nelectrons: int, flog) -> None:
     """Log a warning for each level that keeps a J that it cannot have."""
     dfgfall = with_j_limits(dfgfall, nelectrons)
     keptlevels = (
-        pl.concat(
-            dfgfall.filter(pl.col(f"possible_{side}").not_()).select(
-                energy=pl.col(f"energyabovegsinpercm_{side}"),
-                j=pl.col(f"j_{side}"),
-                label=pl.col(f"label_{side}"),
-                parityok=pl.col(f"twoj_{side}") % 2 == nelectrons % 2,
-            )
-            for side in ("lower", "upper")
-        )
+        line_ends(dfgfall, "twoj", "possible")
+        .filter(~pl.col("possible"))
+        .select("energy", "j", "label", parityok=pl.col("twoj") % 2 == nelectrons % 2)
         .unique()
         .sort("energy", "j", "label")
     )
@@ -515,18 +478,14 @@ def combine_line_components(dfgfall: pl.DataFrame, flog) -> pl.DataFrame:
     gfall gives a component the gf value of the whole line. Two more fields give the log of its
     isotope fraction and the log of its hyperfine fraction. A component names its isotope. The
     level energies of a component include its isotope shift and its hyperfine shift. A negative
-    energy there is a shift below the level, and not a predicted level. Without this function, each
-    component is a full line between two sublevels of its own. ARTIS adds the A values of the
-    transitions of a level pair, and it has no isotope or hyperfine levels.
+    energy there is a shift below the level, and not a predicted level. ARTIS adds the A values of
+    the transitions of a level pair, and it has no isotope or hyperfine levels.
 
-    A component level gets the energy of the nearest level with the same label and J in the lines
-    that are not split. That level must be near enough. The labels are not unique, so the label
-    and J alone cannot identify a level. Each other group of component levels with the same label
-    and J and near energies gets the mean energy of the group, weighted by gf.
-
-    Some files give a line as a whole line and also as the components of one isotope. The function
-    then keeps the whole line. It also drops a combined line between two sublevels of one level,
-    because such a line joins a level to itself.
+    A component level gets the energy of the nearest level with the same label and J in the whole
+    lines. The distance has a limit, because a label and J do not identify a level. Each other group
+    of component levels with the same label and J and near energies gets the mean energy of the
+    group, weighted by gf. If the file gives a line as a whole line and as components, the whole line
+    stays.
     """
     fractions = [pl.col(column).fill_null(0.0) for column in ("log_f_hyperfine", "log_iso_abundance")]
     is_component = is_line_component()
@@ -553,12 +512,7 @@ def combine_line_components(dfgfall: pl.DataFrame, flog) -> pl.DataFrame:
         )
         for side in sides
     )
-    known_levels = pl.concat(
-        wholelines.select(
-            label=pl.col(f"label_{side}"), j=pl.col(f"j_{side}"), knownenergy=pl.col(f"energyabovegsinpercm_{side}")
-        )
-        for side in sides
-    ).unique()
+    known_levels = line_ends(wholelines).unique().rename({"energy": "knownenergy"})
 
     matched = (
         occurrences.join(known_levels, on=["label", "j"], how="inner")
@@ -646,11 +600,7 @@ def combine_line_components(dfgfall: pl.DataFrame, flog) -> pl.DataFrame:
             f"The reader dropped {nrepeat:d} combined lines that the file also gives as a whole line, and"
             f" {nselfline:d} combined lines that join a level to itself.",
         )
-    combined = combined.with_columns(
-        loggf=pl.col("gf").log10(),
-        energyabovegsinpercm_lower_predicted=pl.lit(value=False),
-        energyabovegsinpercm_upper_predicted=pl.lit(value=False),
-    )
+    combined = combined.with_columns(loggf=pl.col("gf").log10())
     return pl.concat([wholelines, combined], how="diagonal_relaxed").select(wholelines.columns)
 
 
@@ -677,12 +627,7 @@ def merge_levels_at_near_energies(dfgfall: pl.DataFrame, flog) -> pl.DataFrame:
     """
     sides = ("lower", "upper")
     energies = (
-        pl.concat(
-            dfgfall.select(
-                label=pl.col(f"label_{side}"), j=pl.col(f"j_{side}"), energy=pl.col(f"energyabovegsinpercm_{side}")
-            )
-            for side in sides
-        )
+        line_ends(dfgfall)
         # the join below does not match a null J, so a level with no J keeps its energies
         .filter(pl.col("j").is_not_null())
         .group_by("label", "j", "energy")
@@ -821,30 +766,14 @@ def level_parities(dfgfall: pl.DataFrame) -> pl.DataFrame:
     if kurucz_label_parity() gives the same parity for each of its labels. A label with no clear
     parity, or two labels with different parities, give a null. A null parity matches no other
     parity, so the parity of such a level makes none of its lines forbidden.
-
-    kurucz_label_parity() reads the odd-parity mark "*" in the term, and for a label with no mark
-    it reads the orbitals of the configuration. In a file with marks, the function accepts only
-    an even parity from the orbitals.
     """
-    levellabels = pl.concat(
-        dfgfall.select(
-            energyabovegsinpercm=pl.col(f"energyabovegsinpercm_{side}"),
-            j=pl.col(f"j_{side}"),
-            labelkey=pl.col(f"labelkey_{side}"),
-            label=pl.col(f"label_{side}"),
-        )
-        for side in ("lower", "upper")
-    ).unique(maintain_order=True)
+    levellabels = line_ends(dfgfall, "labelkey").rename({"energy": "energyabovegsinpercm"}).unique(maintain_order=True)
     labels = levellabels["label"].unique().to_list()
-    # Most files that mark an odd level with "*" mark each odd level. In such a file, an odd parity
-    # from the orbitals of a label with no mark is often wrong. Such a label leaves out core
-    # electrons. Ne I writes the even 2p5 3p as "3p". A few files mark some odd levels with "*" and
-    # the others with a letter before the term, as W I "s6p z7F". Those other levels get a null.
-    #
-    # The reader reads the mark in the term of a label only. The "*" of the Y II label "*(2P)3D 93"
-    # is not a mark of the level. Some labels have the mark in a different place, as Mo I "*47" and
-    # Si III "s6h * H". Such a level gets a null parity, and its label does not make the file a
-    # file with marks.
+    # In a file that marks the odd levels with "*", an odd parity from the orbitals of a label with no
+    # mark is often wrong: Ne I writes the even 2p5 3p as "3p". W I marks some odd levels with a letter
+    # before the term ("s6p z7F"), and these get a null. Only a mark in the term counts. The "*" of the
+    # Y II label "*(2P)3D 93" is not a mark of the level. Mo I "*47" and Si III "s6h * H" have the mark
+    # in a different place, so such a level gets a null and does not make the file a file with marks.
     hasmark = {label: "*" in label_words(label)[1] for label in labels}
     parities = {label: kurucz_label_parity(label) for label in labels}
     if any(hasmark.values()):
@@ -853,11 +782,7 @@ def level_parities(dfgfall: pl.DataFrame) -> pl.DataFrame:
     return (
         levellabels.with_columns(labelparity=labelparity)
         .group_by("energyabovegsinpercm", "j", "labelkey", maintain_order=True)
-        .agg(
-            parity=pl.when(pl.col("labelparity").is_not_null().all() & (pl.col("labelparity").n_unique() == 1))
-            .then(pl.col("labelparity").first())
-            .otherwise(None)
-        )
+        .agg(parity=pl.when(pl.col("labelparity").n_unique() == 1).then(pl.col("labelparity").first()))
     )
 
 
@@ -867,25 +792,15 @@ def drop_parities_that_strong_lines_contradict(dflevels: pl.DataFrame, transitio
     transitions has the columns lowerlevel, upperlevel and f, the absorption oscillator strength.
     Such a line has f above min_f_asserts_e1, obeys the delta J rule, and joins two levels of the
     same label parity. The function takes it as an electric dipole line, which changes the parity.
-    One of the two labels then gives a wrong parity, and the line does not show which one.
+    One of the two labels then gives a wrong parity, and the line does not show which one. So a
+    level with a correct label loses its parity also.
 
-    The labels of some ions leave out the core electrons, and gfall has some wrong odd-parity
-    marks. O I writes the odd 2p3 3s as "3s", and Lu II marks the even 6s 7s as "s7s *3S". Without
-    this step, the Laporte rule of add_level_ids_forbidden() makes such a strong line forbidden.
+    O I writes the odd 2p3 3s as "3s", with no core electrons, and Lu II marks the even 6s 7s as
+    "s7s *3S". The electric quadrupole line of Hg II at 281.5 nm has a guessed f of 5.0e-4, but it
+    breaks the delta J rule, so its two even levels keep their parity.
 
-    A line that breaks the delta J rule is not an electric dipole line, so the function ignores it.
-    gfall gives the electric quadrupole line of Hg II at 281.5 nm, from J = 1/2 to J = 5/2, a
-    guessed f of 5.0e-4. Its two even levels keep their parity, which makes the line forbidden.
-
-    A level with a correct label loses its parity also, if the label of its partner level is
-    wrong. A wrong gf value has the same effect, if the line obeys the delta J rule. gfall gives
-    the C II line from 4f 2F to 6h 2H at 645.5 nm a guessed f of 0.0125. Its two odd levels thus
-    lose their parity.
-
-    The test uses f and not A, because A is proportional to f divided by the square of the
-    wavelength. Si I has an electric dipole line from "p3d 3F" to "10f 3G" with f = 3.5e-4 and
-    A = 4.2e4 s^-1. The label "10f 3G" leaves out the 3p core. C IV has an electric quadrupole
-    line from 2s 2S to 3d 2D with f = 1.8e-5 and A = 6.3e5 s^-1.
+    The test uses f and not A (see min_f_asserts_e1). Si I has an electric dipole line from "p3d 3F"
+    to "10f 3G" with f = 3.5e-4 and A = 4.2e4 s^-1.
     """
     parityof = dict(zip(dflevels["levelid"].to_list(), dflevels["parity"].to_list(), strict=True))
     jof = dict(zip(dflevels["levelid"].to_list(), dflevels["j"].to_list(), strict=True))
@@ -927,8 +842,6 @@ def read_levels_and_transitions(atomic_number: int, ion_stage: int, flog) -> tup
     """
     ion_charge = ion_stage - 1
 
-    log_and_print(flog, f"The Kurucz reader reads Z={atomic_number} ion_stage {ion_stage}.")
-
     path_gfall = find_gfall(atomic_number, ion_charge)
     log_comment(
         flog,
@@ -937,13 +850,6 @@ def read_levels_and_transitions(atomic_number: int, ion_stage: int, flog) -> tup
     )
 
     gfall = parse_gfall(fname=str(path_gfall))
-    column_renames = {
-        "energyabovegsinpercm_{0}": "energyabovegsinpercm",
-        "j_{0}": "j",
-        "label_{0}": "label",
-        "labelkey_{0}": "labelkey",
-    }
-
     transition_columns = [
         "atomic_number",
         "ion_charge",
@@ -958,9 +864,7 @@ def read_levels_and_transitions(atomic_number: int, ion_stage: int, flog) -> tup
     ]
     # The levels and the transitions come from the same rows, so read those rows once. Each
     # collect() of the lazy frame reads and parses the file again, and the file can be 150 MB.
-    # combine_line_components() needs the predicted flags and the isotope fields. The reader reads
-    # no other field. gfall08oct17 writes F = 10 as "A" in the hyperfine F fields, so a read of
-    # those fields stops the read of V I, Mn I, Co I and Nb I-II.
+    # combine_line_components() needs the predicted flags and the isotope fields.
     dfgfall = gfall.select(
         [
             *transition_columns,
@@ -984,23 +888,18 @@ def read_levels_and_transitions(atomic_number: int, ion_stage: int, flog) -> tup
         )
     dfgfall = dfgfall.drop("loggf_point_missing")
 
-    # One file holds one ion. The atomic number and the ion charge both come from the file's
-    # z_dot_ioncharge column, so a second ion changes one of them. This test reads the rows in
-    # memory. A test on the lazy frame would read and parse the whole file again.
+    # One file holds one ion.
     if dfgfall.is_empty():
         msg = (
             f"{path_gfall} has no line between two levels that the reader can use. The reader ignores"
             " the levels with the labels AVERAGE, ENERGIES and CONTINUUM."
         )
         raise ValueError(msg)
-    if dfgfall.select(pl.n_unique("atomic_number"), pl.n_unique("ion_charge")).row(0) != (1, 1):
-        msg = f"Expected exactly one unique ion in file {path_gfall}, but found multiple"
-        raise ValueError(msg)
-    fileion = dfgfall.select(pl.first("atomic_number"), pl.first("ion_charge")).row(0)
-    if fileion != (atomic_number, ion_stage - 1):
+    fileions = dfgfall.select("atomic_number", "ion_charge").unique().sort("atomic_number", "ion_charge").rows()
+    if fileions != [(atomic_number, ion_charge)]:
         msg = (
-            f"{path_gfall} holds the lines of Z={fileion[0]} ion_stage={fileion[1] + 1}, and not of"
-            f" Z={atomic_number} ion_stage={ion_stage}"
+            f"{path_gfall} holds the lines of {', '.join(f'Z={z} ion_stage={charge + 1}' for z, charge in fileions)},"
+            f" and not only of Z={atomic_number} ion_stage={ion_stage}"
         )
         raise ValueError(msg)
 
@@ -1010,14 +909,11 @@ def read_levels_and_transitions(atomic_number: int, ion_stage: int, flog) -> tup
     dfgfall = merge_levels_at_near_energies(dfgfall, flog)
     dfgfall = drop_lines_of_a_second_ground_j(dfgfall, flog)
     warn_impossible_j(dfgfall, atomic_number - ion_charge, flog)
-    gfall = with_level_label_keys(dfgfall).lazy()
+    dfgfall = with_level_label_keys(dfgfall)
 
-    e_lower_levels = gfall.rename({key.format("lower"): value for key, value in column_renames.items()})
-    e_upper_levels = gfall.rename({key.format("upper"): value for key, value in column_renames.items()})
-
-    selected_columns = ["atomic_number", "ion_charge", "energyabovegsinpercm", "j", "label", "labelkey"]
     dflevels = (
-        pl.concat([e_lower_levels.select(selected_columns), e_upper_levels.select(selected_columns)])
+        line_ends(dfgfall, "labelkey")
+        .rename({"energy": "energyabovegsinpercm"})
         # Equal energy and J do not identify one level. maintain_order makes two results the same in each run:
         # the label that stays for a level with two spellings, and the order of two levels at one energy and J.
         .unique(["energyabovegsinpercm", "j", "labelkey"], keep="first", maintain_order=True)
@@ -1035,10 +931,9 @@ def read_levels_and_transitions(atomic_number: int, ion_stage: int, flog) -> tup
             ),
             g=2 * pl.col("j") + 1,
         )
-        .collect()
     )
     dflevels = leveltuples_to_pldataframe(dflevels).join(
-        level_parities(gfall.collect()),
+        level_parities(dfgfall),
         on=["energyabovegsinpercm", "j", "labelkey"],
         how="left",
         maintain_order="left",
@@ -1066,50 +961,32 @@ def read_levels_and_transitions(atomic_number: int, ion_stage: int, flog) -> tup
             " different loggf to the same level, so the reader keeps them as separate levels.",
         )
 
-    transitions = (
-        gfall.select(*transition_columns, "labelkey_lower", "labelkey_upper")
-        # gfall lists some lines twice, once at the observed wavelength and once at the Ritz one.
-        # Y II has one such pair at 241.7267 and 241.7308 nm, both with loggf = 0. ARTIS adds
-        # the A values of two rows that share a level pair, so a repeat would double the line.
-        #
-        # A repeated row has the same level identities and strength. Sr III has distinct strengths for one level pair.
-        .with_columns(gf=10 ** pl.col("loggf"))
-        .join(
-            dflevels.lazy().select(
-                energyabovegsinpercm_lower=pl.col("energyabovegsinpercm"),
-                j_lower=pl.col("j"),
-                labelkey_lower=pl.col("labelkey"),
-                levelid_lower=pl.col("levelid"),
-            ),
-            on=["energyabovegsinpercm_lower", "j_lower", "labelkey_lower"],
+    # gfall lists some lines twice, once at the observed wavelength and once at the Ritz one.
+    # Y II has one such pair at 241.7267 and 241.7308 nm, both with loggf = 0. ARTIS adds
+    # the A values of two rows that share a level pair, so a repeat would double the line.
+    #
+    # A repeated row has the same level identities and strength. Sr III has distinct strengths for one level pair.
+    transitions = dfgfall.select(*transition_columns, "labelkey_lower", "labelkey_upper", gf=10 ** pl.col("loggf"))
+    levelkey = ["energyabovegsinpercm", "j", "labelkey"]
+    for side in ("lower", "upper"):
+        transitions = transitions.join(
+            dflevels.select(pl.col(*levelkey, "levelid").name.suffix(f"_{side}")),
+            on=[f"{column}_{side}" for column in levelkey],
             how="left",
             # polars gives a join no defined row order without this. The unique() below keeps the
             # first of two duplicates, and the writer keeps tied rows in this order.
             maintain_order="left",
         )
-        .join(
-            dflevels.lazy().select(
-                energyabovegsinpercm_upper=pl.col("energyabovegsinpercm"),
-                j_upper=pl.col("j"),
-                labelkey_upper=pl.col("labelkey"),
-                levelid_upper=pl.col("levelid"),
-            ),
-            on=["energyabovegsinpercm_upper", "j_upper", "labelkey_upper"],
-            how="left",
-            maintain_order="left",
+    transitions = transitions.with_columns(
+        # The vacuum wavelength in Angstrom from the level energies, not the wavelength field.
+        # That field is an air wavelength above 200 nm, and gfall caps it at 999999.9999 nm.
+        # Sr I has 102 lines at the cap, with A too large by up to 1.6e6.
+        A=pl.col("gf")
+        / (
+            gf_to_a_coefficient
+            * (2 * pl.col("j_upper") + 1)
+            * (1e8 / (pl.col("energyabovegsinpercm_upper") - pl.col("energyabovegsinpercm_lower")).abs()).pow(2)
         )
-        .with_columns(
-            # The vacuum wavelength in Angstrom from the level energies, not the wavelength field.
-            # That field is an air wavelength above 200 nm, and gfall caps it at 999999.9999 nm.
-            # Sr I has 102 lines at the cap, with A too large by up to 1.6e6.
-            A=pl.col("gf")
-            / (
-                gf_to_a_coefficient
-                * (2 * pl.col("j_upper") + 1)
-                * (1e8 / (pl.col("energyabovegsinpercm_upper") - pl.col("energyabovegsinpercm_lower")).abs()).pow(2)
-            )
-        )
-        .collect()
     )
 
     transitions_in = transitions.height
@@ -1155,9 +1032,7 @@ def read_levels_and_transitions(atomic_number: int, ion_stage: int, flog) -> tup
 def get_level_valence_n(levelname: str, nelectrons: int | None = None) -> int | None:
     """Principal quantum number of the valence electron, read from a Kurucz level label.
 
-    nelectrons is the count of electrons of the ion. With it, the function finds a label that gives
-    electron counts and no n (Co I "d7s2"), and an n that is a count read as n (Ca V "s2p4").
-    iondata.py gives it, because the handler registry marks this parser as one that takes it.
+    With nelectrons, the count of electrons of the ion, the function finds a count read as n (Ca V "s2p4").
 
     Returns None for a label that it cannot parse. A guessed n would give the level a cross section
     of the wrong size without a trace in the output.
@@ -1170,20 +1045,19 @@ def get_level_valence_n(levelname: str, nelectrons: int | None = None) -> int | 
     if nelectrons is None:
         return n
 
-    # The label of a level often gives no n at all, only the electron counts: Co I "d7s2" is
-    # 3d7 4s2, and Co III "d7" is 3d7. The parser then reads a count as n. If the counts of the
-    # configuration words sum to the electrons outside the noble gas core of the ion, the label
-    # gives no n, and the valence orbital takes its lowest n outside the core.
+    # If the counts of the configuration words sum to the electrons outside the noble gas core of the
+    # ion, the label gives no n, and the valence orbital takes its lowest n outside the core. For
+    # example, Co I "d7s2" is 3d7 4s2.
     label = levelname.split(",", maxsplit=1)[0]
     configurationwords, _ = label_words(label)
-    core = max(corecount for corecount in noble_gas_cores if corecount < nelectrons)
+    core = max(corecount for corecount in lowest_n_outside_core if corecount < nelectrons)
     countsonly = [re.fullmatch(r"(?:[spdfgh]\d*)+", word.rstrip("*'\"")) for word in configurationwords]
     if configurationwords and all(countsonly):
         orbitals = [orbital for word in configurationwords for orbital in re.findall(r"([spdfgh])(\d*)", word)]
         counts = [int(digits) if digits else 1 for _, digits in orbitals]
         # (n, l) of each orbital in this reading. A label gives its orbitals in the order of n, and
         # of l for one n. C I "p3s" is 2p 3s: its counts also sum to 4, but 2p then 2s is out of order.
-        shells = [(lowest_n_outside_core(core, orbital_l[letter]), orbital_l[letter]) for letter, _ in orbitals]
+        shells = [(lowest_n_outside_core[core][orbital_l[letter]], orbital_l[letter]) for letter, _ in orbitals]
         if (
             sum(counts) == nelectrons - core
             and all(count <= subshell_capacity(l) for (_, l), count in zip(shells, counts, strict=True))
@@ -1193,44 +1067,22 @@ def get_level_valence_n(levelname: str, nelectrons: int | None = None) -> int | 
 
     # an n below the lowest n of the orbital outside the core is a count that the parser read as n
     valenceletter = label_valence_letter(levelname)
-    if n is not None and valenceletter in orbital_l and n < lowest_n_outside_core(core, orbital_l[valenceletter]):
+    if n is not None and valenceletter in orbital_l and n < lowest_n_outside_core[core][orbital_l[valenceletter]]:
         return None
     return n
 
 
-# the electron counts of the noble gases, and the subshells that each one fills
-noble_gas_cores = (0, 2, 10, 18, 36, 54, 86)
-core_subshells = {
-    0: (),
-    2: ((1, 0),),
-    10: ((1, 0), (2, 0), (2, 1)),
-    18: ((1, 0), (2, 0), (2, 1), (3, 0), (3, 1)),
-    36: ((1, 0), (2, 0), (2, 1), (3, 0), (3, 1), (3, 2), (4, 0), (4, 1)),
-    54: ((1, 0), (2, 0), (2, 1), (3, 0), (3, 1), (3, 2), (4, 0), (4, 1), (4, 2), (5, 0), (5, 1)),
-    86: (
-        (1, 0),
-        (2, 0),
-        (2, 1),
-        (3, 0),
-        (3, 1),
-        (3, 2),
-        (4, 0),
-        (4, 1),
-        (4, 2),
-        (4, 3),
-        (5, 0),
-        (5, 1),
-        (5, 2),
-        (6, 0),
-        (6, 1),
-    ),
+# for the electron count of each noble gas core: the lowest n of an s, p, d, f, g and h orbital that the
+# core does not fill
+lowest_n_outside_core = {
+    0: (1, 2, 3, 4, 5, 6),
+    2: (2, 2, 3, 4, 5, 6),
+    10: (3, 3, 3, 4, 5, 6),
+    18: (4, 4, 3, 4, 5, 6),
+    36: (5, 5, 4, 4, 5, 6),
+    54: (6, 6, 5, 4, 5, 6),
+    86: (7, 7, 6, 5, 5, 6),
 }
-
-
-def lowest_n_outside_core(core: int, l: int) -> int:
-    """Give the lowest n of an orbital with angular momentum l that the noble gas core does not fill."""
-    filled = core_subshells[core]
-    return next(n for n in itertools.count(l + 1) if (n, l) not in filled)
 
 
 def label_valence_letter(levelname: str) -> str | None:
