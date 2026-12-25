@@ -1,6 +1,4 @@
-Atomic data in the ADAS adf04 format. This directory had the name atomic-data-qub before.
-makeartisatomicfiles moves the files of an atomic-data-qub directory into this directory. It does
-not replace a file, and it does not move the data of a symbolic link.
+Atomic data in the ADAS adf04 format.
 
 The data has two origins:
 - Authors at QUB (Queen's University Belfast) made the Co files (co_tyndall), the Sr I file and the
@@ -10,7 +8,7 @@ The data has two origins:
 
 ARTIS members find the files that Git does not track in the Google Drive folder.
 
-The Sr I file 38_1.adf04.zst has its reference in 38_1.bib: Dougan, D. J., McElroy, N. E.,
+The Sr I file 38_1.adf04.zst comes from Dougan, D. J., McElroy, N. E.,
 Ballance, C. P., Ramsbottom, C. A. (2025), MNRAS, 541, 367-383, doi:10.1093/mnras/staf1013.
 
 The adas handler reads the file <atomic number>_<ion stage>.adf04 of an ion, for example 38_1.adf04
