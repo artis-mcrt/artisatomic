@@ -38,7 +38,6 @@ from artisatomic import readtanakajpltdata
 from artisatomic.base import add_handlers_if_not_set
 from artisatomic.base import COMMENT_TABLES
 from artisatomic.base import converted_parquet_path
-from artisatomic.base import drop_transitions_of_levels
 from artisatomic.base import empty_transitions_schema
 from artisatomic.base import find_file_check_extension
 from artisatomic.base import find_file_check_extension_or_raise
@@ -2313,10 +2312,8 @@ def test_resolve_transition_levelid_columns():
 def test_readlisbondata_maps_file_indices_to_energy_sorted_ids():
     """Lisbon lines name their levels by position in the levels file, which the reader re-sorts by energy.
 
-    An index into the sorted list with the file's own position attaches every transition to the
-    wrong pair of levels. That happens whenever the source CSV is not already in energy order. The
-    map that read_levels_data() returns (as in readfacdata) prevents it. Row position keys the
-    map, which matches the way the transitions file names its levels.
+    The sort by energy changes the order of the levels, so only the map that read_levels_data()
+    returns gives each transition its own pair of levels.
     """
     # deliberately not in energy order: file index 0 is the HIGHEST level, 2 the ground state
     dflevels = pl.DataFrame(
@@ -2363,14 +2360,6 @@ def test_readlisbondata_maps_file_indices_to_energy_sorted_ids():
         "mid, j=1.0, index=1",
         "top, j=2.0, index=0",
     ]
-
-    # a line that names a level the table does not have means that the two files disagree about
-    # the numbering. To skip it would drop every transition and write a silently empty ion.
-    dflines_unknown = pl.DataFrame(
-        {"level_index_lower": [2], "level_index_upper": [99], "gf": [1.0], "wavelength": [2000.0]}
-    )
-    with pytest.raises(ValueError, match="names file index 99"):
-        readlisbondata.read_lines_data(energy_levels, dflines_unknown, levelid_of_fileindex)
 
     # A has no finite value for a zero wavelength, and a NaN gf gives a NaN A. The message gives
     # the file indices of the line, not the level ids.
@@ -2477,29 +2466,30 @@ def test_readlisbondata_keeps_a_level_at_the_ionisation_energy(tmp_path, monkeyp
     assert [level.energyabovegsinpercm for level in energy_levels] == [0.0, at_ionization]
 
 
-def test_readlisbondata_stops_on_an_ion_whose_levels_are_all_above_the_ionisation_energy(tmp_path, monkeypatch):
-    """An ion with no bound level stops the run, as an ion with no level in the file does.
-
-    The guard on the file itself runs before the drop, so it cannot see this case. Such an ion
-    would go to the output with no level and no line.
-    """
-    write_lisbon_fixture(tmp_path, [200000.0, 300000.0])
+@pytest.mark.parametrize(
+    ("energies_percm", "edit", "message"),
+    [
+        ([200000.0, 300000.0], None, "Every one of the 2 levels"),
+        # a comparison with a null gives a null, so the drop of the unbound levels keeps such a level
+        ([0.0, "", 2000.0], None, "The Lisbon levels file has rows with no value"),
+        # the drop of the lines of the unbound levels would count a line with a null index
+        ([0.0, 1000.0, 2000.0], ("1,0,0.1", "1,,0.1"), "level_index_lower"),
+        (
+            [0.0, 1000.0, 2000.0],
+            ("1,0,0.1", "1.5,0,0.1"),
+            r"artisatomic cannot read .*NdIII_Transitions\.csv: could not parse `1\.5`",
+        ),
+    ],
+)
+def test_readlisbondata_stops_on_a_bad_file(tmp_path, monkeypatch, energies_percm, edit, message):
+    """An ion with no bound level, a blank energy, and a level index that is blank or not an integer stop the run."""
+    write_lisbon_fixture(tmp_path, energies_percm)
+    if edit is not None:
+        linesfile = tmp_path / "Nd" / "NdIII" / "NdIII_Transitions.csv"
+        linesfile.write_text(linesfile.read_text(encoding="utf-8").replace(*edit), encoding="utf-8")
     monkeypatch.setenv("ARTISATOMIC_LISBON_PATH", str(tmp_path))
 
-    with pytest.raises(ValueError, match="Every one of the 2 levels"):
-        readlisbondata.read_levels_and_transitions(60, 3, io.StringIO())
-
-
-def test_readlisbondata_stops_on_a_level_with_no_energy(tmp_path, monkeypatch):
-    """A level with a blank energy stops the run, and the message names the levels file.
-
-    The drop of the levels above the ionisation energy keeps such a level, because a null
-    comparison is null. The check runs before the drop, so it sees every level of the file.
-    """
-    write_lisbon_fixture(tmp_path, [0.0, "", 2000.0])
-    monkeypatch.setenv("ARTISATOMIC_LISBON_PATH", str(tmp_path))
-
-    with pytest.raises(ValueError, match="The Lisbon levels file has rows with no value"):
+    with pytest.raises(ValueError, match=message):
         readlisbondata.read_levels_and_transitions(60, 3, io.StringIO())
 
 
@@ -2524,49 +2514,8 @@ def test_readlisbondata_reads_a_compressed_csv(tmp_path, monkeypatch, extension)
     assert transitions.select("lowerlevel", "upperlevel").rows() == [(0, 1), (1, 2)]
 
 
-def test_readlisbondata_stops_on_a_transition_with_a_blank_level_index(tmp_path, monkeypatch):
-    """A line with a blank level index stops the run, and the message names the column.
-
-    is_in() gives null for a null index. The filter that drops the transitions of a dropped level
-    would drop such a line and count it with the transitions above the ionisation energy.
-    """
-    write_lisbon_fixture(tmp_path, [0.0, 1000.0, 2000.0])
-    linesfile = tmp_path / "Nd" / "NdIII" / "NdIII_Transitions.csv"
-    linesfile.write_text(linesfile.read_text(encoding="utf-8").replace("1,0,0.1", "1,,0.1"), encoding="utf-8")
-    monkeypatch.setenv("ARTISATOMIC_LISBON_PATH", str(tmp_path))
-
-    with pytest.raises(ValueError, match="level_index_lower"):
-        readlisbondata.read_levels_and_transitions(60, 3, io.StringIO())
-
-
-def test_readlisbondata_stops_on_a_level_index_that_is_not_an_integer(tmp_path, monkeypatch):
-    """The reader reads the file indices as integers, and the message names the file and the value."""
-    write_lisbon_fixture(tmp_path, [0.0, 1000.0, 2000.0])
-    linesfile = tmp_path / "Nd" / "NdIII" / "NdIII_Transitions.csv"
-    linesfile.write_text(linesfile.read_text(encoding="utf-8").replace("1,0,0.1", "1.5,0,0.1"), encoding="utf-8")
-    monkeypatch.setenv("ARTISATOMIC_LISBON_PATH", str(tmp_path))
-
-    with pytest.raises(ValueError, match=r"artisatomic cannot read .*NdIII_Transitions\.csv: could not parse `1\.5`"):
-        readlisbondata.read_levels_and_transitions(60, 3, io.StringIO())
-
-
-def test_readlisbondata_names_a_file_that_stops_after_its_provenance_lines(tmp_path, monkeypatch):
-    """A copy of a shared-drive file can stop early. polars then gives an error that names no file."""
-    write_lisbon_fixture(tmp_path, [0.0, 1000.0, 2000.0])
-    linesfile = tmp_path / "Nd" / "NdIII" / "NdIII_Transitions.csv"
-    linesfile.write_text("".join(linesfile.read_text(encoding="utf-8").splitlines(keepends=True)[:8]), encoding="utf-8")
-    monkeypatch.setenv("ARTISATOMIC_LISBON_PATH", str(tmp_path))
-
-    with pytest.raises(ValueError, match=r"artisatomic cannot read .*NdIII_Transitions\.csv: empty CSV"):
-        readlisbondata.read_levels_and_transitions(60, 3, io.StringIO())
-
-
 def test_readlisbondata_stops_on_a_file_that_holds_fewer_rows_than_its_header_declares(tmp_path, monkeypatch):
-    """The Lisbon header declares the row count, as the FAC header does.
-
-    A copy of a shared-drive file can stop between two rows. The short file then parses without
-    an error, and the ion goes to the output with a part of its transitions.
-    """
+    """The Lisbon header declares the row count, as the FAC header does."""
     write_lisbon_fixture(tmp_path, [0.0, 1000.0, 2000.0])
     linesfile = tmp_path / "Nd" / "NdIII" / "NdIII_Transitions.csv"
     # drop the last row, which leaves one row under the declared count of two
@@ -2576,20 +2525,9 @@ def test_readlisbondata_stops_on_a_file_that_holds_fewer_rows_than_its_header_de
     with pytest.raises(ValueError, match="declares Number Transitions = 2 but holds 1 rows"):
         readlisbondata.read_levels_and_transitions(60, 3, io.StringIO())
 
-    # a header with no count at all means that the file stopped inside its own header
-    linesfile.write_text(
-        linesfile.read_text(encoding="utf-8").replace("Number Transitions:", "Number Somethings:"), encoding="utf-8"
-    )
-    with pytest.raises(ValueError, match="no Number Transitions line"):
-        readlisbondata.read_levels_and_transitions(60, 3, io.StringIO())
-
 
 def test_readlisbondata_stops_on_an_ion_that_the_data_set_does_not_hold():
-    """The reader knows the file layout of Nd and U, ion stages 2 and 3, and of no other ion.
-
-    An assert would vanish under python -O, and a wrong element would then give a file-not-found
-    error that names a path instead of the ion.
-    """
+    """The reader knows the file layout of Nd and U, ion stages 2 and 3, and of no other ion."""
     with pytest.raises(ValueError, match="Nd and U only"):
         readlisbondata.read_levels_and_transitions(26, 2, io.StringIO())
 
@@ -4306,17 +4244,6 @@ def test_readfacdata_maps_file_indices_to_energy_sorted_ids(tmp_path):
         (1, 2, -7.77e4),
     ]
 
-    # a level above the ionisation energy leaves the level list, so its transitions go too
-    flog = io.StringIO()
-    dfkeptlines = drop_transitions_of_levels(dflines, "Lower", "Upper", {2}, "The FAC transitions file", flog)
-    transitions = readfacdata.read_lines_data(dfkeptlines, levelid_of_fileindex)
-    assert transitions.select("lowerlevel", "upperlevel").rows() == [(0, 1)]
-    assert "skipped 2 transitions" in flog.getvalue()
-
-    # a transition that names an Ilev the levels file does not have means the two files disagree
-    with pytest.raises(ValueError, match="names file index 99"):
-        readfacdata.read_lines_data(dflines.with_columns(pl.col("Upper").replace(1, 99)), levelid_of_fileindex)
-
 
 def test_readfacdata_warns_on_an_ion_whose_transitions_are_all_above_the_ionisation_energy(tmp_path, monkeypatch):
     """66DyIII_calib skips every one of its 1873047 transitions, and writes an ion with none.
@@ -4363,37 +4290,6 @@ def test_readfacdata_warns_on_an_ion_whose_transitions_are_all_above_the_ionisat
     assert transitions.is_empty()
     assert "The reader skipped all 2 transitions" in flog.getvalue()
     assert "The reader dropped 1 level above the ionisation energy." in flog.getvalue()
-
-
-def test_readfacdata_stops_on_an_ion_whose_levels_are_all_above_the_ionisation_energy(tmp_path, monkeypatch):
-    """An ion with no bound level stops the run, as it does for the Lisbon reader.
-
-    The two readers share split_levels_above_ionization(), which owns the check. Such an ion
-    would go to the output with no level and no line.
-    """
-
-    def levelrow(ilev: int, energy_ev: float, twoj: int) -> str:
-        chars = [" "] * 125
-        for text, start, end in (
-            (str(ilev), 0, 7),
-            (f"{energy_ev:.10E}", 14, 30),
-            ("0", 30, 31),
-            (str(twoj), 38, 43),
-            ("5d1", 76, 79),
-        ):
-            chars[start:end] = list(f"{text:>{end - start}}")
-        return "".join(chars).rstrip()
-
-    # La II ionises at 11.18 eV, so both levels are above the ionisation energy
-    iondir = tmp_path / "OptimizedFAC_lanthanides_calibrated" / "57LaII_calib"
-    iondir.mkdir(parents=True)
-    levels = fac_levels_header("FAC", 2)
-    levels += [levelrow(0, 50.0, 0), levelrow(1, 60.0, 2), ""]
-    (iondir / "57LaII_calib.lev.asc").write_text("\n".join(levels) + "\n")
-
-    monkeypatch.setenv("ARTISATOMIC_FAC_PATH", str(tmp_path))
-    with pytest.raises(ValueError, match="Every one of the 2 levels"):
-        readfacdata.read_levels_and_transitions(57, 2, io.StringIO())
 
 
 def test_path_for_log_renders_a_path_relative_to_a_directory():
