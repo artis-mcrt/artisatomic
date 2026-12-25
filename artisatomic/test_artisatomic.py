@@ -1735,6 +1735,16 @@ def test_hdf5_to_parquet_rebuilds_a_pandas_frame(tmp_path):
     assert metadata["hdf5_file_sha256"] == hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def test_hdf5_to_parquet_rejects_two_columns_of_one_name(tmp_path):
+    """An index level and a column of one name stop the run, because Parquet holds each name one time."""
+    pytest.importorskip("h5py")
+
+    path = tmp_path / "store.h5"
+    write_pandas_hdfstore(path, columns={"Z": [1.0], "gA": [2.0]}, indexlevels=[("Z", [57])])
+    with pytest.raises(ValueError, match="with the name Z"):
+        hdf5_to_parquet.convert_file(path)
+
+
 def test_hdf5_to_parquet_rejects_another_pandas_format(tmp_path):
     """A pandas group that is not a frame of the "fixed" format names the format that the script needs."""
     h5py = pytest.importorskip("h5py")
