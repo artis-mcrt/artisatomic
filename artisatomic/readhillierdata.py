@@ -51,8 +51,6 @@ from artisatomic.levelnames import get_config_parity
 from artisatomic.levelnames import has_merge_marker_letter
 from artisatomic.levelnames import has_merged_orbital
 from artisatomic.levelnames import lchars
-from artisatomic.levelnames import lchars_lower
-from artisatomic.levelnames import subshell_capacity
 
 # Column layout of the level table in the oldest oscillator files, which carry no header line
 # (no "!Format date"). Its fourth column is a threshold FREQUENCY, not an energy.
@@ -2664,63 +2662,6 @@ def get_vy95_phixstable(lambda_angstrom, fitcoefficients, *, grid_end: float = 0
         crosssection += shellcrosssection
 
     return np.column_stack([energy_ev / ryd_to_ev, crosssection])
-
-
-valence_orbital_regex = re.compile(rf"(?<!\d)(\d+)([{lchars_lower}])")
-
-
-def get_level_valence_n(levelname: str) -> int | None:
-    """Principal quantum number of the valence electron, read from a CMFGEN level name.
-
-    The last orbital of the configuration is the valence one: '2s2_2p3(4So)3p_5Pe[1]' gives 3,
-    '3d5(4D)4po[3]' gives 4, and a merged shell such as '2s2_18w_2W' gives 18. Returns None for a
-    name with no readable orbital ('1___', '8SNG'). The caller, match_hydrogenic_phixs(), then
-    gives the level no estimate and writes a warning to the log file.
-
-    An orbital is digits and a lower-case orbital letter. A term is an upper-case letter with an
-    optional seniority digit and parity letter ('2D2e'). 'e' is not an orbital letter, but 'o' is.
-    A digit and an 'o' that follow an upper-case letter are therefore not an orbital. Each other
-    orbital can follow a term letter: '4s5P5s_6Pe' of Co I has the valence orbital 5s.
-
-    Some names put two orbitals together with no separator. The digits of the second orbital
-    then start with the electron count of the first. '3p63d2De[3/2]' of Fe VIII is 3p6 3d, and
-    '3s2_3p510s_3Po' of Ca III is 3p5 10s. The function reads a count only where all of these
-    conditions are true:
-
-    - The count is 2 or more. A name gives no count of 1, so '2s11s3Se' of C III is 2s 11s.
-    - The count fits the first orbital.
-    - The n that remains is above the l of the second orbital.
-    - That n is not below the n of the first orbital.
-
-    100 of the 107469 names of the CMFGEN data need this rule (Ca III, Fe I and Fe VIII).
-    """
-    n: int | None = None
-    previous_end = -1
-    previous_n = 0
-    previous_l = -1
-    configuration = levelname.split("[", maxsplit=1)[0]
-    for orbital in valence_orbital_regex.finditer(configuration):
-        if orbital[2] == "o" and configuration[: orbital.start()][-1:].isupper():
-            continue
-        digits = orbital[1]
-        l = lchars_lower.index(orbital[2])
-        follows_an_orbital = orbital.start() == previous_end
-        n = int(digits)
-        if follows_an_orbital:
-            # a count of two digits first: '3d104s' is 3d10 4s
-            for countlength in (2, 1):
-                count, n_text = digits[:countlength], digits[countlength:]
-                if (
-                    n_text
-                    and n_text[0] != "0"
-                    and 2 <= int(count) <= subshell_capacity(previous_l)
-                    and l < int(n_text)
-                    and int(n_text) >= previous_n
-                ):
-                    n = int(n_text)
-                    break
-        previous_end, previous_n, previous_l = orbital.end(), n, l
-    return n
 
 
 # The ions with no collision data file in ions_data, although CMFGEN has such a file. The file holds the

@@ -91,8 +91,7 @@ class Handler:
 
     read_coldata, when set, takes (atomic_number, ion_stage, dfenergylevels, args, flog). It is for
     a data set that keeps the collision strengths in their own file. It returns them as a frame of
-    base.upsilon_schema. Where the reader also gives a value for a pair, the value of read_coldata
-    wins.
+    base.upsilon_schema.
 
     read_phixs, when set, takes the same arguments and returns the PhixsData of the ion. Without
     it, the hydrogenic estimate is the only source of cross sections. phixs_ions, when set, names
@@ -210,7 +209,6 @@ handlers: dict[str, Handler] = {
     "cmfgen": Handler(
         readhillierdata.description_of_ion,
         readhillierdata.read_levels_and_transitions,
-        readhillierdata.get_level_valence_n,
         read_coldata=readhillierdata.read_coldata,
         read_phixs=readhillierdata.read_phixs_tables,
         source_summary=f"{readhillierdata.description}. H II and He III: {readhillierdata.bare_nucleus_description}",
@@ -220,7 +218,6 @@ handlers: dict[str, Handler] = {
     "cmfgen_qubphixs": Handler(
         readhillierdata.description_of_ion,
         readhillierdata.read_levels_and_transitions,
-        readhillierdata.get_level_valence_n,
         read_coldata=readhillierdata.read_coldata,
         read_phixs=readadasdata.read_cmfgen_qubphixs_photoionizations,
         source_summary=(
@@ -238,23 +235,12 @@ known_handlers: frozenset[str] = frozenset(handlers)
 def read_ion_data(
     atomic_number: int, ion_stage_entry: tuple[int, str], is_top_ion: bool, args: argparse.Namespace
 ) -> IonData:
-    """Read a single ion's data from its source data set.
-
-    Every ion names the handler that reads it; there is no default per element.
-    """
+    """Read a single ion's data from its source data set."""
     ion_stage, handler = ion_stage_entry
-    handlerspec = handlers.get(handler)
-    if handlerspec is None:
-        msg = f"Unknown handler: {handler}"
-        raise ValueError(msg)
+    handlerspec = handlers[handler]
 
     dfupsilon = pl.DataFrame(schema=upsilon_schema)
-    photoion_targetconfigs: list[list[tuple[str, float]] | None] | None = None
-    # empty until a handler below reads photoionisation data (and empty for the top ion)
-    photoionization_crosssections: npt.NDArray[np.float64] = np.empty((0, args.nphixspoints))  # in Mb
-    photoionization_targetfractions: list[list[tuple[int, float]]] = []
-    photoionization_thresholds_ev: npt.NDArray[np.float64] = np.empty(0)
-    photoion_channels: PhixsChannels | None = None
+    phixs = PhixsData(crosssections=np.empty((0, args.nphixspoints)), thresholds_ev=np.empty(0))
 
     with log_path(args.output_folder).open("a", encoding="utf-8") as logstream:
         flog = IonLog(logstream)
@@ -279,37 +265,25 @@ def read_ion_data(
         dfenergylevels = leveltuples_to_pldataframe(energy_levels)
 
         if handlerspec.read_coldata is not None:
-            dfcoldata = handlerspec.read_coldata(atomic_number, ion_stage, dfenergylevels, args, flog)
-            dfupsilon = pl.concat([dfupsilon.join(dfcoldata, on=["lowerlevel", "upperlevel"], how="anti"), dfcoldata])
+            dfupsilon = handlerspec.read_coldata(atomic_number, ion_stage, dfenergylevels, args, flog)
 
-        # the top ion has no upper ion to photoionise to, so it gets no cross sections
         if not is_top_ion and not args.nophixs and handlerspec.read_phixs is not None:
             phixs = handlerspec.read_phixs(atomic_number, ion_stage, dfenergylevels, args, flog)
-            photoionization_crosssections = phixs.crosssections
-            photoionization_thresholds_ev = phixs.thresholds_ev
-            photoion_targetconfigs = phixs.targetconfigs
-            photoionization_targetfractions = phixs.targetfractions or []
-            photoion_channels = phixs.channels
 
-        # The len() == 0 test limits the estimate to the ions for which the handler gave nothing.
-        # An ion with even one cross section table keeps its data, so the estimate never replaces
-        # it. The top ion gets no estimate because it has no upper ion to photoionise to.
+        # an ion with even one cross section table keeps its data and gets no estimate
         if (
             not is_top_ion
             and not args.nophixs
-            and len(photoionization_crosssections) == 0
+            and len(phixs.crosssections) == 0
             and args.nlevels_hydrogenic_for_unknown_phixs > 0
         ):
             get_level_valence_n = handlerspec.get_level_valence_n
             if get_level_valence_n is not None and handlerspec.valence_n_takes_nelectrons:
                 get_level_valence_n = functools.partial(get_level_valence_n, nelectrons=atomic_number - ion_stage + 1)
-            (
-                photoionization_crosssections,
-                photoionization_targetfractions,
-                photoionization_thresholds_ev,
-            ) = match_hydrogenic_phixs(
+            crosssections, targetfractions, thresholds_ev = match_hydrogenic_phixs(
                 atomic_number, dfenergylevels, ionization_energy_ev, handler, get_level_valence_n, args, flog
             )
+            phixs = PhixsData(crosssections, thresholds_ev, targetfractions=targetfractions)
 
     # all rows, and not the first 100 (see leveltuples_to_pldataframe())
     dftransitions = (
@@ -324,12 +298,12 @@ def read_ion_data(
         dfenergylevels=dfenergylevels,
         dftransitions=dftransitions,
         dfupsilon=dfupsilon,
-        photoion_targetconfigs=photoion_targetconfigs,
-        photoionization_crosssections=photoionization_crosssections,
-        photoionization_targetfractions=photoionization_targetfractions,
-        photoionization_thresholds_ev=photoionization_thresholds_ev,
+        photoion_targetconfigs=phixs.targetconfigs,
+        photoionization_crosssections=phixs.crosssections,
+        photoionization_targetfractions=phixs.targetfractions or [],
+        photoionization_thresholds_ev=phixs.thresholds_ev,
         comments=flog.comments,
-        photoion_channels=photoion_channels,
+        photoion_channels=phixs.channels,
     )
 
 

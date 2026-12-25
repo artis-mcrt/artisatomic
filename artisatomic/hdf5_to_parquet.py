@@ -112,7 +112,7 @@ class ArrayUnpickler(pickle.Unpickler):  # ruff: ignore[suspicious-pickle-usage]
 def checked_scalar(scalar):
     """Give a version of numpy scalar() that refuses a numpy type that holds Python objects.
 
-    numpy 2.5 also stops for such a scalar. This check does not depend on the numpy version.
+    With this check, the script does not depend on how a numpy version reads the data of such a type.
     """
 
     def scalar_of_no_objects(dtype: object, *args: object) -> object:

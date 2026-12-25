@@ -5647,8 +5647,6 @@ def test_iondata_handlers_registry():
     from artisatomic.iondata import handlers
 
     expected_parsers = {
-        "cmfgen": readhillierdata.get_level_valence_n,
-        "cmfgen_qubphixs": readhillierdata.get_level_valence_n,
         "kurucz": readkuruczdata.get_level_valence_n,
         "fac": readfacdata.get_level_valence_n,
         "floers25calibwithforbidden": readfloers25data.get_level_valence_n,
@@ -5665,6 +5663,8 @@ def test_iondata_handlers_registry():
     # and match_hydrogenic_phixs() writes a warning. A registered parser is what changes that.
     assert {name for name, handler in handlers.items() if handler.get_level_valence_n is None} == {
         "boyle",
+        "cmfgen",
+        "cmfgen_qubphixs",
         "dream",
         "lisbon",
         "mons",
@@ -6642,36 +6642,6 @@ def test_photfilereader_negative_threshold_wavelength(tmp_path):
     assert "The first is A." in firstlog
 
 
-def test_readhillierdata_get_level_valence_n():
-    """The last orbital of a CMFGEN configuration gives n; a merged shell gives its n; no orbital gives None."""
-    assert readhillierdata.get_level_valence_n("2s2_2p3(4So)3p_5Pe[1]") == 3
-    assert readhillierdata.get_level_valence_n("3d6(5D)4s_a6De[9/2]") == 4
-    assert readhillierdata.get_level_valence_n("2s2_18w_2W") == 18
-    assert readhillierdata.get_level_valence_n("3d5(4D)4po[3]") == 4
-    # the seniority digit and parity letter of a term are not an orbital
-    assert readhillierdata.get_level_valence_n("3d7_a2D2e[5/2]") == 3
-    assert readhillierdata.get_level_valence_n("3d5_4s2_2F1e[5/2]") == 4
-    # two orbitals with no separator: the digits of the second start with the count of the first
-    assert readhillierdata.get_level_valence_n("3p63d2De[3/2]") == 3  # Fe VIII, 3p6 3d
-    assert readhillierdata.get_level_valence_n("3p69s2Se[1/2]") == 9
-    assert readhillierdata.get_level_valence_n("3s2_3p510s_3Po") == 10  # Ca III, 3p5 10s
-    assert readhillierdata.get_level_valence_n("3d5(6S)4s24p_y7Po[2]") == 4  # Fe I, 4s2 4p
-    assert readhillierdata.get_level_valence_n("3d104s_2Se") == 4
-    # a name gives no count of 1, so these digits are an n of two digits
-    assert readhillierdata.get_level_valence_n("2s11s3Se") == 11  # C III, 2s 11s
-    assert readhillierdata.get_level_valence_n("4s12s1Se") == 12  # Ca I, 4s 12s
-    assert readhillierdata.get_level_valence_n("2s2_2p_10d_3Fo") == 10
-    # the n that remains must be above the l of the orbital. w is l = 17, so this is 2s 22w and not 2s2 2w
-    assert readhillierdata.get_level_valence_n("2s22w3W") == 22  # C III
-    # the n that remains must not be below the n of the first orbital: 3s 21s, and not 3s2 1s
-    assert readhillierdata.get_level_valence_n("3s21s1Se") == 21
-    # an orbital can follow a term letter, but a seniority digit with the odd parity letter is not an orbital
-    assert readhillierdata.get_level_valence_n("4s5P5s_6Pe[7/2]") == 5  # Co I
-    assert readhillierdata.get_level_valence_n("3d7_a2D2o[5/2]") == 3
-    assert readhillierdata.get_level_valence_n("1___") is None
-    assert readhillierdata.get_level_valence_n("8SNG") is None
-
-
 @pytest.mark.parametrize("interpolation", ["linear", "classic"])
 def test_cmfgen_fit_reaches_the_end_of_a_wide_output_grid(interpolation):
     """An analytic fit must be the fit itself up to the last point that the downsample reads.
@@ -7414,7 +7384,7 @@ def test_hydrogenic_estimate_records_its_source_only_with_a_table():
 
     flog = IonLog(io.StringIO())
     crosssections, _, _ = match_hydrogenic_phixs(
-        11, levels, 5.139, "cmfgen", readhillierdata.get_level_valence_n, args, flog
+        11, levels, 5.139, "adas", readadasdata.get_level_valence_n, args, flog
     )
     assert len(crosssections) == 1
     assert len(flog.comments["phixsdata"]) == 1
@@ -7658,7 +7628,7 @@ def test_hydrogenic_estimate_gives_one_summary_of_the_levels_with_no_table():
         }
     )
     flog = IonLog(io.StringIO())
-    match_hydrogenic_phixs(11, levels, 5.139, "cmfgen", readhillierdata.get_level_valence_n, phixs_args(), flog)
+    match_hydrogenic_phixs(11, levels, 5.139, "adas", readadasdata.get_level_valence_n, phixs_args(), flog)
     summaries = [line for line in flog.comments["phixsdata"] if "got no hydrogenic table" in line]
     expected = (
         "2 of the lowest 3 levels got no hydrogenic table: 1 are at or above the ionisation energy, 1 have a level"
@@ -10048,26 +10018,6 @@ def test_write_output_files_stops_for_two_upsilon_rows_of_one_pair(tmp_path):
     clear_files(tmpargs)
     with pytest.raises(ValueError, match=r"more than one upsilon value .* level ids 0 -> 1"):
         write_output_files(26, [iondata], tmpargs)
-
-
-def test_read_ion_data_takes_the_value_of_read_coldata_for_a_pair_of_both_sources(tmp_path, monkeypatch):
-    """The reader and read_coldata both give the pair (0, 1). The frame keeps one row, with the read_coldata value."""
-    from artisatomic import iondata
-    from artisatomic.base import EnergyLevel
-
-    levels = [EnergyLevel("a", 0.0, 1.0, 0), EnergyLevel("b", 10000.0, 3.0, 1), EnergyLevel("c", 20000.0, 5.0, 0)]
-
-    def read_levels_and_transitions(_atomic_number, _ion_stage, _flog):
-        transitions = pl.DataFrame({"lowerlevel": [0], "upperlevel": [1], "A": [1e8]})
-        return 10.0, levels, transitions, upsilon_frame({(0, 1): 0.3, (0, 2): 0.4})
-
-    def read_coldata(_atomic_number, _ion_stage, _dfenergylevels, _args, _flog):
-        return upsilon_frame({(0, 1): 5.0, (1, 2): 6.0})
-
-    handler = iondata.Handler("stub", read_levels_and_transitions, returns_upsilons=True, read_coldata=read_coldata)
-    monkeypatch.setitem(iondata.handlers, "stub", handler)
-    result = iondata.read_ion_data(1, (1, "stub"), True, phixs_args(output_folder=str(tmp_path), nophixs=True))
-    assert upsilon_dict(result.dfupsilon) == {(0, 1): 5.0, (0, 2): 0.4, (1, 2): 6.0}
 
 
 def test_write_adata_rejects_a_first_level_above_the_lowest_level():
