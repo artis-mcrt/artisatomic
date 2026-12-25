@@ -341,8 +341,7 @@ def test_read_source_reads_the_compressed_file(tmp_path):
 def test_chargetransfer_output_matches_the_checksum(tmp_path, monkeypatch):
     """main() writes the file that tests/chargetransfer/checksums.txt records, byte for byte.
 
-    The CI job 'test chargetransfer' checks the same file with md5sum. Regenerate the checksum
-    after a deliberate change of the output. tests/README.md gives the commands.
+    Regenerate the checksum after a deliberate change of the output. tests/README.md gives the commands.
     """
     monkeypatch.setattr(sys, "argv", ["makeartischargetransferfile", "-output_folder", str(tmp_path)])
     makechargetransferfile.main()

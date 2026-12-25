@@ -22,8 +22,6 @@ jobs:
         steps:
             - name: Checkout Code
               uses: actions/checkout@v7
-              with:
-                  fetch-depth: 0
 
             - name: Setup uv
               uses: astral-sh/setup-uv@v10.4.2
@@ -47,16 +45,6 @@ jobs:
               if: always()
               run: uv lock --check
 
-            - name: Run Ruff
-              if: always()
-              run: |
-                  uv run -- ruff --version
-                  uv run -- ruff check --exit-non-zero-on-fix --no-fix
-
-            - name: Run Ruff Format
-              if: always()
-              run: uv run -- ruff format --check --exit-non-zero-on-format
-
             - name: Run pyrefly
               if: always()
               run: uv run -- pyrefly check --output-format github
@@ -66,6 +54,7 @@ jobs:
               run: uv run -- ty check
 
             - name: Run prek pre-commit checks
+              if: always()
               uses: j178/prek-action@v3.1.2
 
     docs:
@@ -74,8 +63,6 @@ jobs:
         steps:
             - name: Checkout Code
               uses: actions/checkout@v7
-              with:
-                  fetch-depth: 0
 
             - name: Setup uv
               uses: astral-sh/setup-uv@v10.4.2
@@ -90,44 +77,35 @@ jobs:
         steps:
             - name: Checkout Code
               uses: actions/checkout@v7
-              with:
-                  fetch-depth: 0
 
             - name: Setup uv
               uses: astral-sh/setup-uv@v10.4.2
-              with:
-                  activate-environment: true
 
             - name: Install artisatomic
               run: uv sync --compile-bytecode
 
             - name: Cache CMFGEN atomic data
               uses: actions/cache@v6
-              id: cache-cmfgendata
               with:
                   path: atomic-data-hillier/atomic_21jun23/**
                   key: atomic-data-hillier-atomic_21jun23-${{ hashFiles('atomic-data-hillier/setup_cmfgen_data.sh') }}
 
             - name: Download/extract CMFGEN atomic data
-              if: ${{ steps.cache-cmfgendata.outputs.cache-hit != 'true' }}
               working-directory: atomic-data-hillier/
-              run: source ./setup_cmfgen_data.sh
+              run: ./setup_cmfgen_data.sh
 
             # test_get_ion_handlers_builds_the_built_in_selection skips without this sample
             - name: Extract Floers25 atomic data
               working-directory: atomic-data-floers25/
               run: tar -xJvf testdata.tar.xz
 
-            # -p gives each data file a unique name, so this one and every tests/ matrix job's
-            # survive being downloaded into a single directory. There are more files than jobs
-            # (each spawned phixs worker writes its own), and combine reporting some as skipped
-            # means their measured lines were identical, not that data was lost.
+            # -p gives each data file a unique name, because one directory gets the files of all jobs. Each
+            # spawned worker writes its own file, and "coverage combine" skips a file that repeats another.
             - name: Test with pytest
               run: uv run coverage run -p -m pytest
 
-            # h5py is in the optional extra hdf5, and it has no wheel for Python 3.15. So the step
-            # above skips the tests that need h5py, and this step runs them with Python 3.14. The
-            # import stops the step if h5py is missing, because pytest would only skip the tests.
+            # The step above skips the tests that need h5py, which has no wheel for Python 3.15. The import
+            # stops this step if h5py is missing, because pytest would only skip the tests.
             - name: Test hdf5_to_parquet.py with Python 3.14
               run: |
                   uv run --isolated --python 3.14 --extra hdf5 python -c "import h5py"
@@ -142,10 +120,9 @@ jobs:
 
 
     upload-coverage-python:
-        # needs the matrix so its artifacts exist, but requires only pytest to have passed, so one
-        # red leg cannot take the whole report down. Naming a status function is what disables the
-        # implicit success() over all of needs.
-        needs: [pytest, tests, chargetransfer]
+        # The report needs only the pytest job to pass. The status function in "if" disables the implicit
+        # success() over all of needs, so the report continues after a failed set.
+        needs: [pytest, tests]
         if: ${{ !cancelled() && needs.pytest.result == 'success' }}
         runs-on: ubuntu-26.04-arm
         permissions:
@@ -158,12 +135,8 @@ jobs:
 
             - name: Setup uv
               uses: astral-sh/setup-uv@v10.4.2
-              with:
-                  activate-environment: true
 
-            # coverage refuses to read a data file whose schema version differs from its own, so the
-            # reader comes from the same lockfile that pinned the writers rather than from an
-            # unpinned uvx
+            # the lockfile gives the version that wrote the data files: coverage reads only its own schema version
             - name: Install coverage
               run: uv sync --only-group coverage
 
@@ -209,38 +182,30 @@ jobs:
         steps:
             - name: Checkout Code
               uses: actions/checkout@v7
-              with:
-                  fetch-depth: 0
 
             - name: Setup uv
               uses: astral-sh/setup-uv@v10.4.2
-              with:
-                  activate-environment: true
 
             - name: Install artisatomic
               run: uv sync --compile-bytecode
 
-            # every matrix entry but mons needs this, not just the cmfgen ones: the hydrogenic estimate of
-            # a handler with a level-name parser reads the tables of HYD/I on any run without --nophixs,
-            # so gating this on the test name breaks those jobs as a phixsdata_v2.txt checksum mismatch
+            # Every set but mons needs this data. The hydrogenic estimate reads the tables of HYD/I for each
+            # handler with a level-name parser, and the program stops if the folder is absent.
             - name: Cache CMFGEN atomic data
               uses: actions/cache@v6
-              id: cache-cmfgendata
               with:
                   path: atomic-data-hillier/atomic_21jun23/**
                   key: atomic-data-hillier-atomic_21jun23-${{ hashFiles('atomic-data-hillier/setup_cmfgen_data.sh') }}
 
             - name: Download/extract CMFGEN atomic data
-              if: ${{ steps.cache-cmfgendata.outputs.cache-hit != 'true' }}
               working-directory: atomic-data-hillier/
-              run: source ./setup_cmfgen_data.sh
+              run: ./setup_cmfgen_data.sh
 
             - name: Extract Floers25 atomic data
               if: matrix.testname == 'floers25'
               working-directory: atomic-data-floers25/
               run: tar -xJvf testdata.tar.xz
 
-            # no cache-hit guard on the download below: setup_jplt_data.sh does nothing when the data is there
             - name: Cache JPLT atomic data
               if: matrix.testname == 'jplt'
               uses: actions/cache@v6
@@ -251,7 +216,7 @@ jobs:
             - name: Download/extract JPLT atomic data
               if: matrix.testname == 'jplt'
               working-directory: atomic-data-tanaka-jplt/
-              run: source ./setup_jplt_data.sh
+              run: ./setup_jplt_data.sh
 
             - name: Generate artis atomic data files
               run: >
@@ -273,8 +238,7 @@ jobs:
               if: matrix.testname == 'jplt'
               run: uv run coverage run -p -m pytest artisatomic/test_artisatomic.py -k gd2_and_nd2
 
-            # after the checksum, so an artifact-service failure cannot fail the leg before the
-            # assertion this job exists for has run
+            # after the checksum, so a failure of the artifact service cannot stop the checksum step
             - name: Upload coverage data
               uses: actions/upload-artifact@v7
               with:
@@ -284,52 +248,9 @@ jobs:
                   # a leg that measured nothing is a regression, not a warning
                   if-no-files-found: error
 
-            - name: tar and zip output files
-              if: always()
-              run: |
-                  tar -cvzf artis_files_${{ matrix.testname }}.tar.gz tests/${{ matrix.testname }}/output/*
-
             - name: Upload output files
               if: always()
               uses: actions/upload-artifact@v7
               with:
-                  name: artis_files_${{ matrix.testname }}.tar.gz
-                  path: artis_files_${{ matrix.testname }}.tar.gz
-
-    chargetransfer:
-        name: test chargetransfer
-        runs-on: ubuntu-26.04-arm
-        timeout-minutes: 15
-        steps:
-            - name: Checkout Code
-              uses: actions/checkout@v7
-              with:
-                  fetch-depth: 0
-
-            - name: Setup uv
-              uses: astral-sh/setup-uv@v10.4.2
-              with:
-                  activate-environment: true
-
-            - name: Install artisatomic
-              run: uv sync --compile-bytecode
-
-            # the source files are tracked in atomic-data-chargetransfer, so this job downloads nothing
-            - name: Generate the charge transfer file
-              run: uv run coverage run -p -m artisatomic.makechargetransferfile -output_folder tests/chargetransfer/output
-
-            - name: Checksum the output file
-              working-directory: tests/chargetransfer/output
-              run: |
-                  head -70 *.txt
-                  echo
-                  md5sum *.txt
-                  md5sum --strict -c ../checksums.txt
-
-            - name: Upload coverage data
-              uses: actions/upload-artifact@v7
-              with:
-                  name: coverage-data-chargetransfer
-                  path: .coverage.*
-                  include-hidden-files: true
-                  if-no-files-found: error
+                  name: artis_files_${{ matrix.testname }}
+                  path: tests/${{ matrix.testname }}/output
