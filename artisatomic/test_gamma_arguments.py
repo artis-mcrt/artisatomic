@@ -163,7 +163,7 @@ def test_an_unknown_parent_level_is_not_the_ground_level(monkeypatch, tmp_path):
     """A parent level of asterisks is unknown. Its lines must not replace the spectrum of the ground level."""
     rows = [nudat_row("**********", "G", "271.24", "86.7")]
     spectrumpath = run_with_responses(monkeypatch, tmp_path, nudat_response(rows))
-    with pytest.raises(SystemExit, match="The NuDat table of 1 nuclides has no ground level: sc44"):
+    with pytest.raises(SystemExit, match="The NuDat table has no ground level for 1 nuclides: sc44"):
         gamma.main()
     assert spectrumpath.read_text(encoding="utf-8") == "the spectrum of an earlier run\n"
 
@@ -214,6 +214,6 @@ def test_a_blank_parent_level_is_not_the_ground_level(monkeypatch, tmp_path):
     """A blank parent level is unknown, the same as a parent level of asterisks."""
     rows = [nudat_row("", "G", "271.24", "86.7")]
     spectrumpath = run_with_responses(monkeypatch, tmp_path, nudat_response(rows))
-    with pytest.raises(SystemExit, match="The NuDat table of 1 nuclides has no ground level: sc44"):
+    with pytest.raises(SystemExit, match="The NuDat table has no ground level for 1 nuclides: sc44"):
         gamma.main()
     assert spectrumpath.read_text(encoding="utf-8") == "the spectrum of an earlier run\n"
