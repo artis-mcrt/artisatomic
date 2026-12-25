@@ -1422,7 +1422,7 @@ def test_log_deltaj_contradictions_judges_f_and_a_separately():
     assert not warnings_for(pl.DataFrame({**breaksrule, "breaksdeltaj": [False], "A": [1.9e8]}))
 
     # the Laporte rule keeps a transition between two levels of the same parity forbidden, so it
-    # gets its own line and not the line that says "stay permitted"
+    # gets its own line and not the line that says "stays permitted"
     twokinds = pl.DataFrame(
         {
             "lowerlevel": [0, 0, 1],
@@ -4107,7 +4107,7 @@ def test_add_level_ids_forbidden_uses_the_rules_of_ls_coupling():
     assert sameparity["forbidden"].to_list() == [True, True, True]
     flog = io.StringIO()
     log_deltaj_contradictions(flog, sameparity, "Ca III")
-    assert "stay permitted" not in flog.getvalue()
+    assert "stays permitted" not in flog.getvalue()
     assert "2 transitions of Ca III break the delta L or delta S rule" in flog.getvalue()
     assert "the same parity, so the output writes it as forbidden" in flog.getvalue()
 
@@ -8077,13 +8077,11 @@ def test_floers25uncalib_source_line_names_the_private_data(monkeypatch, tmp_pat
     ],
 )
 def test_main_rejects_a_phixs_option_that_is_not_positive(tmp_path, monkeypatch, capsys, option, value):
-    """A bad value must stop the run before the run empties the output files of an earlier run."""
+    """A bad value must stop the run before the run creates the output folder."""
     from artisatomic.cli import main
 
     monkeypatch.chdir(tmp_path)
     outputfolder = tmp_path / "artis_files"
-    outputfolder.mkdir()
-    (outputfolder / "adata.txt").write_text("the output of an earlier run\n", encoding="utf-8")
     monkeypatch.setattr("sys.argv", ["makeartisatomicfiles", "-output_folder", str(outputfolder), option, value])
     with pytest.raises(SystemExit) as exit_info:
         main()
@@ -8093,7 +8091,7 @@ def test_main_rejects_a_phixs_option_that_is_not_positive(tmp_path, monkeypatch,
     error = capsys.readouterr().err
     assert f"{option} must be a finite number more than 0" in error.splitlines()[-1]
     assert "Traceback" not in error
-    assert (outputfolder / "adata.txt").read_text(encoding="utf-8") == "the output of an earlier run\n"
+    assert not outputfolder.exists()
 
 
 def cli_run_with_stub_writer(
