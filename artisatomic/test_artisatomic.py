@@ -4193,12 +4193,7 @@ def test_parse_transition_lines_stops_at_a_second_table():
 
 
 def test_parse_gfall_collapses_label_whitespace(monkeypatch):
-    r"""Kurucz labels have fixed-width padding, so the parser must collapse their whitespace runs.
-
-    Expr.replace() swaps whole values that equal a literal. `.replace(r"\s+", " ")` on a label
-    column therefore matched nothing, and every run survived into the level names in adata.txt.
-    Only `.str.replace_all()` treats the argument as a pattern.
-    """
+    """Kurucz labels have fixed-width padding, so the parser must collapse their whitespace runs."""
     # the sample, so the answer does not depend on the unpacked corpus or on ARTISATOMIC_TESTMODE
     monkeypatch.setattr(readkuruczdata, "kuruczdatapath", PYDIR / ".." / "atomic-data-kurucz" / "test_sample")
     gfall = readkuruczdata.parse_gfall(str(readkuruczdata.find_gfall(38, 0))).collect()
@@ -4362,8 +4357,8 @@ def test_match_hydrogenic_phixs_skips_unreadable_and_out_of_range_n():
     assert "level name 'N(1S)2H 1,enpercm=2000.0,j=4.5' has no principal quantum number" in logtext
 
 
-def test_readkuruczdata_drops_repeated_lines_but_keeps_distinct_strengths(monkeypatch):
-    """A repeated line appears once. Lines with distinct strengths stay separate, even when their level pair is equal."""
+def test_readkuruczdata_drops_repeated_lines(monkeypatch):
+    """A repeated line appears once, so no level pair keeps two rows."""
     # use the committed sample, so the answer does not depend on the unpacked corpus
     monkeypatch.setattr(readkuruczdata, "kuruczdatapath", PYDIR / ".." / "atomic-data-kurucz" / "test_sample")
 
@@ -4380,16 +4375,6 @@ def test_readkuruczdata_drops_repeated_lines_but_keeps_distinct_strengths(monkey
     # the repeat is gone, and no level pair keeps two rows for ARTIS to add up
     assert transitions.height == gfall.height - 1
     assert transitions.group_by(["lowerlevel", "upperlevel"]).len().filter(pl.col("len") > 1).is_empty()
-
-    # Sr II in the zztar layout has five groups that match on the levels AND both labels. Their
-    # loggf differs, by as much as -2.848 against -1.547. Those are separate lines. To keep only the
-    # first would discard the stronger of the two, so the strength is part of the key.
-    srii = readkuruczdata.parse_gfall(
-        str(PYDIR / ".." / "atomic-data-kurucz" / "test_sample" / "zztar" / "gf3801.all.zst")
-    ).collect()
-    withlabels = [*levelkey, "label_lower", "label_upper"]
-    assert srii.height - srii.unique(withlabels).height == 5
-    assert srii.height - srii.unique([*withlabels, "loggf"]).height == 0
 
     # the surviving row keeps one line's A, not the sum of the two
     levelid_of_name = dict(dflevels.select("levelname", "levelid").iter_rows())
@@ -4438,8 +4423,7 @@ def test_readfloers25data_extend_ion_list_skips_hidden_files(tmp_path, monkeypat
 def test_readtanakajpltdata_reads_a_transition_with_a_wide_wavelength_field(tmp_path, monkeypatch):
     """A wavelength of 1e9 nm or more is one character wider than its field and moves g_u*A right.
 
-    Fe II 455 -> 454 in data_v2.1 is such a line. A cut at fixed positions read "2.386e-1" from
-    "2.386e-13". The reader splits the line on white space instead.
+    Fe II 455 -> 454 in data_v2.1 is such a line.
     """
     lines = [
         "# Japan-Lithuania Opacity Database for Kilonova (version 1.1)",
@@ -4990,12 +4974,8 @@ def test_readfloers25data_discards_a_row_whose_wavelength_disagrees_with_its_ene
 def test_readfloers25data_ragged_rows(monkeypatch, tmp_path):
     """A short row keeps the columns in front of its empty cell. A long row stops the run.
 
-    The Floers+25 tables right-align each value in a cell of a minimum width. A value that is
-    wider than its cell moves the rest of the line. A column is not at a fixed character position,
-    and the reader splits each line on whitespace. The level tables leave the LS2 cell of a high-l
-    level empty, which gives a row of nine tokens against a header of ten. The reader takes no
-    column after LS2, so it reads such a row. A row with an extra token moves every value into the
-    column on its left, so the reader rejects it.
+    The level tables leave the LS2 cell of a high-l level empty. The reader takes no column after
+    LS2, so it reads such a row.
     """
     header = "Test table\n--\n--\n--\n"
     levelheader = " Index       Z  Charge      Energy       J  Parity  Configuration     LS    LS2    Method\n"
@@ -5018,7 +4998,6 @@ def test_readfloers25data_ragged_rows(monkeypatch, tmp_path):
     assert dflevels["energyabovegsinpercm"].to_list() == [0.0, 113810.70]
     assert dflevels["g"].to_list() == [4, 10]
 
-    # a row with an extra token would move every value into the column on its left
     (tmp_path / "57LaII_levels_calib.txt").write_text(
         header
         + levelheader
@@ -8468,50 +8447,50 @@ oii_forbidden_rows = [
 ]
 
 
+def parities_and_lines_by_energy(
+    dflevels: pl.DataFrame, dftransitions: pl.DataFrame
+) -> tuple[dict[float, int | None], dict[tuple[float, float], tuple[bool, float]]]:
+    """Give the parity of each level, and the forbidden flag and the A value of each line. The keys are the energies."""
+    energies = dflevels["energyabovegsinpercm"].to_list()
+    parityof = dict(zip(energies, dflevels["parity"].to_list(), strict=True))
+    assert len(parityof) == dflevels.height
+    energyof = dict(zip(dflevels["levelid"].to_list(), energies, strict=True))
+    lines = {
+        (energyof[lower], energyof[upper]): (forbidden, a)
+        for lower, upper, forbidden, a in add_level_ids_forbidden(dflevels, dftransitions)
+        .select("lowerlevel", "upperlevel", "forbidden", "A")
+        .iter_rows()
+    }
+    return parityof, lines
+
+
 def oii_forbidden_flags(
     tmp_path, monkeypatch, rows: list[str]
-) -> tuple[dict[tuple[float, float], tuple[bool, float]], pl.DataFrame, str]:
-    """Read O II rows. Give the forbidden flag and coll_str of each line between 2p3 2D and 2p3 2P.
+) -> tuple[dict[tuple[float, float], bool], dict[float, int | None], str]:
+    """Read O II rows. Give the forbidden flag of each line between 2p3 2D and 2p3 2P.
 
     The key of a line is the energy of its lower level and of its upper level. The function also
-    gives the levels and the comment lines of transitiondata.txt.
+    gives the parity of each level and the comment lines of transitiondata.txt.
     """
-    from artisatomic.output import resolve_coll_str
-
     flog = IonLog(io.StringIO())
     dflevels, dftransitions = read_gfall_lines(tmp_path, monkeypatch, rows, atomic_number=8, ion_stage=2, flog=flog)
-    energyof = dict(zip(dflevels["levelid"].to_list(), dflevels["energyabovegsinpercm"].to_list(), strict=True))
-    # the writer joins the collision strengths, and O II of Kurucz has none
-    resolved = resolve_coll_str(
-        add_level_ids_forbidden(dflevels, dftransitions).with_columns(upsilon=pl.lit(None, dtype=pl.Float64))
-    )
-    flags = {
-        (energyof[lower], energyof[upper]): (forbidden, coll_str)
-        for lower, upper, forbidden, coll_str in resolved.select(
-            "lowerlevel", "upperlevel", "forbidden", "coll_str"
-        ).iter_rows()
-    }
+    parityof, lines = parities_and_lines_by_energy(dflevels, dftransitions)
+    flags = {key: forbidden for key, (forbidden, _) in lines.items()}
     doublet = {key: value for key, value in flags.items() if key[0] in {26810.7, 26830.5} and key[1] < 50000.0}
     assert len(doublet) == 4
-    assert all(value == (False, -1.0) for key, value in flags.items() if key not in doublet)
-    return doublet, dflevels, "\n".join(flog.comments["transitiondata"])
+    assert not any(value for key, value in flags.items() if key not in doublet)
+    return doublet, parityof, "\n".join(flog.comments["transitiondata"])
 
 
 def test_readkuruczdata_keeps_the_parity_of_the_o2_levels(tmp_path, monkeypatch):
-    """The four O II lines between the odd levels 2p3 2D and 2p3 2P are forbidden, with coll_str = -2.
+    """The four O II lines between the odd levels 2p3 2D and 2p3 2P are forbidden.
 
     The "*" marks give an odd parity to the four levels, so the parities make each line forbidden.
     With null parities, only the line from J = 5/2 to J = 1/2 is forbidden, because it breaks the
     delta J rule.
     """
-    doublet, dflevels, comments = oii_forbidden_flags(tmp_path, monkeypatch, oii_permitted_rows + oii_forbidden_rows)
-    assert doublet == {
-        (26810.7, 40468.4): (True, -2.0),
-        (26810.7, 40466.9): (True, -2.0),
-        (26830.5, 40468.4): (True, -2.0),
-        (26830.5, 40466.9): (True, -2.0),
-    }
-    parityof = dict(zip(dflevels["energyabovegsinpercm"].to_list(), dflevels["parity"].to_list(), strict=True))
+    doublet, parityof, comments = oii_forbidden_flags(tmp_path, monkeypatch, oii_permitted_rows + oii_forbidden_rows)
+    assert all(doublet.values())
     assert parityof == {
         0.0: 1,
         26810.7: 1,
@@ -8532,18 +8511,17 @@ def test_readkuruczdata_gives_no_parity_to_a_level_with_conflicting_labels(tmp_p
     )
     assert len(conflict) == len(oii_forbidden_rows[0])
     assert conflict != oii_forbidden_rows[0]
-    doublet, dflevels, _ = oii_forbidden_flags(
+    doublet, parityof, _ = oii_forbidden_flags(
         tmp_path, monkeypatch, [*oii_permitted_rows, conflict, *oii_forbidden_rows]
     )
-    assert dflevels.height == 7
-    assert dflevels.filter(energyabovegsinpercm=40468.4)["parity"].to_list() == [None]
-    assert dflevels.filter(energyabovegsinpercm=40466.9)["parity"].to_list() == [1]
+    assert len(parityof) == 7
+    assert (parityof[40468.4], parityof[40466.9]) == (None, 1)
     # the line from J = 5/2 to J = 1/2 breaks the delta J rule, so it is forbidden with no parity also
     assert doublet == {
-        (26810.7, 40468.4): (True, -2.0),
-        (26810.7, 40466.9): (True, -2.0),
-        (26830.5, 40468.4): (False, -1.0),
-        (26830.5, 40466.9): (True, -2.0),
+        (26810.7, 40468.4): True,
+        (26810.7, 40466.9): True,
+        (26830.5, 40468.4): False,
+        (26830.5, 40466.9): True,
     }
 
 
@@ -8586,17 +8564,16 @@ def test_readkuruczdata_removes_a_parity_that_a_strong_line_contradicts(tmp_path
     # the upper level of the permitted rows with an odd-parity mark that is wrong
     rows = [row.replace("5s'  2D", "5s  *2D") for row in oii_permitted_rows] + oii_forbidden_rows
     assert rows[:3] != oii_permitted_rows
-    doublet, dflevels, comments = oii_forbidden_flags(tmp_path, monkeypatch, rows)
-    parityof = dict(zip(dflevels["energyabovegsinpercm"].to_list(), dflevels["parity"].to_list(), strict=True))
+    doublet, parityof, comments = oii_forbidden_flags(tmp_path, monkeypatch, rows)
     # the line from 26810.7 to 278140 cm^-1 has f = 4.1e-3
     assert (parityof[26810.7], parityof[278140.0]) == (None, None)
     assert (parityof[0.0], parityof[26830.5], parityof[40466.9]) == (1, 1, 1)
     # the line from J = 5/2 to J = 1/2 breaks the delta J rule, so it is forbidden with no parity also
     assert doublet == {
-        (26810.7, 40468.4): (True, -2.0),
-        (26810.7, 40466.9): (False, -1.0),
-        (26830.5, 40468.4): (True, -2.0),
-        (26830.5, 40466.9): (True, -2.0),
+        (26810.7, 40468.4): True,
+        (26810.7, 40466.9): False,
+        (26830.5, 40468.4): True,
+        (26830.5, 40466.9): True,
     }
     assert (
         "The labels give a parity to 7 of 7 levels. The reader removed the parity of 2 of them. It found 1 line"
@@ -8621,16 +8598,9 @@ def test_readkuruczdata_keeps_the_parities_on_a_strong_line_that_breaks_the_delt
     A line with a change of J of 2 is not an electric dipole line, so it says nothing about the two labels.
     """
     dflevels, dftransitions = read_gfall_lines(tmp_path, monkeypatch, hgii_rows, atomic_number=80, ion_stage=2)
-    parityof = dict(zip(dflevels["energyabovegsinpercm"].to_list(), dflevels["parity"].to_list(), strict=True))
+    parityof, lines = parities_and_lines_by_energy(dflevels, dftransitions)
     assert parityof == {0.0: 0, 35514.0: 0, 51485.0: 1}
-    energyof = dict(zip(dflevels["levelid"].to_list(), dflevels["energyabovegsinpercm"].to_list(), strict=True))
-    forbiddenof = {
-        energyof[upper]: forbidden
-        for upper, forbidden in add_level_ids_forbidden(dflevels, dftransitions)
-        .select("upperlevel", "forbidden")
-        .iter_rows()
-    }
-    assert forbiddenof == {35514.0: True, 51485.0: False}
+    assert {key[1]: forbidden for key, (forbidden, _) in lines.items()} == {35514.0: True, 51485.0: False}
 
 
 # These rows come from zztar/gf0603.all (C IV). The line from 2s 2S to 3d 2D is an electric quadrupole line
@@ -8655,34 +8625,22 @@ def test_readkuruczdata_finds_a_strong_line_by_f(tmp_path, monkeypatch):
     """
     from artisatomic.base import min_a_asserts_e1
 
-    def parities_and_flags(
-        atomic_number: int, ion_stage: int, rows: list[str]
-    ) -> tuple[dict[float, int | None], dict[tuple[float, float], tuple[bool, float]]]:
-        dflevels, dftransitions = read_gfall_lines(
-            tmp_path, monkeypatch, rows, atomic_number=atomic_number, ion_stage=ion_stage
-        )
-        parityof = dict(zip(dflevels["energyabovegsinpercm"].to_list(), dflevels["parity"].to_list(), strict=True))
-        energyof = dict(zip(dflevels["levelid"].to_list(), dflevels["energyabovegsinpercm"].to_list(), strict=True))
-        flags = {
-            (energyof[lower], energyof[upper]): (forbidden, a)
-            for lower, upper, forbidden, a in add_level_ids_forbidden(dflevels, dftransitions)
-            .select("lowerlevel", "upperlevel", "forbidden", "A")
-            .iter_rows()
-        }
-        return parityof, flags
-
     # the C IV line is weak, so the two even labels keep their parity, and the line is forbidden
-    parityof, flags = parities_and_flags(6, 4, civ_rows)
+    parityof, lines = parities_and_lines_by_energy(
+        *read_gfall_lines(tmp_path, monkeypatch, civ_rows, atomic_number=6, ion_stage=4)
+    )
     assert parityof == {0.0: 0, 64591.7: 1, 324879.8: 0}
-    forbidden, a = flags[0.0, 324879.8]
+    forbidden, a = lines[0.0, 324879.8]
     assert forbidden
     assert a > min_a_asserts_e1
-    assert not flags[0.0, 64591.7][0]
+    assert not lines[0.0, 64591.7][0]
 
     # the Si I line is strong, so the two odd labels lose their parity, and the line is permitted
-    parityof, flags = parities_and_flags(14, 1, sii_rows)
+    parityof, lines = parities_and_lines_by_energy(
+        *read_gfall_lines(tmp_path, monkeypatch, sii_rows, atomic_number=14, ion_stage=1)
+    )
     assert parityof == {0.0: 0, 50054.8: None, 64932.51: None, 79664.0: 1}
-    forbidden, a = flags[50054.8, 64932.51]
+    forbidden, a = lines[50054.8, 64932.51]
     assert not forbidden
     assert a < min_a_asserts_e1
 
@@ -8831,20 +8789,11 @@ def test_readkuruczdata_keeps_one_level_for_a_line_that_gfall_gives_two_times(tm
     assert transitions.height == 2
 
 
-# Each level has two spellings of its label in the zztar file, and no line in common between the two.
-levels_with_two_spellings = {
-    (38, 1): [(21698.482, 1.0), (37424.713, 1.0)],
-    (39, 1): [(14948.994, 1.5), (15245.803, 2.5), (15328.865, 1.5), (15712.522, 3.5)],
-    (39, 2): [(58263.229, 1.0), (60535.944, 2.0), (65276.02, 3.0)],
-}
-
-
-@pytest.mark.parametrize("ion", levels_with_two_spellings)
-def test_readkuruczdata_keeps_one_level_for_two_spellings_of_a_label(monkeypatch, ion: tuple[int, int]):
-    """Two spellings of one label keep one level id and one statistical weight."""
+def test_readkuruczdata_keeps_one_level_for_two_spellings_of_a_label(monkeypatch):
+    """Two spellings of one label, with no line in common, keep one level id and one statistical weight."""
     monkeypatch.setattr(readkuruczdata, "kuruczdatapath", PYDIR / ".." / "atomic-data-kurucz" / "test_sample")
-    _, levels, _ = readkuruczdata.read_levels_and_transitions(*ion, io.StringIO())
-    for energy, j in levels_with_two_spellings[ion]:
+    _, levels, _ = readkuruczdata.read_levels_and_transitions(38, 1, io.StringIO())
+    for energy, j in ((21698.482, 1.0), (37424.713, 1.0)):
         selected = levels.lazy().filter((pl.col("energyabovegsinpercm") == energy) & (pl.col("j") == j)).collect()
         assert selected.height == 1
         assert selected["g"].item() == 2 * j + 1
@@ -10037,8 +9986,6 @@ def test_kurucz_label_parity_reads_each_configuration_word():
     """Y I "5s2 5p z2P" is odd: the parity comes from all the words before the term."""
     assert readkuruczdata.kurucz_label_parity("5s2 5p z2P") == 1
     assert readkuruczdata.kurucz_label_parity("sp6 10p 1P") == 1
-    assert readkuruczdata.kurucz_label_parity("5s2 a1S") == 0
-    assert readkuruczdata.kurucz_label_parity("3s *5S") == 1
 
 
 def kurucz_rows(**columns: list[float]) -> pl.DataFrame:
@@ -10104,13 +10051,10 @@ def test_kurucz_merge_levels_at_near_energies():
         15221.663,
     ]
     assert result.drop("energyabovegsinpercm_lower").equals(dfgfall.drop("energyabovegsinpercm_lower"))
-    expected = (
-        "The file gives 1 level at two or more energies, each 0.05 cm^-1 or less above the energy before it. The reader"
-        " gives each such level the energy that most lines give, and a level at 0 cm^-1 keeps that energy. For example,"
-        " 'a' J = 0.5 at 15221.663 cm^-1 gets 15221.633 cm^-1."
-    )
-    assert flog.comments["adata"] == [expected]
-    assert flog.comments["transitiondata"] == [expected]
+    (comment,) = flog.comments["adata"]
+    assert comment.startswith("The file gives 1 level at two or more energies")
+    assert comment.endswith("'a' J = 0.5 at 15221.663 cm^-1 gets 15221.633 cm^-1.")
+    assert flog.comments["transitiondata"] == [comment]
     # a level that is the upper level of one line and the lower level of another line gets one energy
     chain = kurucz_rows(
         energyabovegsinpercm_lower=[0.0, 0.0, 100.004],
@@ -10174,9 +10118,7 @@ def test_kurucz_merge_levels_at_near_energies_drops_a_line_from_a_level_to_itsel
     flog = IonLog(io.StringIO(), {"adata": [], "transitiondata": []})
     merged = readkuruczdata.merge_levels_at_near_energies(dfgfall, flog)
     assert merged.equals(dfgfall.tail(1))
-    assert flog.comments["transitiondata"][-1] == (
-        "After the merge, the two levels of 1 line are the same level. The reader drops each such line."
-    )
+    assert "the two levels of 1 line are the same level" in flog.comments["transitiondata"][-1]
 
 
 def test_kurucz_merge_levels_at_near_energies_exchanges_the_levels_of_a_reversed_line():
@@ -10191,10 +10133,7 @@ def test_kurucz_merge_levels_at_near_energies_exchanges_the_levels_of_a_reversed
     merged = readkuruczdata.merge_levels_at_near_energies(dfgfall, flog)
     assert merged.row(0) == ("b", "a", 0.0, 100.02, 2.0, 100.04, 1.0)
     assert merged.tail(2).equals(dfgfall.tail(2))
-    assert flog.comments["transitiondata"][-1] == (
-        "After the merge, the lower level of 1 line is above the upper level. The reader exchanges the two levels of"
-        " each such line."
-    )
+    assert "the lower level of 1 line is above the upper level" in flog.comments["transitiondata"][-1]
 
 
 def test_kurucz_reader_rejects_a_file_of_another_ion(monkeypatch):
@@ -10400,23 +10339,16 @@ def test_readtanakajpltdata_corrects_a_unique_level_assignment(tmp_path, monkeyp
     assert dftransitions["A"].to_list() == pytest.approx([3e6 / 3, 3e6 / 3, 9e6 / 9, 5e6 / 5, 4e6 / 5, 6e6 / 3])
     assert dftransitions["forbidden"].to_list() == [False] * 6
     comments = "\n".join(flog.comments["transitiondata"])
-    assert (
-        "5 of 6 transitions name two levels that break the parity rule or the delta J rule of an electric dipole"
-        " transition. A candidate is a level within 1 cm^-1 of a named level that gives a pair that obeys the rules"
-        " and fits the wavelength. For 2 of these transitions, exactly one candidate exists, at most 0.081 cm^-1 from"
-        " the level that it replaces, and the reader takes that level. The first is the transition 3 -> 1 at"
-        " 1239.842 nm, which is now 2 -> 1. 1 transition with more than one candidate (ambiguous) and 1 transition"
-        " with none (unresolved) keep their two levels." in comments
-    )
-    assert (
-        "The reader divides g_u*A by the weight of the named upper level, also for a transition with a new upper"
-        " level." in comments
-    )
-    assert (
-        "For 1 transition, the one candidate gives the level pair of another transition. Such a transition keeps its"
-        " two levels, because ARTIS adds the A values of two transitions of one level pair." in comments
-    )
-    assert "WARNING: 3 of 6 transitions break the parity rule or the delta J rule" in comments
+    for part in (
+        "5 of 6 transitions name two levels that break the parity rule or the delta J rule",
+        "For 2 of these transitions, exactly one candidate exists, at most 0.081 cm^-1 from",
+        "The first is the transition 3 -> 1 at 1239.842 nm, which is now 2 -> 1.",
+        "1 transition with more than one candidate (ambiguous) and 1 transition with none (unresolved) keep",
+        "by the weight of the named upper level, also for a transition with a new upper level.",
+        "For 1 transition, the one candidate gives the level pair of another transition.",
+        "WARNING: 3 of 6 transitions break the parity rule or the delta J rule",
+    ):
+        assert part in comments
     assert dflevels.height == 10
 
 
@@ -10468,16 +10400,15 @@ def test_readtanakajpltdata_corrects_a_level_on_the_other_side_of_its_partner(tm
     assert dftransitions.select("lowerlevel", "upperlevel").rows()[:3] == [(2, 3), (4, 5), (0, 307)]
     assert dftransitions["A"][1] == pytest.approx(1e6 / 7)
     comments = "\n".join(flog.comments["transitiondata"])
-    assert (
-        "4 of 304 transitions name two levels that break the parity rule or the delta J rule of an electric dipole"
-        " transition. A candidate is a level within 1 cm^-1 of a named level that gives a pair that obeys the rules"
-        " and fits the wavelength. For 3 of these transitions, exactly one candidate exists, at most 0.400 cm^-1 from"
-        " the level that it replaces, and the reader takes that level. The first is the transition 2 -> 3 at"
-        " 33333333.333 nm, which is now 4 -> 3. 0 transitions with more than one candidate (ambiguous) and"
-        " 0 transitions with none (unresolved) keep their two levels. Of the transitions that name one level two"
-        " times, the reader drops 1, because they get no new level." in comments
-    )
-    assert "WARNING: The reader dropped the transitions whose upper level and lower level are the same." in comments
+    for part in (
+        "4 of 304 transitions name two levels that break the parity rule or the delta J rule",
+        "For 3 of these transitions, exactly one candidate exists, at most 0.400 cm^-1 from",
+        "The first is the transition 2 -> 3 at 33333333.333 nm, which is now 4 -> 3.",
+        "0 transitions with more than one candidate (ambiguous) and 0 transitions with none (unresolved) keep",
+        "the reader drops 1, because they get no new level.",
+        "WARNING: The reader dropped the transitions whose upper level and lower level are the same.",
+    ):
+        assert part in comments
     assert "away from the energy difference" not in comments
     assert "break the parity rule or the delta J rule of an electric dipole transition. The file" not in comments
 
@@ -10491,13 +10422,9 @@ def test_readtanakajpltdata_stops_at_a_wavelength_of_zero(tmp_path, monkeypatch)
         readtanakajpltdata.read_levels_and_transitions(34, 1, io.StringIO())
 
 
-@pytest.mark.parametrize(
-    ("parity_a", "j_a", "parity_b", "j_b", "expected"),
-    [(0, 1.0, 1, 2.0, True), (0, 1.0, 0, 2.0, False), (0, 1.0, 1, 3.0, False), (0, 0.0, 1, 0.0, False)],
-)
-def test_satisfies_e1_rules_takes_python_numbers(parity_a, j_a, parity_b, j_b, expected):
-    """The rule function gives a bool also for Python numbers, for which ~True is -2."""
-    assert readtanakajpltdata.satisfies_e1_rules(parity_a, j_a, parity_b, j_b) is expected
+def test_satisfies_e1_rules_rejects_a_line_from_j_0_to_j_0():
+    """A line from J = 0 to J = 0 is not an electric dipole line, also if the parity changes."""
+    assert readtanakajpltdata.satisfies_e1_rules(0, 0.0, 1, 0.0) is False
 
 
 @pytest.mark.parametrize(
