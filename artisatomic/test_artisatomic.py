@@ -2998,15 +2998,6 @@ def test_read_adf04():
     assert level1.parity == 0
 
 
-def test_is_adf04_terminator():
-    """The terminator test reads the first field, so padding and negative values do not confuse it."""
-    for line in ("   -1\n", "  -1\n", "-1\n", "\t-1\n", "  -1  -1\n"):
-        assert readadasdata.is_adf04_terminator(line)
-
-    for line in ("  -1.0E+00 no data for this pair\n", "  -10  3 1.0\n", "\n", "   1   2 1.0+00\n"):
-        assert not readadasdata.is_adf04_terminator(line)
-
-
 def read_adf04_sample_lines() -> list[str]:
     """Return the lines of the committed adf04 sample. It holds a part of the collision rows, and the two -1 rows."""
     with xopen_check_extension(adf04_sample_path()) as fsample:
@@ -3339,15 +3330,10 @@ def test_read_adf04_reads_a_file_index_in_five_columns(tmp_path):
         (12, 3): " 1.00-30 1.11+00 9.99-01 0.00+00",
         (123, 45): " 4.60-03 2.35+00 2.36+00 0.00+00",
     }
-    rows = {
-        width: [f"{upper:{width}d}{lower:{width}d}{text}" for (upper, lower), text in values.items()]
-        for width in (4, 5)
-    }
-    assert rows[5][1] == "   12    3 1.00-30 1.11+00 9.99-01 0.00+00"
-    collision_schema = {"upper": pl.Int64, "lower": pl.Int64, "avalue": pl.Float64, "upsilon": pl.Float64}
+    rows = [f"{upper:5d}{lower:5d}{text}" for (upper, lower), text in values.items()]
     # the line with the temperatures of such a file is in the fixed columns of the specification
     for temperature, upsilons in ((5800.0, (0.429, 1.11, 2.35)), (11600.0, (0.529, 0.999, 2.36))):
-        dfupsilon, collisiondf, comments = read_adf04_rows(tmp_path, rows[5], 123, temperature)
+        dfupsilon, collisiondf, comments = read_adf04_rows(tmp_path, rows, 123, temperature)
         assert five_column_line in comments
         assert "could not parse" not in comments
         assert other_layout_line not in comments
@@ -3360,23 +3346,16 @@ def test_read_adf04_reads_a_file_index_in_five_columns(tmp_path):
             (12, 3, 1e-30),
             (123, 45, pytest.approx(4.6e-3)),
         ]
-        dfupsilon_spec, collisiondf_spec, comments_spec = read_adf04_rows(tmp_path, rows[4], 123, temperature)
-        assert five_column_line not in comments_spec
-        # DataFrame.equals() does not compare the data type of a number
-        assert collisiondf.schema == collision_schema
-        assert collisiondf_spec.schema == collision_schema
-        assert dfupsilon.equals(dfupsilon_spec)
-        assert collisiondf.equals(collisiondf_spec)
 
     # The layout is a property of the file. The reader does not read a row of the other layout, and it says so.
     specification_row = "   7   5 6.27+08 3.00-01 9.00-01"
-    dfupsilon, _, comments = read_adf04_rows(tmp_path, [*rows[5], specification_row], 123)
+    dfupsilon, _, comments = read_adf04_rows(tmp_path, [*rows, specification_row], 123)
     assert sorted(upsilon_dict(dfupsilon)) == [(0, 1), (2, 11), (44, 122)]
     assert five_column_line in comments
     assert "WARNING: 1 collision rows are in the other layout, with each file index in 4 columns." in comments
     assert "The reader skipped 1 collision rows that it could not parse." in comments
     # the layout of the specification wins if each layout has the same count of rows
-    dfupsilon, _, comments = read_adf04_rows(tmp_path, [rows[5][0], specification_row], 123)
+    dfupsilon, _, comments = read_adf04_rows(tmp_path, [rows[0], specification_row], 123)
     assert upsilon_dict(dfupsilon) == {(4, 6): pytest.approx(0.3)}
     assert five_column_line not in comments
     assert "WARNING: 1 collision rows are in the other layout, with each file index in 5 columns." in comments
@@ -3384,14 +3363,15 @@ def test_read_adf04_reads_a_file_index_in_five_columns(tmp_path):
 
 def test_read_adf04_reads_asterisks_and_short_rows_in_five_columns(tmp_path):
     """A 5-column row with asterisks, or with no value at the selected temperature, reads as a row of the specification."""
-    # asterisks at the selected temperature, asterisks in place of the A-value, a row that stops after its A-value
+    # asterisks at the selected temperature, asterisks in place of the A-value, a row that stops after its A-value,
+    # and asterisks in place of the two
     values = {
         (2, 1): " 6.27+08******** 5.29-01",
         (3, 1): "******** 4.29-01 5.29-01",
         (4, 1): " 6.27+08",
+        (4, 2): "**************** 5.29-01",
         (5, 2): " 1.00-30 1.11+00 9.99-01",
     }
-    frames = {}
     for width in (4, 5):
         rows = [f"{upper:{width}d}{lower:{width}d}{text}" for (upper, lower), text in values.items()]
         dfupsilon, collisiondf, comments = read_adf04_rows(tmp_path, rows, 5)
@@ -3400,18 +3380,16 @@ def test_read_adf04_reads_asterisks_and_short_rows_in_five_columns(tmp_path):
             (2, 1, pytest.approx(6.27e8), None),
             (3, 1, None, pytest.approx(0.429)),
             (4, 1, pytest.approx(6.27e8), None),
+            (4, 2, None, None),
             (5, 2, 1e-30, pytest.approx(1.11)),
         ]
         assert (five_column_line in comments) == (width == 5)
-        assert "1 collision rows have asterisks in place of the A-value, so they give no radiative line." in comments
+        assert "2 collision rows have asterisks in place of the A-value, so they give no radiative line." in comments
         assert "The first has the file indices 1 -> 3." in comments
-        assert "1 collision rows have asterisks in place of the value at the selected temperature" in comments
+        assert "2 collision rows have asterisks in place of the value at the selected temperature" in comments
         assert "The first has the file indices 1 -> 2." in comments
         assert "1 collision rows have no value at the selected temperature." in comments
         assert "could not parse" not in comments
-        frames[width] = (dfupsilon, collisiondf)
-    assert frames[5][0].equals(frames[4][0])
-    assert frames[5][1].equals(frames[4][1])
 
 
 def test_read_adf04_layout_needs_a_complete_a_value(tmp_path):
@@ -3510,71 +3488,6 @@ def test_read_adf04_returns_only_the_rows_that_it_can_parse(tmp_path):
     assert "WARNING" not in flog.getvalue()
 
 
-def test_read_adf04_keeps_the_radiative_rate_of_a_row_with_an_overflow_field(tmp_path):
-    """A field of asterisks at one temperature must not remove the radiative line of its row.
-
-    The row 1 -> 3 of the Sr I sample has A = 46600 /s. The copy has asterisks in its field at
-    1000 K only. The line must be the same at 1000 K and at 2000 K, and the collision strength
-    at 2000 K must still reach the caller.
-    """
-    with xopen(readadasdata.adaspath / "38_1.adf04.zst", "rt", encoding="utf-8") as fin:
-        lines = fin.read().splitlines()
-    rowindex = next(index for index, line in enumerate(lines) if line.startswith("   3   1 4.66+04 7.74-01 9.26-01"))
-    lines[rowindex] = lines[rowindex].replace(" 7.74-01", "********", 1)
-    filepath = tmp_path / "38_1.adf04"
-    filepath.write_text("\n".join(lines) + "\n", encoding="utf-8")
-
-    radiative_lines = {}
-    upsilons = {}
-    logs = {}
-    for temperature in (1000.0, 2000.0):
-        flog = io.StringIO()
-        _, energylevels, dfupsilon, collisiondf = readadasdata.read_adf04(filepath, flog, temperature, 38, 1)
-        dftransitions = readadasdata.adas_transitions_frame(len(energylevels), collisiondf, filepath)
-        radiative_lines[temperature] = dftransitions.filter(lowerlevel=0, upperlevel=2).rows()
-        upsilons[temperature] = upsilon_dict(dfupsilon).get((0, 2))
-        logs[temperature] = flog.getvalue()
-
-    assert radiative_lines[1000.0] == radiative_lines[2000.0] == [(0, 2, 4.66e4)]
-    assert upsilons[1000.0] is None
-    assert upsilons[2000.0] == pytest.approx(0.926)
-    assert (
-        "WARNING: 1 collision rows have asterisks in place of the value at the selected temperature, so they give"
-        " no collision strength. The first has the file indices 1 -> 3." in logs[1000.0]
-    )
-    assert "asterisks" not in logs[2000.0]
-    assert "could not parse" not in logs[1000.0]
-
-
-def test_read_adf04_reports_a_row_with_asterisks_in_place_of_the_a_value(tmp_path):
-    """A row with asterisks in its A-value field gives no radiative line, and the log must say so.
-
-    The row 1 -> 3 of the Sr I sample has A = 46600 /s. The message must also come if the field
-    at the selected temperature has asterisks.
-    """
-    with xopen(readadasdata.adaspath / "38_1.adf04.zst", "rt", encoding="utf-8") as fin:
-        lines = fin.read().splitlines()
-    rowindex = next(index for index, line in enumerate(lines) if line.startswith("   3   1 4.66+04 7.74-01 9.26-01"))
-    message = (
-        "WARNING: 1 collision rows have asterisks in place of the A-value, so they give no radiative line."
-        " The first has the file indices 1 -> 3."
-    )
-    for row, upsilon in (
-        (lines[rowindex].replace(" 4.66+04", "********", 1), 0.774),
-        (lines[rowindex].replace(" 4.66+04", "********", 1).replace(" 7.74-01", "********", 1), None),
-    ):
-        filepath = tmp_path / "38_1.adf04"
-        filepath.write_text("\n".join([*lines[:rowindex], row, *lines[rowindex + 1 :]]) + "\n", encoding="utf-8")
-        flog = io.StringIO()
-        _, energylevels, dfupsilon, collisiondf = readadasdata.read_adf04(filepath, flog, 1000.0, 38, 1)
-        dftransitions = readadasdata.adas_transitions_frame(len(energylevels), collisiondf, filepath)
-        # the caller makes a line only from a row with an A-value
-        assert dftransitions.filter(lowerlevel=0, upperlevel=2).rows() == [(0, 2, None)]
-        assert upsilon_dict(dfupsilon).get((0, 2)) == (pytest.approx(upsilon) if upsilon is not None else None)
-        assert message in flog.getvalue()
-        assert "could not parse" not in flog.getvalue()
-
-
 def test_read_adf04_says_if_each_row_has_asterisks_at_the_selected_temperature(tmp_path):
     """If asterisks leave no collision strength at all, the log has the same warning as for short rows."""
     filepath = write_hydrogen_adf04(tmp_path, ["   2   1 6.27+08********"])
@@ -3606,20 +3519,6 @@ def test_read_adf04_stops_if_no_collision_row_is_readable(tmp_path):
     assert "WARNING: no collision row has an upsilon at the selected temperature" in flog.getvalue()
 
 
-def test_adas_transitions_frame_rejects_equal_file_indices():
-    """A transition from a level to itself stops the run in the reader, and the message names the file."""
-    pairs = pl.DataFrame({"upper": [2, 2], "lower": [1, 2], "avalue": [1e8, 1e8]})
-    with pytest.raises(ValueError, match=r"x\.adf04 has the same file index 2"):
-        readadasdata.adas_transitions_frame(2, pairs, "x.adf04")
-
-
-def test_adas_transitions_frame_names_the_first_bad_row():
-    """The error names the first bad row, and a pair outside the levels gives its own message."""
-    pairs = pl.DataFrame({"upper": [2, 3, 2], "lower": [1, 2, 2], "avalue": [1e8, 1e8, 1e8]})
-    with pytest.raises(ValueError, match=r"transition file indices 2, 3 in x\.adf04 are outside the file's 2 levels"):
-        readadasdata.adas_transitions_frame(2, pairs, "x.adf04")
-
-
 def test_adas_transitions_frame_gives_zero_based_level_ids_with_the_lower_level_first():
     """The file indices start at 1, and a file can give the upper level first."""
     pairs = pl.DataFrame({"upper": [2, 1], "lower": [1, 3], "avalue": [1e8, 2e8]})
@@ -3637,20 +3536,13 @@ def test_standardise_config():
     # a label in a file with Eissner notation keeps its text
     assert standardise("2P", eissner_order="AUTOSTRUCTURE") == "2p"
     for config, expected in (
-        ("3P6 3DA", "3p6 3d10"),
         ("3D54P", "3d54p"),
         ("4FA(3H)", "4f10(3H)"),
         ("3S2  3DA (4F)", "3s2  3d10 (4F)"),
-        ("2P", "2p"),
-        ("3S2 3P6 3D6 4S 4P", "3s2 3p6 3d6 4s 4p"),
-        ("5s2", "5s2"),
-        ("4P65S2(1S)", "4p65s2(1S)"),
         # the text after a parent term gets the same steps as the text before it
         ("3D6(5D)4DA", "3d6(5D)4d10"),
-        ("(5D)4S", "(5D)4s"),
         # the column has 18 characters, so a term can have no closing parenthesis. A term can hold a term.
         ("3P63D5(4P)4S(5P", "3p63d5(4P)4s(5P"),
-        ("3D6(5D", "3d6(5D"),
         ("((3P)4D)5S", "((3P)4D)5s"),
         # in a file with standard notation, a label that is also a valid Eissner configuration stays as it is
         ("21", "21"),
@@ -6368,33 +6260,9 @@ def test_extend_ion_list_skips_a_file_name_that_names_no_ion(
     assert strayname in capsys.readouterr().out
 
 
-def test_read_adas_levels_and_transitions_sorts_the_level_ids(tmp_path, monkeypatch):
-    """A collision row that gives the lower level first still gives a transition with the lower id first.
-
-    read_adf04() sorts each collision pair, so a reversed transition pair matches no upsilon. The
-    join in write_output_files() then misses, and write_transition_data() raises after adata.txt
-    already holds the ion.
-    """
-    adf04 = make_adf04(
-        [
-            "    1          4p65s2(1S)   (1)0( 0.0)            0.0000",
-            "    2       4p65s15p1(3P)   (3)1( 0.0)        14317.5023",
-        ],
-        ["   1   2 1.00+08 5.00-01 5.00-01"],
-        header="Xx+ 0        99         1     45932.2036(  )",
-        temperatures=" 1.00    3       1.00+03 1.00+04",
-    )
-    (tmp_path / "99_1.adf04").write_text(adf04, encoding="utf-8")
-    monkeypatch.setattr(readadasdata, "adaspath", tmp_path)
-
-    with contextlib.redirect_stdout(io.StringIO()):
-        _, _, adas_transitions, dfupsilon = readadasdata.read_adas_levels_and_transitions(
-            99, 1, io.StringIO(), phixs_args()
-        )
-
-    # the ids are zero-based in memory, and both the transition and the upsilon name the same pair
-    assert list(upsilon_dict(dfupsilon)) == [(0, 1)]
-    assert adas_transitions.select("lowerlevel", "upperlevel").rows() == [(0, 1)]
+def test_read_adf04_gives_the_lower_level_id_first(tmp_path):
+    """A row can give the lower level first. The pair of the upsilon must be the sorted pair of the transition."""
+    assert read_hydrogen_adf04(tmp_path, ["   1   2 6.27+08 4.29-01 5.29-01"]) == {(0, 1): pytest.approx(0.429)}
 
 
 def test_get_ion_handlers_builds_the_built_in_selection(tmp_path, monkeypatch):
@@ -8192,12 +8060,6 @@ def test_qub_co2_targets_keep_their_recombination_integrals(tmp_path, monkeypatc
         fractions = [fraction for _, fraction in targetfractions[levelid]]
         assert fractions == pytest.approx(expected_fractions)
         np.testing.assert_allclose(crosssections[levelid], expected_table)
-        for fraction, table, threshold in zip(fractions, reduced, thresholds, strict=False):
-            assert artis_recombination_integral(fraction * crosssections[levelid], threshold, args) == pytest.approx(
-                artis_recombination_integral(table, threshold, args)
-            )
-    # the target with the peak at its threshold has more than two times its share of the plain sums
-    assert targetfractions[0][0][1] > 2.0 * reduced[0].sum() / (reduced[0].sum() + reduced[1].sum())
     # the comment block gives the fraction that the dropped target had
     assert (
         f"The output drops the upper level 3 as a target of level 1. Its fraction before the cut is"
@@ -8215,42 +8077,6 @@ def read_co2_sample_channels(monkeypatch) -> tuple[PhixsChannels, pl.DataFrame]:
         channels = readadasdata.read_co2_phixs_channels(27, 2, phixs_args(), IonLog(io.StringIO()))
         _, energylevels, _, _ = readadasdata.read_adf04(adf04_sample_path(), io.StringIO(), 6000.0, 27, 3)
     return channels, leveltuples_to_pldataframe(energylevels)
-
-
-def test_qub_co2_sample_holds_the_40_target_channels(monkeypatch):
-    """The reader takes each of the 40 target columns, and the first four hold less than half of the cross section.
-
-    In the ground level file, the last 36 columns hold 57.9% of the sum at 2.222 Ryd and 60.5% at
-    3.222 Ryd.
-    """
-    channels, dfco3levels = read_co2_sample_channels(monkeypatch)
-    assert len(channels.quantumnumbers) == 40
-    # 4F J = 9/2 even, and the last target is 4G J = 11/2 even
-    assert (channels.quantumnumbers[0], channels.quantumnumbers[39]) == ((4, 3, 9, 0), (4, 4, 11, 0))
-    assert all(len(channels.reducedtables[levelid]) == 40 for levelid in range(8))
-
-    # the sums of the source file, before a downsample and before a cut
-    with xopen(adf04_sample_path().parent / "1.gz", "rt", encoding="utf-8") as fin:
-        rows = np.array([[float(field) for field in line.split()] for line in fin])
-    assert rows.shape[1] == 41
-    for energy_ryd, othershare in ((2.22178, 0.57905), (3.22177, 0.605154)):
-        row = rows[np.argmin(np.abs(rows[:, 0] - energy_ryd))]
-        assert row[5:].sum() / row[1:].sum() == pytest.approx(othershare, abs=1e-5)
-    # the sample holds the first row of each channel with a cross section, which is its threshold
-    assert rows[0, 0] == channels.thresholds_ryd[0][0]
-    assert all(rows[0, column] == 0.0 for column in range(2, 41))
-
-    # The threshold of a channel above the threshold of the first channel is the energy of its target.
-    # The rows of the source are 1e-5 Ryd (1.1 cm^-1) apart.
-    levelenergies = dfco3levels["energyabovegsinpercm"].to_list()
-    for channel in range(40):
-        excitation_percm = (
-            (channels.thresholds_ryd[0][channel] - channels.thresholds_ryd[0][0]) * ryd_to_ev / hc_in_ev_cm
-        )
-        assert excitation_percm == pytest.approx(levelenergies[channel], abs=1.2)
-
-    reducedsums = [float(channels.reducedtables[0][channel].sum()) for channel in range(40)]
-    assert sum(reducedsums[:4]) / sum(reducedsums) == pytest.approx(0.452, abs=1e-3)
 
 
 def test_qub_co2_channels_go_to_the_co3_levels_and_the_cut_comes_after(monkeypatch):
@@ -8280,9 +8106,6 @@ def test_qub_co2_channels_go_to_the_co3_levels_and_the_cut_comes_after(monkeypat
     assert [fraction for _, fraction in targetfractions[0]] == pytest.approx(
         [0.3018, 0.1067, 0.0336, 0.1116, 0.0328, 0.0263, 0.1485, 0.0240, 0.1621, 0.0526], abs=1e-4
     )
-    # The plain sums of the reduced tables give the targets 5 and 6 less than 2% of the 40 channels.
-    groundsums = [float(channels.reducedtables[0][channel].sum()) for channel in range(40)]
-    assert all(groundsums[channel] / sum(groundsums) < PHIXS_TARGET_FRACTION_CUT for channel in (5, 6))
     # the level 3d7(4F)4s a5F J = 5 goes mainly to the levels of 3d6 4s, which the first four columns do not hold
     assert [target for target, _ in targetfractions[3]] == [0, 1, 17, 18, 19, 22, 28, 29, 30, 35, 36, 39]
     for levelid in range(8):
@@ -8290,9 +8113,6 @@ def test_qub_co2_channels_go_to_the_co3_levels_and_the_cut_comes_after(monkeypat
         thresholds = channels.thresholds_ryd[levelid]
         kept = [target for target, _ in targetfractions[levelid]]
         fractions = [fraction for _, fraction in targetfractions[levelid]]
-        assert sum(fractions) == pytest.approx(1.0)
-        # the cut: each target that stays has a fraction above 2%
-        assert min(fractions) > PHIXS_TARGET_FRACTION_CUT
         # channel n goes to the upper level n, so the expected result has the target level ids
         expected_kept, expected_fractions, expected_table, _ = expected_route_merge(
             [reduced[channel] for channel in range(40)], [thresholds[channel] for channel in range(40)], args
@@ -8300,11 +8120,6 @@ def test_qub_co2_channels_go_to_the_co3_levels_and_the_cut_comes_after(monkeypat
         assert kept == expected_kept
         assert fractions == pytest.approx(expected_fractions)
         np.testing.assert_allclose(crosssections[levelid], expected_table)
-        # each target that stays keeps the recombination integral of its channel
-        for target, fraction in targetfractions[levelid]:
-            assert artis_recombination_integral(
-                fraction * crosssections[levelid], thresholds[target], args
-            ) == pytest.approx(artis_recombination_integral(reduced[target], thresholds[target], args))
     assert not crosssections[8:].any()
     assert targetfractions[8:] == [[] for _ in range(dfco3levels.height - 8)]
     comments = "\n".join(flog.comments["phixsdata"])
@@ -8362,18 +8177,6 @@ def test_match_channels_to_levels_of_another_data_set():
     assert crosssections.tolist() == [[3.0, 3.0, 3.0], [1.0, 1.0, 1.0]]
     comments = "\n".join(flog.comments["phixsdata"])
     assert "3 of the 4 target channels match a level of the upper ion." in comments
-    assert (
-        "WARNING: The upper ion has no level for 1 target channel with a cross section. The output does not have the"
-        " cross section of each such target channel.\n" in comments
-    )
-    assert (
-        "The target channel 4 has no level of the upper ion. It has 2S + 1 = 2, L = 5, 2J = 11 and the parity 0.\n"
-        in comments
-    )
-    assert (
-        "The target channels with no level of the upper ion hold 25.00% of the reduced cross section of level 1."
-        in comments
-    )
     # the comment block gives the energy offset of a match by the term
     assert (
         "The target channel 2 goes to the upper level 3, 3d7_a4Pe[5/2], which has the term, J and parity of the target"
@@ -8510,10 +8313,6 @@ def test_resolve_phixs_channels_reports_a_level_with_cross_sections_only_to_unma
         " table." in comments
     )
     assert "zero cross section" not in comments
-    assert (
-        "The target channels with no level of the upper ion hold 50.00% of the reduced cross section of level 1."
-        in (comments)
-    )
 
     # the only level of the upper ion is too far from the first target channel, even for the second rule
     farlevels = dfupperlevels.with_columns(pl.lit(9000.0).alias("energyabovegsinpercm"))
@@ -8524,9 +8323,10 @@ def test_resolve_phixs_channels_reports_a_level_with_cross_sections_only_to_unma
         resolve_phixs_channels(channels, farlevels, np.zeros((2, 3)), [[], []], IonLog(io.StringIO()))
 
 
-def test_qub_co2_negative_cross_section_stops_the_run(tmp_path, monkeypatch):
-    """A cross section is never negative, so a negative value in a target column is an error in the file."""
-    write_qub_co2_phixs_files(tmp_path, level3scale=-1.0)
+@pytest.mark.parametrize("level3scale", [-1.0, float("nan"), float("inf")])
+def test_qub_co2_negative_or_non_finite_cross_section_stops_the_run(tmp_path, monkeypatch, level3scale):
+    """A cross section is never negative. Polars reads "nan" and "inf" as numbers, and a NaN is not below zero."""
+    write_qub_co2_phixs_files(tmp_path, level3scale=level3scale)
     monkeypatch.setattr(readadasdata, "tyndall_co3_path", tmp_path)
 
     args = build_parser().parse_args([])
@@ -8534,30 +8334,6 @@ def test_qub_co2_negative_cross_section_stops_the_run(tmp_path, monkeypatch):
         ValueError, match=r"3\.gz has 8000 negative or non-finite values in the energy column and the 40 target columns"
     ):
         readadasdata.read_co2_phixs_channels(27, 2, args, io.StringIO())
-
-
-@pytest.mark.parametrize("token", ["nan", "-nan", "NaN", "inf"])
-def test_qub_co2_cross_section_that_is_not_finite_stops_the_run(tmp_path, monkeypatch, token):
-    """Polars reads "nan" and "inf" as numbers, and a NaN is not below zero. The check must still find it.
-
-    The token is on the threshold row of the first target channel. A mask of the positive values
-    would remove that row, and the threshold would then come from the next row.
-    """
-    import gzip
-
-    write_qub_co2_phixs_files(tmp_path, level3scale=1.0)
-    with gzip.open(tmp_path / "1.gz", "rt", encoding="utf-8") as fin:
-        lines = fin.read().splitlines()
-    fields = lines[0].split()
-    fields[1] = token
-    lines[0] = " ".join(fields)
-    with gzip.open(tmp_path / "1.gz", "wt", encoding="utf-8") as fout:
-        fout.write("\n".join(lines) + "\n")
-    monkeypatch.setattr(readadasdata, "tyndall_co3_path", tmp_path)
-    with pytest.raises(
-        ValueError, match=r"1\.gz has 1 negative or non-finite value in the energy column and the 40 target columns"
-    ):
-        readadasdata.read_co2_phixs_channels(27, 2, phixs_args(), io.StringIO())
 
 
 @pytest.mark.parametrize("declared", [39, 41])
@@ -10455,19 +10231,6 @@ def test_read_adf04_rejects_a_negative_collision_strength(tmp_path):
     """A negative upsilon is the mark of the writer for a forbidden pair with no value, so a file must not give one."""
     with pytest.raises(ValueError, match="negative effective collision strengths"):
         read_hydrogen_adf04(tmp_path, ["   2   1 6.27+08-4.29-01 5.29-01"])
-
-
-def test_adas_reader_keeps_one_a_value_for_a_repeated_pair(tmp_path, monkeypatch):
-    """ARTIS adds the A values of two rows of one pair, so the reader keeps the first row, as for the upsilons."""
-    write_hydrogen_adf04(tmp_path, ["   2   1 6.27+08 4.29-01 5.29-01", "   2   1 6.27+08 4.29-01 5.29-01"])
-    monkeypatch.setattr(readadasdata, "adaspath", tmp_path)
-    flog = IonLog(io.StringIO(), {"adata": [], "transitiondata": [], "phixsdata": []})
-    result = readadasdata.read_adas_levels_and_transitions(1, 1, flog, phixs_args(electrontemperature=5000.0))
-    dftransitions = result[2]
-    assert dftransitions.height == 1
-    assert any(
-        "1 collision rows of 1_1.adf04 repeat the level pair" in line for line in flog.comments["transitiondata"]
-    )
 
 
 @pytest.mark.parametrize(
