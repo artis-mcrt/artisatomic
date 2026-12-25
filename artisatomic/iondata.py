@@ -198,7 +198,7 @@ handlers: dict[str, Handler] = {
         returns_upsilons=True,
         reader_takes_args=True,
         read_phixs=readadasdata.read_photoionizations,
-        phixs_ions=frozenset(readadasdata.phixs_fillers),
+        phixs_ions=readadasdata.phixs_ions,
         source_summary=(
             f"{readadasdata.description}. Co III has {readadasdata.qub_cobalt_phixs_description}."
             f" Co IV: {readadasdata.description_co4}"

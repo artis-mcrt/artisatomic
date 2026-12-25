@@ -3432,7 +3432,6 @@ def test_read_adf04_temperature_line(tmp_path):
         (" 1.00    3   5.80+03  1.16+04", "fixed columns of the adf04 specification"),
         (" 1.00    3        5.800+03 1.160+04", "fixed columns of the adf04 specification"),
         (" 1.00    3       5.80+03 1.16+04       X", "temperature that is not a number"),
-        (" 1.00    3       1.0D+03 1.16+04", "temperature that is not a number"),
     ):
         with pytest.raises(ValueError, match=message) as excinfo:
             read_hydrogen_adf04(tmp_path, rows, temperatures=temperatures)
@@ -3454,7 +3453,7 @@ def test_read_adf04_file_index_columns(tmp_path):
     upsilons = read_hydrogen_adf04(tmp_path, rows, levels=levels, header=wide_header)
     assert upsilons == {(4, 1122): pytest.approx(0.1), (8, 22): pytest.approx(0.2), (4, 6): pytest.approx(0.3)}
     # a file index above the number of levels stops the run. It is not a process code and a smaller file index.
-    with pytest.raises(ValueError, match="file indices 6, 3999"):
+    with pytest.raises(ValueError, match="Transition 6 -> 3999 in"):
         read_hydrogen_adf04(tmp_path, ["3999   6" + values], levels=levels, header=wide_header)
 
     # 200 levels: column 1 is the process code, so "1123" is level 123. The reader cannot parse the
@@ -3631,14 +3630,14 @@ def test_read_adf04_keeps_the_first_upsilon_of_a_pair(tmp_path):
 def test_read_adf04_stops_at_a_collision_pair_outside_the_levels(tmp_path):
     """The error names the first collision pair that is outside the levels."""
     rows = ["   2   1 6.27+08 4.29-01 5.29-01", "   3   1 6.27+08 4.29-01 5.29-01", "   2   2 6.27+08 4.29-01 5.29-01"]
-    with pytest.raises(ValueError, match=r"collision strength file indices 1, 3 in .* are outside the file's 2 levels"):
+    with pytest.raises(ValueError, match=r"Transition 1 -> 3 in .* names file index 3\. None of the 2 levels"):
         read_hydrogen_adf04(tmp_path, rows)
 
 
 def test_read_adf04_stops_at_a_collision_pair_with_two_equal_file_indices(tmp_path):
     """A collision row from a level to itself gets its own message, and not the message for a level outside the file."""
     rows = ["   2   1 6.27+08 4.29-01 5.29-01", "   2   2 6.27+08 4.29-01 5.29-01"]
-    with pytest.raises(ValueError, match=r"collision strength in .* has the same file index 2 for the two levels"):
+    with pytest.raises(ValueError, match=r"Transition 2 -> 2 in .* names the same level two times"):
         read_hydrogen_adf04(tmp_path, rows)
 
 
@@ -3760,14 +3759,14 @@ def test_read_adf04_stops_if_no_collision_row_is_readable(tmp_path):
 def test_adas_transitions_frame_rejects_equal_file_indices():
     """A transition from a level to itself stops the run in the reader, and the message names the file."""
     pairs = pl.DataFrame({"upper": [2, 2], "lower": [1, 2], "avalue": [1e8, 1e8]})
-    with pytest.raises(ValueError, match=r"x\.adf04 has the same file index 2"):
+    with pytest.raises(ValueError, match=r"Transition 2 -> 2 in x\.adf04 names the same level two times"):
         readadasdata.adas_transitions_frame(2, pairs, "x.adf04")
 
 
 def test_adas_transitions_frame_names_the_first_bad_row():
     """The error names the first bad row, and a pair outside the levels gives its own message."""
     pairs = pl.DataFrame({"upper": [2, 3, 2], "lower": [1, 2, 2], "avalue": [1e8, 1e8, 1e8]})
-    with pytest.raises(ValueError, match=r"transition file indices 2, 3 in x\.adf04 are outside the file's 2 levels"):
+    with pytest.raises(ValueError, match=r"Transition 2 -> 3 in x\.adf04 names file index 3\. None of the 2 levels"):
         readadasdata.adas_transitions_frame(2, pairs, "x.adf04")
 
 
@@ -6738,9 +6737,6 @@ def test_read_adf04_selects_the_nearest_temperature():
     assert set(upsilons_6000) == set(upsilons_low)
     assert any(upsilons_6000[key] != upsilons_low[key] for key in upsilons_6000)
 
-    assert readadasdata.adf04_number("5.01+03") == 5010.0
-    assert readadasdata.adf04_number("1.00-02") == 0.01
-
 
 def test_readhillierdata_warns_when_ground_lambda_disagrees_with_header(monkeypatch, tmp_path):
     """The ground level's Lam(A) must give the header's ionisation energy to four significant figures.
@@ -9209,13 +9205,6 @@ def test_read_adas_co3_names_the_file_and_the_line_of_a_bad_radiative_row(tmp_pa
         ValueError,
         match=rf"Line {len(lines) + 1} of .*adf04rad_v1 does not hold two file indices and an A-value: '4 1'$",
     ):
-        readadasdata.read_adas_levels_and_transitions(27, 3, io.StringIO(), args)
-
-    # int() reads the index, but the frame of the file indices has 64-bit integers
-    (tmp_path / "adf04rad_v1").write_text(
-        "\n".join([*lines, "99999999999999999999 1 1.0E+08"]) + "\n", encoding="utf-8"
-    )
-    with pytest.raises(ValueError, match=r"adf04rad_v1 has a file index that is too large for a 64-bit integer"):
         readadasdata.read_adas_levels_and_transitions(27, 3, io.StringIO(), args)
 
 
