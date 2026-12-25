@@ -1,11 +1,9 @@
 # Output checksum test sets
 
 The test workflow runs each atomic data set with its own ion handlers file. It checks the four output files against
-`checksums.txt`. The charge transfer set has a separate job. [Test workflow](https://github.com/artis-mcrt/artisatomic/blob/main/.github/workflows/test.yml)
+`checksums.txt`. [Test workflow](https://github.com/artis-mcrt/artisatomic/blob/main/.github/workflows/test.yml)
 
-Each MD5 checksum covers one complete file, including its comments. The `mons` set has no photoionisation tables.
-The file comment in `phixsdata_v2.txt` records `-optimaltemperature`.
-If you change this option from 6000 K to 7000 K for `mons`, only that file gets a different checksum.
+Each MD5 checksum covers one complete file, including its comments.
 
 Run this example from the repository root. The `mons` set uses the sample that Git tracks.
 `python -m artisatomic` starts the same program as `makeartisatomicfiles`.
@@ -28,17 +26,10 @@ Update the reference checksums only after you verify the changes for that set.
 (cd "tests/$testset/output" && md5sum adata.txt compositiondata.txt phixsdata_v2.txt transitiondata.txt > ../checksums.txt)
 ```
 
-Name the four files explicitly. The output folder also contains the log file `artisatomiclog.txt`.
+`ARTISATOMIC_TESTMODE=1` selects the test samples. For the Floers+25 set, extract `testdata.tar.xz` in
+`atomic-data-floers25` first.
 
-`ARTISATOMIC_TESTMODE=1` selects the test samples and sets the creation time in file comments to 1970-01-01T00:00:00Z.
-The test mode takes precedence over `SOURCE_DATE_EPOCH`. For the Floers+25 set, extract `testdata.tar.xz` in
-`atomic-data-floers25` first. The test mode uses the sample in place of the public and private data sets.
-
-Do not copy the file of a set to the repository root. With no `-ionhandlersfile` option,
-`find_handlers_file()` finds `artisatomicionhandlers.json` in the working directory if that file exists.
-Thus a copy left in the repository root overrides the built-in ion selection of every later local run,
-with no warning. A later run that gives `-minionstage`, `-maxionstage` or `-maxatomicnumber` stops with an
-error instead.
+Do not copy the file of a set to the repository root. It would override the built-in ion selection of later runs.
 
 Of the seven atomic data sets, only `mons` runs without the CMFGEN data set.
 The hydrogenic estimate uses the CMFGEN tables for H I. The MONS level names contain no configuration for this estimate.
@@ -49,8 +40,7 @@ For example, `testdata.tar.xz` contains the ions for the Floers+25 tests. The fu
 
 ## What each set is for
 
-The ion lists are not arbitrary. Each one was chosen to reach code that no other set reaches, so
-trimming a set for speed can silently delete coverage while looking like a routine checksum update.
+Each set reaches code that no other set reaches, so do not remove an ion from a set to save time.
 
 | set | ions | why these |
 |---|---|---|
@@ -77,11 +67,8 @@ Add a separate set if the new ions are unrelated to the ions of an existing set.
 
 ## The charge transfer set
 
-`chargetransfer/` is not a matrix entry: the `chargetransfer` job of the workflow runs the module
-`artisatomic.makechargetransferfile` and checks `chargetransfer.txt` against
-`checksums.txt`. The source files are tracked in `atomic-data-chargetransfer`, so the job downloads
-nothing. The test `test_chargetransfer_output_matches_the_checksum` checks the same checksum under
-pytest. Regenerate the checksum with:
+`chargetransfer/` is not a matrix entry. The test `test_chargetransfer_output_matches_the_checksum` checks
+`chargetransfer.txt` against `checksums.txt`. Regenerate the checksum with:
 
 ```bash
 uv run makeartischargetransferfile -output_folder tests/chargetransfer/output &&
