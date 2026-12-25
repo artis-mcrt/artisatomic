@@ -8135,12 +8135,32 @@ def cli_run_with_stub_writer(
     return outputfolder
 
 
-def test_cli_keeps_the_earlier_output_when_the_run_fails(tmp_path, monkeypatch):
+def test_cli_keeps_the_earlier_output_when_the_run_fails(tmp_path, monkeypatch, capsys):
     """A failed run must leave the output of the earlier run, and keep its own log under a different name."""
     outputfolder = cli_run_with_stub_writer(tmp_path, monkeypatch, fail=True)
     for filename in ("adata.txt", "phixsdata_v2.txt", "artisatomiclog.txt"):
         assert (outputfolder / filename).read_text(encoding="utf-8") == "the output of an earlier run\n"
-    assert (outputfolder / "artisatomiclog_failed.txt").read_text(encoding="utf-8") == "the log of the new run\n"
+    assert (outputfolder / "artisatomiclog_failed.txt").read_text(encoding="utf-8") == (
+        "the log of the new run\nERROR: The run stopped with ValueError: the reader failed\n"
+    )
+    assert "The output folder keeps the files of the earlier run. See artisatomiclog_failed.txt." in (
+        capsys.readouterr().out
+    )
+
+
+@pytest.mark.parametrize("haslog", [True, False])
+def test_discard_run_names_only_the_files_that_exist(tmp_path, capsys, haslog):
+    """A first run that fails has no earlier output. It names the failed log only if there is one."""
+    from artisatomic import cli
+
+    workfolder = tmp_path / "work"
+    workfolder.mkdir()
+    if haslog:
+        (workfolder / "artisatomiclog.txt").write_text("", encoding="utf-8")
+    cli.discard_run(workfolder, tmp_path, ValueError("a bad count"))
+    expected = "The run failed. See artisatomiclog_failed.txt.\n" if haslog else "The run failed.\n"
+    assert capsys.readouterr().out == expected
+    assert [path.name for path in tmp_path.iterdir()] == (["artisatomiclog_failed.txt"] if haslog else [])
 
 
 def test_cli_restores_the_earlier_output_when_a_move_fails(tmp_path, monkeypatch):
@@ -8149,7 +8169,9 @@ def test_cli_restores_the_earlier_output_when_a_move_fails(tmp_path, monkeypatch
     for filename in ("adata.txt", "phixsdata_v2.txt", "artisatomiclog.txt"):
         assert (outputfolder / filename).read_text(encoding="utf-8") == "the output of an earlier run\n"
     assert not (outputfolder / "transitiondata.txt").exists()
-    assert (outputfolder / "artisatomiclog_failed.txt").read_text(encoding="utf-8") == "the log of the new run\n"
+    assert (outputfolder / "artisatomiclog_failed.txt").read_text(encoding="utf-8") == (
+        "the log of the new run\nERROR: The run stopped with OSError: the move failed\n"
+    )
 
 
 def test_install_files_moves_nothing_if_a_folder_has_the_name_of_an_output_file(tmp_path):
@@ -12029,7 +12051,10 @@ def test_stop_signals_raise_system_exit():
 
 
 def test_remove_stale_work_folders(tmp_path, capsys):
-    """A work folder of a process that no longer exists goes. The folder of a live run and an old name stay."""
+    """A work folder of a process that no longer exists goes. The folder of a live run and an old name stay.
+
+    A folder with earlier output files stays, because it can hold the only copy.
+    """
     import os
     import socket
 
@@ -12040,13 +12065,18 @@ def test_remove_stale_work_folders(tmp_path, capsys):
     # a process id far above any real one
     stale = tmp_path / f"{cli.workfolder_prefix}999999999@{hostname}@def_2"
     oldname = tmp_path / f"{cli.workfolder_prefix}pb449vi5"
-    for folder in (live, stale, oldname):
+    earlier = tmp_path / f"{cli.earlierfolder_prefix}ghi_3"
+    for folder in (live, stale, oldname, earlier):
         folder.mkdir()
+    (earlier / "adata.txt").write_text("the output of an earlier run\n", encoding="utf-8")
     cli.remove_stale_work_folders(tmp_path)
     assert live.is_dir()
     assert not stale.exists()
     assert oldname.is_dir()
-    assert "Remove it if no run uses it" in capsys.readouterr().out
+    assert (earlier / "adata.txt").is_file()
+    output = capsys.readouterr().out
+    assert "Remove it if no run uses it" in output
+    assert f"WARNING: {earlier} holds output files that a later run replaced" in output
 
 
 def test_parse_ion_handlers_rejects_a_bad_atomic_number_or_ion_stage():
