@@ -183,18 +183,13 @@ ions_data |= {
     (15, 4): IonFiles("19apr23", "osc_data", phot_data_names(2), "col_data"),
     # Ti IV: the 19apr23 files hold 126 levels and 1000 transitions, but the collision file is a
     # header only. The 18oct00 file tkiv_osc.dat declares the same 126 levels. Not included.
-    # (22, 4): IonFiles("19apr23", "osc_data", phot_data_names(1), "col_data"),
     # V (only V I is in CMFGEN and it has a single level)
-    # (23, 1): IonFiles("27may10", "vi_osc", ("vi_phot",), "col_guess.dat"),
     # Fe
     # REV_PHOT_DATA names its levels with an older convention. It matches only 15 of the 567
     # distinct non-J names of osc_data, which is 45 of the 1578 levels. phot_data_A matches all
     # of them, as it does for the other Fe stages.
     (26, 1): IonFiles("19apr23", "osc_data", phot_data_names(1), "col_data"),
     (26, 4): IonFiles("19apr23", "feiv_osc_rev2", phot_data_names(1), "col_data"),
-    # Cu, Zn and above are probably not in CMFGEN.
-    # Ba
-    # (56, 2): IonFiles("19apr23", "osc_data", phot_data_names(1), "col_data"),
 }
 
 elsymboltohilliercode = {
@@ -217,13 +212,11 @@ elsymboltohilliercode = {
     "Ca": "CA",
     "Sc": "SCAN",
     "Ti": "TIT",
-    "V": "VAN",
     "Cr": "CHRO",
     "Mn": "MAN",
     "Fe": "FE",
     "Co": "COB",
     "Ni": "NICK",
-    "Ba": "BAR",
 }
 
 
@@ -342,32 +335,18 @@ def get_level_parity(config: str) -> int:
 def get_level_j(levelname: str, g: float | None = None) -> float | None:
     """J of a Hillier level name, or None where the name does not state one.
 
-    CMFGEN writes J in brackets at the end of a J-resolved level's name, as a whole number or a
-    half-integer fraction: '3d6_a5De[4]', '3d5(4D)4po[9/2]'. A term-resolved level has no
-    bracket, and its g counts every J of the term, so the function can recover nothing from that
-    either.
+    The last bracket or brace of a name holds J, for example '3d6_a5De[4]' and '3d5(4D)4po[9/2]'. In
+    pair coupling, the brace holds K and the bracket holds J ('2p5(2P*<1/2>)3d_2{3/2}o[1]'). A name
+    with a brace and no bracket gives J in the brace ('2s2_2p(2P<1/2>)4f_2{5/2}e').
 
-    The function reads the last bracketed or braced group. In pair coupling the brace holds K and
-    the bracket J ('2p5(2P*<1/2>)3d_2{3/2}o[1]'); a name with a brace and nothing after it gives
-    J there ('2s2_2p(2P<1/2>)4f_2{5/2}e'). Both come out correct that way. A check against g for
-    every such level in the corpus confirms this.
-
-    Not every trailing bracket is a J. Si X and S X number their levels in brackets instead
-    ('2p3p3Pe[3]' with g = 5, and a 3P term has no J = 3). A few single levels elsewhere do the
-    same. Pass the level's g, and the function returns the value only where g == 2J + 1, which is
-    what J means. Any other value is some other bracketed number and gives None.
+    A trailing bracket can hold a different number: S X numbers its levels in brackets. Give the g of
+    the level, and the function gives the value only where g == 2J + 1.
     """
     match = re.search(r"[\[{](\d+)(?:/(\d+))?[\]}]\w*$", levelname)
     if match is None:
         return None
 
-    numerator, denominator = match.group(1), match.group(2)
-    if denominator is None:
-        j = float(numerator)
-    elif denominator == "2":
-        j = float(numerator) / 2.0
-    else:
-        return None  # only halves are physical, so this is some other bracketed quantity
+    j = int(match[1]) / int(match[2] or 1)
 
     if g is not None and abs(g - (2 * j + 1)) > 1e-6:
         return None  # the bracket held something other than J
@@ -378,9 +357,7 @@ def get_level_j(levelname: str, g: float | None = None) -> float | None:
 def get_term_as_tuple(config: str) -> tuple[int, int, int]:
     """Read the LS term of a Hillier level name as (2S+1, L, parity), parity 0 even and 1 odd.
 
-    Returns -1 for any component that it cannot read. The readers log such a value and do not
-    treat it as an error. get_level_parity() works out the parity separately, so the parity can
-    still come back when the term itself is unreadable.
+    A component that the function cannot read is -1. The parity does not depend on the term.
     """
     parity = get_level_parity(config)
     config = config.split("[", maxsplit=1)[0]
@@ -388,31 +365,22 @@ def get_term_as_tuple(config: str) -> tuple[int, int, int]:
     if "{" in config and "}" in config:  # JJ coupling, no L and S
         return (-1, -1, parity)
 
-    lposition = -1
-    l = -1
-    for charpos, char in reversed(list(enumerate(config))):
-        if char in lchars:
-            lposition = charpos
-            l = lchars.index(char)
-            break
-    # lposition == 0 leaves no room for the multiplicity. config[-1] would then wrap round to the
-    # end of the name and read some other character as the multiplicity.
+    lposition = max(config.rfind(char) for char in lchars)
+    # at lposition 0, the index of the multiplicity would wrap round to the end of the name
     if lposition < 1:
         return (-1, -1, parity)
 
-    # The only L character can belong to a parenthesised parent term and not to the level, as in
-    # '3d5(4D)4po[3]'. A report of the '(4D)' there would describe the parent and not this level.
-    # An unclosed '(' before it tells the two cases apart.
+    # An unclosed '(' before the L character marks the term of a parent, as in '3d5(4D)4po[3]'. The name
+    # then does not give the term of the level.
     if config.rfind("(", 0, lposition) > config.rfind(")", 0, lposition):
         return (-1, -1, parity)
 
-    # a malformed name just means the term is unreadable, which says nothing about the parity
     try:
         twosplusone = int(config[lposition - 1])  # one digit: a multiplicity of 10 or more would need two
     except ValueError:
         return (-1, -1, parity)
 
-    return (twosplusone, l, parity)
+    return (twosplusone, lchars.index(config[lposition]), parity)
 
 
 def fortran_float_expr(text: pl.Expr) -> pl.Expr:
@@ -454,16 +422,13 @@ def parse_transition_lines(dflines: pl.LazyFrame, filename: Path, flog) -> pl.Da
     def part(index: int) -> pl.Expr:
         return pl.col("parts").list.get(index, null_on_oob=True)
 
-    def as_float(index: int) -> pl.Expr:
-        return fortran_float_expr(part(index))
-
     dftransitions = (
         dflines.filter(~from_second_title)
         .select(parts=linewithspaces.str.extract_all(r"\S+"))
         .with_columns(
             partcount=pl.col("parts").list.len(),
-            f=as_float(2),
-            A=as_float(3),
+            f=fortran_float_expr(part(2)),
+            A=fortran_float_expr(part(3)),
         )
         # the last two columns are absent from some files, which the transition id column follows.
         # A line that carries no number where the f and the A values belong is not a transition.
@@ -547,13 +512,9 @@ def read_levels_and_transitions_from_file(
 ) -> tuple[float, pl.DataFrame, pl.DataFrame]:
     """Read one ion's levels and bound-bound transitions from its CMFGEN oscillator file.
 
-    Returns the ionisation energy in eV, a level frame, and a transition frame. The reader drops
-    the levels with no transitions. The reader takes the columns of the level table from the
-    header that the file carries above it, so the layout varies by ion. See
-    hillier_rowformat_noheader for the oldest files, which have no header.
-
-    Here the transitions carry level names as keys. add_level_ids_forbidden() joins the level
-    ids on afterwards, once the level frame has its ids.
+    The ionisation energy is in eV. The reader drops a level that no transition and no row of the
+    collision file names. The transitions have the level names as keys, and add_level_ids_forbidden()
+    joins the level ids on later.
     """
     hillier_ionization_energy_ev = 0.0
 
@@ -626,7 +587,6 @@ def read_levels_and_transitions_from_file(
                     headerline = headerline.replace("10^15 Hz", "freqtentothe15hz")
                     headerline = headerline.replace("eV", "thresholdenergyev")
                     headerline = headerline.replace("Lam(A)", "lambdaangstrom")
-                    headerline = headerline.replace("ARAD", "arad")
                     row_format_energy_level = "levelname " + " ".join(headerline.lower().split())
 
                 print("File contains columns:")
@@ -684,12 +644,9 @@ def read_levels_and_transitions_from_file(
                 energyabovegsinpercm = fortran_float(row[colindex["energyabovegsinpercm"]])
                 lambdaangstrom = fortran_float(row[colindex["lambdaangstrom"]])
 
-                # the ground level's Lam(A) is the ionisation edge to four significant figures, so
-                # it must agree with the header's value to that precision. A larger difference
-                # means the header and the level table are not for the same ion or the same
-                # energy zero. CMFGEN writes a negative Lam(A) for some levels, so the code takes
-                # abs(). A header with no ionisation energy leaves 0.0 here. The check after the
-                # loop reports that, and the comparison would divide by it.
+                # Lam(A) of the ground level is the ionisation edge to four significant figures, so it must
+                # agree with the header to that precision. CMFGEN writes a negative Lam(A) for some levels.
+                # The check after the loop reports a header with no ionisation energy.
                 if not levelrows and lambdaangstrom != 0.0 and hillier_ionization_energy_ev > 0.0:
                     ionization_energy_from_lambda_ev = hc_in_ev_angstrom / abs(lambdaangstrom)
                     relative_difference = abs(ionization_energy_from_lambda_ev / hillier_ionization_energy_ev - 1.0)
@@ -707,9 +664,8 @@ def read_levels_and_transitions_from_file(
                 isjjcoupled = "{" in levelname and "}" in levelname
 
                 if ismerged:
-                    # No definite parity: a merged level, which is normal CMFGEN, or a name we
-                    # could not read. Null rather than a number, so that add_level_ids_forbidden()
-                    # cannot match it against another level's absent parity.
+                    # a merged level, which is normal in CMFGEN, or a name that the reader could not read. A
+                    # null parity does not match the null parity of another level.
                     parity = None
                     levels_without_parity.append(levelname)
                     if isjjcoupled:
@@ -734,10 +690,7 @@ def read_levels_and_transitions_from_file(
                     )
                 )
 
-                # -1 means that the reader could not interpret the term. JJ-coupled names have no
-                # LS term by construction, and the code below summarises merged levels once.
-                # Neither is worth a line here. What remains is a name that we expected to read
-                # and could not.
+                # a JJ-coupled name has no LS term, and one line after the loop reports the merged levels
                 if twosplusone == -1 and atomic_number > 1 and not isjjcoupled and not ismerged:
                     log_detail(
                         flog,
@@ -753,10 +706,8 @@ def read_levels_and_transitions_from_file(
             if re.match(r"^\s*Osci(l|ll)ator strengths", line) and len(levelrows) > 0:
                 break
 
-    log_and_print(flog, f"The reader got {len(levelrows):d} levels.")
     if levels_without_parity:
-        # This is normal for ions with merged levels, so the log gets a count and a sample and
-        # not a warning per level. H I and He II have only merged levels.
+        # not a warning, because merged levels are normal. H I and He II have only merged levels
         log_comment(
             flog,
             ("adata", "transitiondata"),
@@ -768,17 +719,13 @@ def read_levels_and_transitions_from_file(
         msg = f"{filename} declares {expected_energy_levels} levels but has {len(levelrows)}"
         raise ValueError(msg)
 
-    # not an assert: this guards the ionisation energy that adata.txt gets. A bare nucleus returns
-    # above with 0.0, because it has no file to read one from.
     if hillier_ionization_energy_ev == 0.0:
         msg = f"{filename} has no '!Ionization energy' line in its header"
         raise ValueError(msg)
 
-    # the rest of the file holds the transitions. polars reads them, not Python: one ion carries
-    # half a million of them
+    # the rest of the file holds the transitions, which are half a million lines for one ion
     dftransitions = parse_transition_lines(scan_file_lines(filename, skip_lines=linesread), filename, flog)
 
-    log_and_print(flog, f"The reader got {dftransitions.height:d} transitions.")
     if dftransitions.height != expected_transitions:
         msg = f"{filename} declares {expected_transitions} transitions but has {dftransitions.height}"
         raise ValueError(msg)
@@ -814,7 +761,6 @@ edge_dependent_fit_types = frozenset({2, 3, 7, 8, 9})
 # plus the Sc II level 3p6_4s2_1Se at 11736.36 cm^-1. NIST gives 6.5615 eV.
 ions_with_nist_ionization_energy = frozenset({(21, 1)})
 
-# A header value that differs from the NIST value by more than this fraction gets a warning
 ionization_energy_warning_fraction = 0.02
 
 
@@ -823,11 +769,9 @@ def compare_ionization_energy_with_nist(
 ) -> tuple[float, list[HillierEnergyLevel]]:
     """Compare the ionisation energy of the file header with the NIST value.
 
-    For an ion in ions_with_nist_ionization_energy, the function returns the NIST value. It also
-    moves the Lam(A) of each level, because Lam(A) is the threshold to the ionisation limit of the
-    header. A level that is then above the limit gets a negative Lam(A), as CMFGEN writes it. For
-    another ion, the function returns the header value and writes a warning when the two values
-    differ by more than ionization_energy_warning_fraction.
+    For an ion in ions_with_nist_ionization_energy, the function returns the NIST value and moves the
+    Lam(A) of each level, which is the threshold to the ionisation limit. A level above the limit then
+    gets a negative Lam(A). For another ion, a large difference gives a warning only.
     """
     nist_ev = get_nist_ionization_energies_ev().get((atomic_number, ion_stage))
     if nist_ev is None:
@@ -862,9 +806,7 @@ def compare_ionization_energy_with_nist(
     return ionization_energy_ev, levelrows
 
 
-# the first part of the energy grid of the fit types 1, 4, 5, 6, 7 and 9 (fit_energy_grid()), as a
-# multiple of the threshold energy. It has 1000 points from the threshold to 20.96 times the
-# threshold, denser near the threshold.
+# the first part of the grid of fit_energy_grid(): 1000 points from 1 to 20.96 times the threshold
 fit_energy_div_threshold = 1 + 20 * (np.arange(0, 1.0, 0.001) ** 2)
 
 
@@ -872,15 +814,10 @@ fit_energy_div_threshold = 1 + 20 * (np.arange(0, 1.0, 0.001) ** 2)
 def fit_energy_grid(grid_end: float = 0.0) -> npt.NDArray[np.float64]:
     """Give the energy grid of the fit types 1, 4, 5, 6, 7 and 9, as a multiple of the threshold energy.
 
-    grid_end is the largest multiple that the output grid needs. Up to the end of
-    fit_energy_div_threshold, the grid is that array, so the default output grid gets the same
-    tables for each value of grid_end. Above it, the grid continues to grid_end with the ratio
-    of the last two points of that array (1.0019). The downsample would otherwise continue a table
-    as nu^-3 above 20.96 times the threshold, and most fits do not fall as nu^-3.
-
-    A constant ratio and not a constant step: the count of points then grows with the logarithm
-    of grid_end. An output grid to 1e8 times the threshold needs 8000 more points, where a
-    constant step would need 2.5e9.
+    grid_end is the largest multiple that the output grid needs. Above the end of
+    fit_energy_div_threshold, the grid continues to grid_end with the ratio of the last two points of
+    that array. The downsample would otherwise continue a table as nu^-3, and most fits do not fall
+    as nu^-3.
     """
     lastpoint = fit_energy_div_threshold[-1]
     if grid_end <= lastpoint:
@@ -917,25 +854,16 @@ phixs_type_labels = {
 
 
 # A header value below this is in 10^15 Hz. A value at or above it is in cm^-1.
-# See excitation_energy_ev_of_header_value().
 excitation_hz_unit_boundary = 10.0
 
 
 def excitation_energy_ev_of_header_value(text: str) -> float:
     """Convert an "!Excitation energy of final state" header value to eV.
 
-    This is the fallback of excitation_energy_ev_of_target(), which is more reliable. The unit
-    of the header value is not the same in every phot file. Nearly every file that carries the
-    line gives no unit with it. The two that do are the Si II files, which write "(10^15 Hz)".
-
-    A census of every phot file of atomic_21jun23 gives 66 non-zero values. Four of them are
-    below 10, for example O I 0.804 and Si II 6.51014, and those are in 10^15 Hz. The other 62
-    run from 88.89 up, and those are in cm^-1.
-
-    The value is therefore in 10^15 Hz below 10, and in cm^-1 at or above 10. The boundary is
-    safe for this data set. 10 x 10^15 Hz is 41 eV, which is more than the excitation energy of
-    every target in the corpus. 10 cm^-1 is 0.001 eV, which is far below the smallest non-zero
-    cm^-1 value (88.89 cm^-1, the weighted mean of the N II ground term).
+    This is the fallback of excitation_energy_ev_of_target(), which is more reliable. Only the Si II
+    files give a unit with the value. In atomic_21jun23, four of the non-zero values are below 10, for
+    example O I 0.804 and Si II 6.51014, and they are in 10^15 Hz. The other 62 values start at 88.89
+    and are in cm^-1.
     """
     value = fortran_float(text)
     if value < excitation_hz_unit_boundary:
@@ -1022,15 +950,9 @@ class PhotFileReader:
     fit type hold one number each. The rows of a tabulated type (20, 21) hold an energy in units
     of the threshold and a cross section in Megabarns.
 
-    One polars pass cuts every line into its tokens and parses the first two as floats. 94% of
-    a phot file is two-column data. A Python loop over those lines was the largest cost of a
-    cmfgen build after the downsample. The lines with a "!..." marker and the blank lines
-    are the events. read_file() walks those in Python and takes the data rows of each block as
-    a slice of the parsed columns.
-
-    The ion-wide state stays on the instance across the files. That state is the tables and
-    the target of each file, the J-splitting mode, the level names of each type, and the types
-    that the reader does not evaluate.
+    94% of a phot file is two-column data, so polars cuts every line into its tokens and parses the
+    first two as floats. read_file() walks only the marker lines and the blank lines in Python. It takes
+    the data rows of each block as a slice of the parsed columns.
     """
 
     def __init__(
@@ -1145,8 +1067,6 @@ class PhotFileReader:
     def resolve_excitation_energy(self) -> float:
         """Give the excitation energy of the current file's target, in eV.
 
-        The resolution runs one time for each file, and this returns the stored value after that.
-
         CMFGEN reads the phot file of route PHOT_ID from the name suffix A, B, C and so on
         (rdphot_gen_v2.f line 150). The first file of an ion is therefore route 1. For that
         route CMFGEN sets EXC_FREQ = 0 (rdphot_gen_v2.f line 282) and discards the header value.
@@ -1154,14 +1074,10 @@ class PhotFileReader:
         of the ion above.
 
         For a later route CMFGEN resolves the energy from the level list of the ion above
-        (rdphot_gen_v2.f line 612). The header value is the fallback (lines 615 and 619). This
-        reader follows that rule. The resolver reads the ion above, so call this only where the
-        edge of a level is needed. A file with no level block then reads no other ion.
+        (rdphot_gen_v2.f line 612). The header value is the fallback (lines 615 and 619).
 
-        redirect_stdout(): the read of the ion above writes its own log lines through
-        log_and_print(), which prints. Those lines belong to the ion above and not to the ion
-        under conversion, so they go to the log file with a prefix and not to the
-        terminal. A notice of that read, for example a file rewritten as utf-8, stays on record.
+        redirect_stdout(): the read of the ion above prints log lines, which do not belong to the ion
+        under conversion. They go to the log file with a prefix and not to the terminal.
         """
         if self.excitation_energy_ev is not None:
             return self.excitation_energy_ev
@@ -1447,16 +1363,7 @@ class PhotFileReader:
                 self.note_unknown_type()
 
     def finish_fit_block(self) -> None:
-        """End the numbers of the current fit block. Check their count, and log the rows after that count.
-
-        The caller runs this at each end of a block:
-
-        - the next "!Configuration name" line;
-        - a second "!Type of cross-section" or "!Number of cross-section points" line of the level;
-        - the end of the file.
-
-        A block can end at more than one of these lines, so the count of the rows goes back to zero.
-        """
+        """End the numbers of the current fit block. Check their count, and log the rows after that count."""
         self.check_fit_is_complete()
         if self.extra_fit_rows:
             self._log_block_detail(
@@ -1498,10 +1405,6 @@ class PhotFileReader:
 
     def check_fit_is_complete(self) -> None:
         """Stop the run if the block of an analytic fit ends before the count of numbers that it declares.
-
-        take_fit_coefficient() and take_vy95_row() make a table only when the count is complete.
-        A file that stops in a block, or a block with a missing row, would thus give the level no
-        table and no message. finish_fit_block() runs this at each end of a block.
 
         CMFGEN reads the numbers of a block with a Fortran list-directed read. That read continues
         on the next lines up to the declared count. A short block thus stops CMFGEN at the next
@@ -1568,8 +1471,6 @@ class PhotFileReader:
                 f" the block ends after {len(energyryd):d}",
             )
         energyryd, sigma = self.start_at_threshold(energyryd, sigma)
-        # the rows the file gave, and no zero rows up to the declared count. The downsample
-        # takes the energy column as sorted, and a zero energy after the last row would break that.
         self.phixstables[self.filenum][self.pending_levelname] = np.column_stack((energyryd, sigma))
         self.shared_edge_ryd[self.filenum][self.pending_levelname] = self.thresholdenergyryd
 
@@ -1578,18 +1479,14 @@ class PhotFileReader:
     ) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.float64]]:
         """Give a tabulated table that starts at the threshold: with no row below it, and with a row at it.
 
-        reduce_phixs_tables_worker() takes the first energy of a table as its threshold, so that
-        energy must be the threshold. CMFGEN uses a table only at frequencies at or above the edge
-        (sub_phot_gen.f). It reads the value at the edge by linear interpolation between the rows.
-        13759 of the 31647 tabulated tables of the CMFGEN data start below x = 1. A table that ends
-        below the threshold continues as nu^-3 from its last row, as in CMFGEN.
+        reduce_phixs_tables_worker() takes the first energy of a table as its threshold. CMFGEN uses a
+        table only at or above the edge, with linear interpolation between the rows (sub_phot_gen.f). A
+        table that ends below the threshold continues as nu^-3 from its last row, as in CMFGEN.
 
-        181 tables start above x = 1, for example the tables of K I at x = 1.01. Below the first
-        row, the index search of CMFGEN stops at the first two rows (sub_phot_gen.f, lines 246-271).
-        The linear interpolation then continues the line of those rows down to the edge (lines
-        380-385). The reader adds a row at the threshold from that line. A cross section cannot be
-        negative. If the line is below zero at the threshold, the table is zero up to the point
-        where the line is zero.
+        Some tables start above x = 1, for example the tables of K I at x = 1.01. CMFGEN then continues
+        the line of the first two rows down to the edge (sub_phot_gen.f, lines 246-271 and 380-385). The
+        reader adds a row at the threshold from that line. A cross section cannot be negative, so the
+        table is zero up to the point where the line is zero.
         """
         x = energyryd / self.thresholdenergyryd
 
@@ -1691,9 +1588,7 @@ class PhotFileReader:
                 # tolist(): a list of Python ints, which is what the Series index takes
                 for rowindex in (np.flatnonzero(seg_ncols == 8) + start).tolist():
                     self.take_vy95_row(self.lines[rowindex].split())
-        elif not self.type_is_known():
-            self.note_unknown_type()
-        elif self.numpointsexpected > 0:
+        elif self.type_is_known() and self.numpointsexpected > 0:
             # The fit types take one float on each row. A short block takes more numbers from the
             # lines after its last number (see evaluate_fit()).
             for rowoffset in np.flatnonzero((seg_ncols == 1) & ~np.isnan(seg_f0)).tolist():
@@ -2072,9 +1967,6 @@ def read_phixs_tables(atomic_number, ion_stage, dfenergy_levels: pl.DataFrame, a
         return PhixsData(np.empty((0, args.nphixspoints)), np.empty(0), targetconfigs=[None] * levelcount)
     log_source(flog, ("phixsdata",), "the cross sections", description)
 
-    # the type 2, 3 and 8 fits interpolate the hydrogenic tables
-    read_hyd_phixsdata()
-
     # pulled out of the frame once: the loops below index these per level, per cross section table
     levelnames: list[str] = dfenergy_levels["levelname"].to_list()
     lambdaangstroms: list[float] = dfenergy_levels["lambdaangstrom"].to_list()
@@ -2229,24 +2121,16 @@ def read_phixs_tables(atomic_number, ion_stage, dfenergy_levels: pl.DataFrame, a
     # one summary for the ion, not one per photoionisation file. The counts below accumulate
     # over every file, so a log inside that loop repeated them with partial totals.
     for crosssectiontype in sorted(reader.phixs_type_levels.keys()):
-        # .get(): the branch below fires for exactly the types that this parser does not handle.
-        # Those are the types least likely to have a label, so an index lookup would fail in the
-        # report.
+        # .get(): a type that the reader does not evaluate can have no label
         typelabel = phixs_type_labels.get(crosssectiontype, "unrecognised cross section type")
-        if crosssectiontype in reader.unknown_phixs_types:
-            log_comment(
-                flog,
-                ("phixsdata",),
-                f"WARNING: {len(reader.phixs_type_levels[crosssectiontype])} level names have tables of the cross"
-                f" section type {crosssectiontype}, which the reader does not evaluate: {typelabel}.",
-            )
-        else:
-            log_comment(
-                flog,
-                ("phixsdata",),
-                f"{len(reader.phixs_type_levels[crosssectiontype])} level names have tables of the cross section type"
-                f" {crosssectiontype}: {typelabel}.",
-            )
+        isunknown = crosssectiontype in reader.unknown_phixs_types
+        log_comment(
+            flog,
+            ("phixsdata",),
+            f"{'WARNING: ' if isunknown else ''}{len(reader.phixs_type_levels[crosssectiontype])} level names have"
+            f" tables of the cross section type {crosssectiontype}"
+            f"{', which the reader does not evaluate' if isunknown else ''}: {typelabel}.",
+        )
 
     if num_levelnames_with_zero_crosssection > 0:
         log_comment(
@@ -2410,8 +2294,6 @@ def refined_u_grid(table_u_grid: np.ndarray) -> np.ndarray:
     return interpolate_on_refined_grid(table_u_grid, log_values=True)
 
 
-# test: for n = 5, l_start = 4, l_end = 4 (2s2_5g_2Ge level of C II)
-# 2.18 eV threshold cross section is near 4.37072813 Mb, as expected
 @cache
 def get_hydrogenic_sigma_summed_over_l(n: int, l_start: int, l_end: int) -> np.ndarray:
     """Sum of (2l + 1) * sigma(n, l) over l_start <= l <= l_end, on the refined U grid.
@@ -2456,7 +2338,6 @@ def get_hydrogenic_nl_phixstable(lambda_angstrom, n, l_start, l_end, nu_o=None, 
 
     # the U values of the hydrogenic tables, with the points between them (see hydrogenic_subintervals_per_interval)
     u_refined = refined_u_grid(energygrid / energygrid[0])
-    phixstable = np.empty((len(u_refined), 2))
 
     arr_sigma_summed_over_l = get_hydrogenic_sigma_summed_over_l(n, l_start, l_end)
 
@@ -2498,8 +2379,7 @@ def get_hydrogenic_nl_phixstable(lambda_angstrom, n, l_start, l_end, nu_o=None, 
             edge_ryd = (e_o_ev + thresholdenergyev) / ryd_to_ev
             steprows = (firstopen, [[edge_ryd, 0.0], [edge_ryd, 10 ** log_sigma[0] * scale_factor]])
 
-    phixstable[:, 0] = u_refined * thresholdenergyryd
-    phixstable[:, 1] = arr_sigma
+    phixstable = np.column_stack([u_refined * thresholdenergyryd, arr_sigma])
 
     return phixstable if steprows is None else np.insert(phixstable, steprows[0], steprows[1], axis=0)
 
@@ -2509,10 +2389,6 @@ def hyd_gaunt_filename() -> str:
     return hillier_ion_folder(1, 1) + "/5dec96/gbf_n_data.dat"
 
 
-# test: hydrogen n = 1: 13.606 eV threshold cross section is near 6.3029 Mb
-# test: hydrogen n = 5: 2.72 eV threshold cross section is near 37.0 Mb. The source of this value is unknown.
-# gives nearly the same threshold value as get_hydrogenic_nl_phixstable(lambda_angstrom, n, 0, n - 1),
-# on a different grid
 def get_hydrogenic_n_phixstable(lambda_angstrom, n):
     """Evaluate a hydrogenic cross section for a whole shell (CMFGEN type 3), all l of one n.
 
@@ -2634,17 +2510,13 @@ def get_vy95_phixstable(lambda_angstrom, fitcoefficients, *, grid_end: float = 0
     """Verner & Yakovlev (1995) multi-shell ground-state fits (CMFGEN cross section type 9).
 
     The reference is Verner, D. A., Yakovlev, D. G. (1995), A&AS, 109, 125-133, bibcode
-    1995A&AS..109..125V. Each shell contributes only above its own threshold E_th, and the code
-    evaluates the fit at the actual photon energy. See the type-9 branch of SUB_PHOT_GEN in CMFGEN's
-    newsubs/sub_phot_gen.f. There U = FREQ / CROSS_A(LMIN+3) / EV_TO_HZ is the photon energy in
-    eV divided by E_0. Each shell after the first contributes only where
-    FREQ >= EV_TO_HZ * E_th_eV.
+    1995A&AS..109..125V. See the type-9 branch of SUB_PHOT_GEN in CMFGEN's newsubs/sub_phot_gen.f.
+    There U = FREQ / CROSS_A(LMIN+3) / EV_TO_HZ is the photon energy in eV divided by E_0. Each shell
+    after the first contributes only at or above its own threshold E_th.
     """
     energy_ev = fit_energy_grid(grid_end) * (hc_in_ev_angstrom / lambda_angstrom)
-    # The threshold of an inner shell falls between two points of the grid. Two rows at the threshold give the
-    # step of CMFGEN: the first row is without the shell, and the second row is with it. Without them the
-    # downsample joins the two grid points with a ramp. The grid has each energy one time, so only the first
-    # row of a step has the energy of the next row.
+    # Two rows at the threshold of an inner shell give the step of CMFGEN, and not a ramp in the downsample. The
+    # first row is without the shell. It is the only row that has the energy of the next row.
     shell_edges_ev = np.unique([p.E_th_eV for p in fitcoefficients[1:] if energy_ev[0] < p.E_th_eV <= energy_ev[-1]])
     energy_ev = np.sort(np.concatenate((np.union1d(energy_ev, shell_edges_ev), shell_edges_ev)))
     below_step = np.append(energy_ev[:-1] == energy_ev[1:], False)
@@ -2657,8 +2529,6 @@ def get_vy95_phixstable(lambda_angstrom, fitcoefficients, *, grid_end: float = 0
         y_a = params.y_a
         y_w = params.y_w
         shellcrosssection = params.sigma_0 * ((y - 1) ** 2 + y_w**2) * (y**-Q) * ((1 + np.sqrt(y / y_a)) ** -P)
-        # the first shell starts at the level's own ionisation edge, later (inner) shells
-        # only contribute above their own threshold
         if shellnum > 0:
             closed = (energy_ev < params.E_th_eV) | ((energy_ev == params.E_th_eV) & below_step)
             shellcrosssection = np.where(closed, 0.0, shellcrosssection)
@@ -2756,10 +2626,8 @@ def split_coldata_row(row: list[str]) -> tuple[str, str, list[str]]:
     """Split a row of a CMFGEN collision data file into the two level names and the values.
 
     The names come first and the values after them, as CMFGEN reads a row (gen_omega_rd_v2.f).
-    The first value is the first token after the first token that is a number. A row can have more
-    values than the header declares: the P II file writes a value of 10 or more as two tokens
-    ('1  1.539'). For the ions of coldata_split_tens_digit_ions, join_split_tens_digits() joins the two
-    tokens of such a value. For a row with other extra values, the caller takes the first values.
+    The first value is the first number after the first token. A row can have more values than the
+    header declares.
     """
     firstvalue = next((index for index, token in enumerate(row) if index > 0 and is_fortran_number(token)), len(row))
     namefromnameto = "".join(row[:firstvalue])
@@ -2861,10 +2729,10 @@ def read_coldata(atomic_number, ion_stage, dfenergy_levels: pl.DataFrame, args, 
         # the header gives T/1e4 K, or log10(T/K) for the files of coldata_log10_temperature_ions
         return 10.0 ** fortran_float(label) if logtemperatures else fortran_float(label) * 1e4
 
-    coldatafilename = ions_data[atomic_number, ion_stage].coldatafilename
+    filename = coldata_filename(atomic_number, ion_stage)
     if (atomic_number, ion_stage) in bare_nuclei:
         return pl.DataFrame(schema=upsilon_schema)
-    if not coldatafilename:
+    if filename is None:
         otherion = coldata_of_other_ion.get((atomic_number, ion_stage))
         log_comment(
             flog,
@@ -2903,18 +2771,12 @@ def read_coldata(atomic_number, ion_stage, dfenergy_levels: pl.DataFrame, args, 
     summed_pairs: set[tuple[int, int]] = set()
     nlines_to_unsplit_levels = 0
 
-    # total statistical weight per term, to share a term-resolved collision strength over its
-    # J levels. It depends only on the level list, so build it once.
+    # the total statistical weight of each term, to share a term-resolved collision strength over its J levels
     g_sum_of_level_name = {
         levelname: sum(gvalues[levelid] for levelid in levelids)
         for levelname, levelids in level_ids_of_level_name.items()
     }
 
-    filename = (
-        Path(hillier_ion_folder(atomic_number, ion_stage))
-        / ions_data[atomic_number, ion_stage].folder
-        / coldatafilename
-    )
     log_comment(
         flog, ("transitiondata",), f"The collision strengths come from {path_in_data_folder(filename, hillier_folder)}."
     )
@@ -2935,12 +2797,7 @@ def read_coldata(atomic_number, ion_stage, dfenergy_levels: pl.DataFrame, args, 
             if len(line.strip()) == 0:
                 continue  # skip blank lines
 
-            if (
-                header_row != []
-                and temperature_index != -1
-                and num_expected_t_values != -1
-                and re.match(r"^\*{5,}+", line.strip())
-            ):
+            if header_row != [] and re.match(r"^\*{5,}+", line.strip()):
                 log_comment(
                     flog,
                     ("transitiondata",),
@@ -2989,11 +2846,7 @@ def read_coldata(atomic_number, ion_stage, dfenergy_levels: pl.DataFrame, args, 
                             f" num_expected_t_values={num_expected_t_values:d}",
                         )
 
-                # a header can comment out part of its temperature list ('0.2 100.0 ! 0.5 ...').
-                # The slice below counts from the end of the row, so it read the commented labels
-                # as the real ones. Cut the row at the comment first. header_row keeps the full
-                # row: the commented-out test above needs the '!'. Cut at the first comment token,
-                # whether "!" is a token of its own or the start of a token ("!0.5").
+                # a header can comment out part of its temperature list ('0.2 100.0 ! 0.5' or '!0.5')
                 row = row[: next((i for i, token in enumerate(row) if token.startswith("!")), len(row))]
                 temperatures = row[-num_expected_t_values:]
                 best_temperature = min(temperatures, key=lambda t: abs(temperature_k(t) - args.electrontemperature))
@@ -3091,9 +2944,7 @@ def read_coldata(atomic_number, ion_stage, dfenergy_levels: pl.DataFrame, args, 
                 upsilon = fortran_float(upsilonvalues[temperature_index])
                 coll_lines_in += 1
 
-                # the collision file can name a level that the oscillator file does not have.
-                # A membership test, not a try/except KeyError around the whole block: that
-                # would report every KeyError below as an unlisted level.
+                # The collision file can name a level that the oscillator file does not have.
                 # A line can name a J of a level that the oscillator file gives with no J: '5s_2Se[1/2]'
                 # for '5s_2Se'. CMFGEN takes it as a line of that level, and adds the lines of one pair
                 # (gen_omega_rd_v2.f). C IV gives such lines for each level from n = 5.
@@ -3118,7 +2969,8 @@ def read_coldata(atomic_number, ion_stage, dfenergy_levels: pl.DataFrame, args, 
                         f" {nameto}{unlisted_to_message}",
                     )
                     continue
-                if level_ids_of_level_name[namefrom][0] > level_ids_of_level_name[nameto][0]:
+                swapped = level_ids_of_level_name[namefrom][0] > level_ids_of_level_name[nameto][0]
+                if swapped:
                     log_detail(
                         flog,
                         ("transitiondata",),
@@ -3128,9 +2980,6 @@ def read_coldata(atomic_number, ion_stage, dfenergy_levels: pl.DataFrame, args, 
                         f"-> {nameto} {level_ids_of_level_name[nameto]}.",
                     )
                     namefrom, nameto = nameto, namefrom
-                    swapped = True
-                else:
-                    swapped = False
 
                 if len(level_ids_of_level_name[namefrom]) > 1 or len(level_ids_of_level_name[nameto]) > 1:
                     termnamed_lines += 1
@@ -3158,9 +3007,7 @@ def read_coldata(atomic_number, ion_stage, dfenergy_levels: pl.DataFrame, args, 
                         if id_lower == id_upper:
                             continue
                         upsilonscaled = upsilon * (gvalues[id_lower] / lower_g_sum) * (gvalues[id_upper] / upper_g_sum)
-                        # upsilon is symmetric, and the output wants lower id < upper id. The J
-                        # levels of the two terms can interleave, so order the key and do not
-                        # drop the pairs that come out reversed.
+                        # the output wants lower id < upper id, and the J levels of two terms can interleave
                         key = (min(id_lower, id_upper), max(id_lower, id_upper))
                         order = (id_upper, id_lower) if swapped else (id_lower, id_upper)
                         # the summary line after the loop reports the lines that name a J of an unsplit level
@@ -3441,10 +3288,8 @@ def read_hyd_table_file(
 def read_hyd_phixsdata() -> None:
     """Load the hydrogenic photoionisation tables that the type 2, 3 and 8 fits interpolate.
 
-    Fills the module-level hyd_phixs / hyd_gaunt tables. get_hydrogenic_n_phixstable() and
-    read_phixs_tables() call this first. A caller of get_hydrogenic_nl_phixstable() must call it
-    itself. A second call does nothing. The thresholds come from the H I level list, so the index
-    of that list must be the principal quantum number.
+    A second call does nothing. A caller of get_hydrogenic_nl_phixstable() must call this function
+    first, because that function does not load the tables itself.
     """
     global max_hyd_l_n, max_hyd_gaunt_n
     if max_hyd_l_n != -1 and max_hyd_gaunt_n != -1:
@@ -3458,18 +3303,15 @@ def read_hyd_phixsdata() -> None:
             1, 1, devnull
         )
 
-    # the index of the tables below is the principal quantum number, so the H I level list must
-    # have every level. The check exists because read_levels_and_transitions() drops levels with
-    # no transitions. Not an assert: every hydrogenic threshold depends on it, so it must survive
-    # python -O.
+    # read_levels_and_transitions() drops a level with no transitions, and the list index below must
+    # give the principal quantum number n
     if dfhillier_energy_levels["hillierlevelid"].to_list() != list(range(1, dfhillier_energy_levels.height + 1)):
         msg = (
             "The index of the H I level list is not the principal quantum number. The hydrogenic"
             " cross section thresholds would then come from the wrong levels."
         )
         raise ValueError(msg)
-    # the index is n - 1, i.e. the ionisation threshold wavelength of the level with principal
-    # quantum number n
+    # the index is n - 1
     lambdaangstrom_of_n = dfhillier_energy_levels["lambdaangstrom"].to_list()
 
     hyd_filename = hillier_ion_folder(1, 1) + "/5dec96/hyd_l_data.dat"
