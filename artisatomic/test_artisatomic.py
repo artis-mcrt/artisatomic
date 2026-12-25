@@ -1509,6 +1509,12 @@ def test_readboyledata_rejects_a_fractional_file_index(aoife_folder):
     with pytest.raises(ValueError, match="not a whole number"):
         readboyledata.read_levels_and_transitions(2, 1, io.StringIO())
 
+    levels = aoife_tables()["levels_data"].with_columns(pl.col("level_number") + 0.5)
+    levels.write_parquet(aoife_folder / "levels_data.parquet")
+    readboyledata.read_aoife_table.cache_clear()
+    with pytest.raises(ValueError, match="gives the file indices of the column level_number as Float64 values"):
+        readboyledata.read_levels_and_transitions(2, 1, io.StringIO())
+
 
 def test_readdreamdata_reads_the_parquet_file(tmp_path, monkeypatch):
     """The DREAM reader gets the levels from the lines, and A from gA and the g of the upper level."""
@@ -5727,6 +5733,9 @@ def test_photfilereader_reads_the_declared_rows_of_a_type_9_block(tmp_path):
     )
     assert np.array_equal(tworows.leveltables[0]["B", 1], onerow.leveltables[0]["B", 1])
     assert "rows of numbers than that count (1 more)" in tworows.flog.getvalue()
+    # the level id 0 is a level, so its fit gets a table for that level id also
+    ground = read_phot_blocks(tmp_path, phot_block("A", 9, 8, phot_vy95_row))
+    assert ("A", 0) in ground.leveltables[0]
 
     with pytest.raises(
         ValueError, match="B in phot_test declares a count of 12 for cross section type 9, which is not a multiple of 8"
