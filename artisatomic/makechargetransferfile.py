@@ -28,7 +28,6 @@ import argparse
 import math
 import typing as t
 from collections import Counter
-from itertools import starmap
 from pathlib import Path
 
 import argcomplete
@@ -211,11 +210,6 @@ COLUMN_NAMES = "Z_acc ionstage_acc Z_don ionstage_don a b c d eexp tmin tmax aut
 SS11_ZNUM = {elsymbol: elsymbols.index(elsymbol) for elsymbol in ("Ge", "Se", "Br", "Kr", "Rb", "Xe")}
 
 
-def comment_block(lines: list[str]) -> str:
-    """Return the lines as a block of comments of the output file."""
-    return "".join(comment_lines(lines))
-
-
 def format_header(source_counts: Counter[str]) -> str:
     """Build the comment block of the output file: the format, the sources, and the parameters."""
     lines = [
@@ -270,7 +264,7 @@ def format_header(source_counts: Counter[str]) -> str:
         "  Below tmin, an entry with eexp > 0 keeps falling and an entry with eexp = 0 holds its value at tmin.",
         "autoreverse: set from the full list of reactions in this file, not from one source alone.",
     ]
-    return comment_block(lines)
+    return "".join(comment_lines(lines))
 
 
 class CTEntry(t.NamedTuple):
@@ -311,18 +305,12 @@ def fnum(x: float) -> str:
     return f"{x:.6g}"
 
 
-def isclose_published(x: float, y: float) -> bool:
-    """Report whether a Cloudy value matches a paper value to the printed precision.
-
-    The tolerance is the half-ulp of a three-digit value near 1.0. A two-digit paper value can fail
-    it when Cloudy holds more digits than the paper printed. The current files hold no such row.
-    """
-    return math.isclose(x, y, rel_tol=5e-3)
-
-
 def matches_kf96(values: tuple[float, ...], published: tuple[float, ...]) -> bool:
-    """Report whether the Cloudy values match the published values to the printed precision."""
-    return all(starmap(isclose_published, zip(values, published, strict=True)))
+    """Report whether the Cloudy values match the published values to the printed precision.
+
+    The tolerance is one half of the last digit of a three-digit value near 1.0.
+    """
+    return all(math.isclose(x, y, rel_tol=5e-3) for x, y in zip(values, published, strict=True))
 
 
 def kf96_published_text(published: tuple[float, ...]) -> str:
@@ -338,7 +326,6 @@ def read_cloudy_table(text: str, ncols: int) -> dict[tuple[int, int], list[float
     file, the row index + 1 is the charge after the electron loss.
     """
     lines = text.split("\n")
-    # not asserts: input validation must survive python -O
     if lines[0].split()[0] not in {"201903041", "201903042"}:
         msg = "unexpected magic number in the Cloudy file"
         raise ValueError(msg)
@@ -415,7 +402,6 @@ def get_he_entries(sourcedir: Path) -> list[CTEntry]:
         if not line.strip():
             continue
         parts = line.split()
-        # not an assert: input validation must survive python -O
         if len(parts) != 8:
             msg = f"the AR85 table line does not have 8 columns: {line}"
             raise ValueError(msg)
@@ -442,7 +428,6 @@ def read_cds_totals(text: str) -> dict[tuple[str, int], list[float]]:
         if not rawline.strip():
             continue
         line = rawline.rstrip().ljust(212)
-        # not an assert: input validation must survive python -O
         if len(line) != 212:
             msg = f"unexpected line length in the CDS table: {rawline}"
             raise ValueError(msg)
@@ -480,16 +465,10 @@ class SS11Fit(t.NamedTuple):
 def fit_ss11_floor_curve(ks: list[float], usable_min: float = SS11_USABLE_MIN) -> SS11Fit | None:
     """Fit k = floor * (1 + c exp(d t4)) to a curve that is on the radiative floor at all but a few points.
 
-    The function gives None if the curve has fewer than two usable points, or if a point that is
-    not usable is not on the floor. The fit is a line through ln(k / floor - 1) against t4, so
-    two usable points give their two rates exactly. With a = floor and b = eexp = 0, the fit is
-    the term 1 + c exp(d t4) of the KF96 form, which ARTIS evaluates. Towards low temperatures
-    the fit goes to the floor, as the table does. A flat value of the SS11_FLAT_TEMP entry would
-    be Ge3+ + H at 3.36e-14 cm3/s at each temperature, where the table gives 6.03e-13 cm3/s at
-    4e4 K and the floor at 1e4 K.
-
-    tmin and tmax are the fit window, and maxerr is the largest relative error over each point
-    of the window, also the points on the floor.
+    This is the KF96 form with a = floor and b = eexp = 0. The fit is a line through
+    ln(k / floor - 1) against t4. The function gives None if the curve has fewer than two usable
+    points, or if a point that is not usable is not on the floor. tmin and tmax are the fit window.
+    maxerr is the largest relative error over each point of the window, also those on the floor.
     """
     window = [(temp, k) for temp, k in zip(SS11_TGRID, ks, strict=True) if SS11_FIT_TMIN <= temp <= SS11_FIT_TMAX]
     pts = [(temp, k) for temp, k in window if k > usable_min]
@@ -506,17 +485,10 @@ def fit_ss11_floor_curve(ks: list[float], usable_min: float = SS11_USABLE_MIN) -
 def fit_ss11_curve(ks: list[float], usable_min: float = SS11_USABLE_MIN) -> SS11Fit:
     """Fit ln k = ln a + b ln t4 - eexp/T to a tabulated SS11 rate curve.
 
-    The usable points lie in the fit window and above usable_min. Charge transfer competes
-    with the other processes only in the nebular low-temperature regime. Also, some reactions
-    have a floor and then a steep rise. The fit form cannot span that shape over the full
-    tabulated range. tmin and tmax hold the span of the usable points.
-
-    Below tmin, the reader clamps t4 and the Boltzmann factor keeps the true temperature. A fit
-    with eexp > 0 therefore continues to decrease, like the tabulated values. A fit with eexp = 0
-    holds its value at tmin. A curve with fewer than SS11_MIN_POINTS usable points gets the fit
-    of fit_ss11_floor_curve() if that function gives one. Each other such curve gets the flat
-    value of its SS11_FLAT_TEMP entry, with tmin = tmax = SS11_FLAT_TEMP. The result includes the
-    error of that value over the usable points.
+    The usable points lie in the fit window and above usable_min. Some reactions have a floor and
+    then a steep rise, which the fit form cannot span over the full tabulated range. tmin and tmax
+    hold the span of the usable points. A curve with fewer than SS11_MIN_POINTS usable points gets
+    the fit of fit_ss11_floor_curve(), or else the flat value of its SS11_FLAT_TEMP entry.
     """
     pts = [
         (temp, k)
@@ -620,8 +592,6 @@ def set_autoreverse_flags(entries: list[CTEntry]) -> list[CTEntry]:
     """
     keys = [(e.z_acc, e.ionstage_acc, e.z_don, e.ionstage_don) for e in entries]
     duplicates = [key for key, count in Counter(keys).items() if count > 1]
-    # not an assert: this guards written output and must survive python -O. A duplicate
-    # reaction shadows every later fit for that reaction, because the reader takes the first.
     if duplicates:
         msg = f"reactions that appear more than once: {duplicates[:5]}"
         raise ValueError(msg)
