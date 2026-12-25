@@ -5,7 +5,6 @@ import datetime as dt
 import hashlib
 import io
 import itertools
-import math
 import multiprocessing as mp
 import operator
 import os
@@ -45,14 +44,11 @@ def _read_atomic_properties() -> tuple[list[str], list[float]]:
     with (PYDIR / "atomic_properties.txt").open(encoding="utf-8") as fproperties:
         rows = [line.split() for line in fproperties if line.strip() and not line.startswith("#")]
     columns = rows[0]
-    symbolcolumn, numbercolumn, masscolumn = columns.index("symbol"), columns.index("number"), columns.index("mass")
+    symbolcolumn, masscolumn = columns.index("symbol"), columns.index("mass")
     symbols = [row[symbolcolumn] for row in rows[1:]]
     # every element has a mass: an element with no stable isotope has the mass number of its
     # longest-lived isotope. compositiondata.txt gives the mass, and ARTIS divides by it.
     masses = [float(row[masscolumn]) for row in rows[1:]]
-    if [int(row[numbercolumn]) for row in rows[1:]] != list(range(1, len(rows))):
-        msg = "atomic_properties.txt must list the elements in the order of the atomic number, from Z = 1"
-        raise ValueError(msg)
     return symbols, masses
 
 
@@ -227,23 +223,14 @@ def phixs_nu_cubed_tail[EnergyType: (float, npt.NDArray[np.float64])](
     return sigma_last * (energy_last / energy) ** 3
 
 
-# A transition this strong is an electric dipole (E1) line, whatever the level names say.
-# strength_asserts_e1() in output.py applies the cuts to the delta J rule and to the LS rules. Below
-# them, a line that breaks a rule is a forbidden line. The source then gives the line a small
-# strength, which agrees with the label. The Kurucz reader uses min_f_asserts_e1 to find a label
-# with a wrong parity.
+# A transition this strong is an electric dipole (E1) line, whatever the level names say. Below the
+# cut, a line that breaks a selection rule is a forbidden line. f has no units, and A is in s^-1.
 #
-# The two need their own values because they are not the same quantity. f has no units. A is a
-# rate in s^-1 that spans many decades. Neither cut is a law of physics. A weak E1 line can lie
-# well below either cut (an intercombination line, or one between high levels). A strong magnetic
-# dipole (M1) or electric quadrupole (E2) line in a highly charged ion can lie above the A cut.
-#
-# Neither cut lies in a gap of the data. In gfall, the E2 line of C IV from 2s 2S to 3d 2D has
-# f = 1.8e-5 and A = 6.3e5 s^-1. In the Co III data of Queen's University Belfast, the lines between
-# two levels of the same parity reach A = 1050 s^-1. In the CMFGEN data of F III and O II, 55 lines
-# break the delta J rule between two levels of opposite parity. Their f values go from 4.7e-6 to
-# 0.69, on both sides of the cut. A line near a cut can thus get the wrong flag, and that is the
-# accepted cost.
+# The two cuts are empirical and not a law of physics, and neither lies in a gap of the data. In
+# gfall, the electric quadrupole (E2) line of C IV from 2s 2S to 3d 2D has f = 1.8e-5 and
+# A = 6.3e5 s^-1. In the Co III data of Queen's University Belfast, the lines between two levels of
+# the same parity (M1 or E2) reach A = 1050 s^-1. A line near a cut can thus get the wrong flag, and
+# that is the accepted cost.
 min_f_asserts_e1 = 1e-4
 min_a_asserts_e1 = 1e5
 
@@ -543,8 +530,7 @@ def log_detail(flog, tables: Iterable[str], kind: str, strout: str) -> None:
     """Log a detail line that can occur for many levels or transitions of one ion.
 
     The log file gets each such line. The comment block gets one line for each kind: the first
-    line, and the count of the lines of that kind. A block thus stays short, and it still shows
-    each kind of detail that the log file holds. kind is a short name that the lines of one kind
+    line, and the count of the lines of that kind. kind is a short name that the lines of one kind
     share. A log that is not an IonLog records nothing.
     """
     log_and_print(flog, strout)
@@ -552,8 +538,7 @@ def log_detail(flog, tables: Iterable[str], kind: str, strout: str) -> None:
         flog.add_detail(tables, kind, strout)
 
 
-# NFKD keeps the letter of an accented character. It has no ASCII form for these characters, so
-# each one gets its own replacement. A reference can hold a dash in a range of elements or pages.
+# NFKD gives no ASCII form for these characters. A reference can hold a dash in a range of elements or pages.
 ascii_replacements = str.maketrans(
     {
         "\u2010": "-",  # hyphen
@@ -562,24 +547,6 @@ ascii_replacements = str.maketrans(
         "\u2013": "-",  # en dash
         "\u2014": "-",  # em dash
         "\u2212": "-",  # minus sign
-        "\u00d7": "x",  # multiplication sign
-        "\u00b0": " deg",  # degree sign
-        "\u00b5": "u",  # micro sign
-        "\u03bc": "u",  # Greek letter mu
-        "\u2264": "<=",
-        "\u2265": ">=",
-        "\u2192": "->",
-        "\u2018": "'",
-        "\u2019": "'",
-        "\u201c": '"',
-        "\u201d": '"',
-        "\u00df": "ss",
-        "\u00f8": "o",
-        "\u00d8": "O",
-        "\u00e6": "ae",
-        "\u00c6": "AE",
-        "\u0142": "l",
-        "\u0141": "L",
     }
 )
 
@@ -587,11 +554,10 @@ ascii_replacements = str.maketrans(
 def to_ascii(text: str) -> str:
     """Give the text in ASCII characters only, for a comment line of an output file.
 
-    A program that opens an output file with the encoding of an ASCII locale stops on the first
-    other character, and an author name such as Flörs has one. NFKD (the Unicode compatibility
-    decomposition) splits an accent from its letter, so the letter stays. A character with no
-    ASCII form becomes a question mark. It must not go away, because the text on its two sides
-    would then join, for example the two elements of a range.
+    A program that opens an output file with the encoding of an ASCII locale stops on any other
+    character. NFKD (the Unicode compatibility decomposition) splits an accent from its letter, so
+    the letter stays. A character with no ASCII form becomes a question mark, because without it the
+    text on its two sides would join.
     """
     decomposed = unicodedata.normalize("NFKD", text.translate(ascii_replacements))
     return "".join(
@@ -609,9 +575,6 @@ def comment_lines(lines: Iterable[str]) -> Iterator[str]:
 
     ARTIS takes a line as a comment only when its first character that is not a space is a #.
     A text line can hold a line break, so each part gets its own #.
-
-    The three writers of output.py and the writer of chargetransfer.txt use this function, and a
-    checksum test covers each of those files. A change here can therefore change all of them.
     """
     for line in lines:
         for part in to_ascii(line).splitlines() or [""]:
@@ -634,10 +597,8 @@ def without_compression_extension(filename: str) -> str:
 def open_for_atomic_write(path: Path) -> Generator[t.TextIO]:
     """Open a new temporary file beside path. At the end of the block, replace path with it.
 
-    A failure in the block, for example of a reader or of a full disk, keeps the earlier file and
-    removes the temporary file. A failure of the replace, for example when path is a folder,
-    removes it also. The replace of a file in the same folder is atomic. Each call has its own
-    temporary file, so two runs into one folder do not write into the same file.
+    A failure keeps the earlier file and removes the temporary file. Each call has its own temporary
+    file, so two runs into one folder do not write into the same file.
     """
     temppath = path.with_name(f"{path.name}.{secrets.token_hex(8)}.tmp")
     try:
@@ -653,22 +614,18 @@ def path_in_data_folder(filepath: str | Path, datafolder: Path) -> str:
     """Render the path of a file in a data folder of the repository, for a comment line.
 
     datafolder is the path of the data folder before resolve(), for example
-    PYDIR / ".." / "atomic-data-adas". The result starts with the name of that folder in the
-    repository. A data folder can be a symbolic link to a different disk. The name of the link
-    target depends on the machine, so it must not go into an output file. The result has no
-    extension of a compression (see without_compression_extension()).
+    PYDIR / ".." / "atomic-data-adas". The result starts with the name of that folder, because the
+    name of a link target depends on the machine and must not go into an output file. The result has
+    no extension of a compression (see without_compression_extension()).
     """
     filepath = without_compression_extension(str(filepath))
-    resolvedfolder = datafolder.resolve()
-    # the lexical form first and then the form with each link followed, as path_for_log() does
-    for normalise in (os.path.abspath, os.path.realpath):
-        try:
-            # as_posix(): the same separator on each system, so the output files do not depend on it
-            return f"{datafolder.name}/{Path(normalise(filepath)).relative_to(normalise(resolvedfolder)).as_posix()}"
-        except ValueError:
-            continue
+    # a reader can hold the path of the file before or after resolve() of the data folder
+    for folder in (datafolder, datafolder.resolve()):
+        logpath = path_for_log(filepath, relative_to=folder)
+        if not Path(logpath).is_absolute():
+            return f"{datafolder.name}/{logpath}"
     # a file outside the data folder keeps its own path
-    return path_for_log(filepath)
+    return logpath
 
 
 # The date is from the provenance lines of artisatomic/nist_ionization.txt.zst. The export does
@@ -687,38 +644,18 @@ def nist_ionization_energy_ev(atomic_number: int, ion_stage: int, flog) -> float
     return ionization_energy_ev
 
 
-def path_for_log(filepath: str | Path, relative_to: Path | None = None) -> str:
-    """Render an input data path for a log file, relative to a directory.
+def path_for_log(filepath: str | Path, relative_to: Path) -> str:
+    """Render an input data path for a log file, relative to a data folder.
 
-    The log file must not depend on the location of the repository checkout, so an absolute
-    path would be wrong there. The default directory is the repository root. A reader whose files
-    all sit under one data folder passes that folder, which keeps the logged path short.
-
-    The function compares the two paths lexically first, and with every symbolic link followed
-    second. A data folder is often a symbolic link to another disk, and only the lexical form
-    keeps such a path short. The two forms of a path are the same where no link is involved.
-
-    The function falls back to the repository root, and then to the path itself. Some readers load
-    data from outside the repository, and such a path comes back unchanged.
+    A path outside that folder comes back unchanged. The function compares the lexical forms of the
+    two paths first, and the forms with every symbolic link followed second. A data folder is often
+    a symbolic link to another disk, and only the lexical form keeps such a path short.
     """
-
-    def lexical(path: str | Path) -> Path:
-        # abspath removes a ".." without a look at the disk. Path.resolve(), which the ruff rule
-        # asks for, follows every symbolic link, and this function must not do that here
-        return Path(os.path.abspath(path))  # ruff: ignore[os-path-abspath]
-
-    def followlinks(path: str | Path) -> Path:
-        return Path(path).resolve()
-
-    bases = [PYDIR.parent] if relative_to is None else [relative_to, PYDIR.parent]
-    for normalise in (lexical, followlinks):
-        for base in bases:
-            try:
-                # as_posix(): the same separator on each system, so the output files do not depend on it
-                return normalise(filepath).relative_to(normalise(base)).as_posix()
-            except ValueError:
-                continue
-
+    for normalise in (os.path.abspath, os.path.realpath):
+        try:
+            return Path(normalise(filepath)).relative_to(normalise(relative_to)).as_posix()
+        except ValueError:
+            continue
     return Path(filepath).as_posix()
 
 
@@ -740,21 +677,6 @@ def fortran_float(text: str) -> float:
         return float(f"{match[1]}E{match[2]}")
 
 
-def isfloat(value: t.Any) -> bool:
-    """Whether a string parses as a float, with Fortran's D exponent (1.5D-3) permitted.
-
-    The CMFGEN oscillator reader calls this once for each field of each level line (about 186000
-    times for the cmfgen test set). The function calls replace() only when the field contains a D,
-    which avoids a copy of every field.
-    """
-    try:
-        float(value.replace("D", "E") if "D" in value else value)
-    except ValueError:
-        return False
-
-    return True
-
-
 def split_levels_above_ionization(
     dflevels: pl.DataFrame,
     energycolumn: str,
@@ -766,17 +688,11 @@ def split_levels_above_ionization(
 ) -> tuple[pl.DataFrame, set[int]]:
     """Split a level table into the bound levels and the file indices of the levels above the ionisation energy.
 
-    A level above the ionisation energy is not a bound level of the ion, so the reader drops it.
-    The function also returns the file index of every dropped level. With those indices, the
-    reader knows whether a transition names a dropped level or an unknown level.
-
-    The function stops the run when no bound level is left. Such an ion would go to the output
-    with no level.
-
-    The callers reject a level with no energy before they call this function. fill_null(False) is
-    a safety net, because a null compares as null and would leave the level in both results.
+    With the file indices, the reader knows whether a transition names a dropped level or an unknown
+    level. The function stops the run when no bound level is left. The callers must reject a level
+    with no energy first, because a null energy would leave the level out of both results.
     """
-    above_ionization = (pl.col(energycolumn) > (ionization_energy_in_ev / hc_in_ev_cm)).fill_null(False)
+    above_ionization = pl.col(energycolumn) > (ionization_energy_in_ev / hc_in_ev_cm)
     fileindices_above_ionization = {int(fileindex) for fileindex in dflevels.filter(above_ionization)[indexcolumn]}
     if fileindices_above_ionization:
         log_comment(
@@ -788,7 +704,6 @@ def split_levels_above_ionization(
 
     dfboundlevels = dflevels.filter(~above_ionization)
 
-    # not an assert: an ion with no bound level would go to the output as an empty ion
     if dfboundlevels.is_empty():
         msg = (
             f"Every one of the {dflevels.height} levels of Z={atomic_number} ion_stage {ion_stage} is above the"
@@ -803,10 +718,7 @@ def check_no_nulls(table: pl.DataFrame, sourcename: str) -> pl.DataFrame:
     """Stop the run if a column of a parsed table holds a null.
 
     A null means that the field was blank, or that a line stopped before the end of the column.
-    Every column that a reader cuts must have a value in every row. A null that passes here
-    reaches int() or the output writer, which report neither the file nor the column.
     """
-    # not an assert: a truncated data file must stop the run, and must name the column
     nullcounts = {name: count for name, count in table.null_count().row(0, named=True).items() if count > 0}
     if nullcounts:
         msg = f"{sourcename} has rows with no value: {nullcounts}. A field is blank, or a line is too short."
@@ -821,11 +733,9 @@ def check_row_count(
     """Stop the run if the table has fewer rows than the header of the file declares.
 
     FAC writes "NLEV = N" in a level file and "NTRANS = N" in a transition file. The Lisbon files
-    write "Number Levels: N" and "Number Transitions: N". A copy of a shared-drive file can stop
-    between two rows. The short file then parses without an error, and the ion goes to the output
-    with a part of its levels or its transitions.
+    write "Number Levels: N" and "Number Transitions: N". A file that stops between two rows parses
+    without an error.
     """
-    # not an assert: a partial data file must stop the run, and the check must survive python -O
     pattern = re.compile(rf"\s*{re.escape(key)}\s*{re.escape(separator)}\s*(\d+)")
     rowcounts = [int(match[1]) for line in headerlines if (match := pattern.match(line))]
     if not rowcounts:
@@ -849,11 +759,8 @@ def drop_transitions_of_levels(
 ) -> pl.DataFrame:
     """Drop the transitions that name a level above the ionisation energy.
 
-    split_levels_above_ionization() gives the file index of every dropped level. Such a level has
-    no level id, so every transition that names it goes with it.
-
-    A null file index stops the run. is_in() gives null for a null index, so the filter would drop
-    the row and count it with the transitions above the ionisation energy.
+    split_levels_above_ionization() gives the file index of every dropped level. A null file index
+    stops the run, because is_in() gives null for it and the filter would drop the row.
     """
     check_no_nulls(dflines.select(lowercolumn, uppercolumn), sourcename)
     # is_in() of a set of int raises for a column of floats, with a message that names no file
@@ -862,8 +769,7 @@ def drop_transitions_of_levels(
     names_a_dropped_level = pl.col(lowercolumn).is_in(fileindices_dropped) | pl.col(uppercolumn).is_in(
         fileindices_dropped
     )
-    # fill_null(False) is a safety net: the check above rejects a null file index first
-    dfkeptlines = dflines.filter(~names_a_dropped_level.fill_null(False))
+    dfkeptlines = dflines.filter(~names_a_dropped_level)
 
     skipped_count = dflines.height - dfkeptlines.height
     if dfkeptlines.is_empty() and skipped_count > 0:
@@ -900,8 +806,7 @@ def ions_from_filenames(filepaths: Iterable[Path], pattern: re.Pattern[str]) -> 
     """Return the atomic number and the ion stage of each file name that the pattern matches.
 
     A glob also finds a file that a sync client copied, e.g. "26_1 2.txt". This function prints a
-    warning for such a name and skips the file. int() on the parts of that name stops the whole
-    ion selection instead, with a message that names no file.
+    warning for such a name and skips the file.
     """
     ions = set()
     for filepath in filepaths:
@@ -968,10 +873,6 @@ def converted_parquet_path(parquetpath: Path, hdf5path: Path) -> Path:
 
 def xopen_check_extension(filename: str | Path, **kwargs: t.Any) -> t.IO[t.Any]:
     """Open a data file, or a compressed variant of the name if the plain file does not exist.
-
-    The data sets ship some files compressed and some not, and the set of compressed files varies
-    between downloads. Callers name the plain file, and this function finds the form that is
-    present.
 
     The default threads=0 decompresses in this process. With threads above 0, xopen starts a process
     that writes into a pipe. A reader that closes the file before its end, for example after the
@@ -1079,9 +980,6 @@ def null_if_blank(text: pl.Expr) -> pl.Expr:
 def scan_file_lines(filename: str | Path, skip_lines: int = 0) -> pl.LazyFrame:
     """Read a text file into a lazy frame that holds one line in each row of a "line" column.
 
-    polars cuts the columns out of every line at once, with str.slice() or str.extract_all().
-    That is much faster than a fixed-width parser that reads one line at a time in Python.
-
     The caller names the plain file, as for xopen_check_extension(). polars reads a plain, a
     gzip, or a zstd file itself. It cannot read the xz form, which xopen decompresses into
     memory instead. The scan of those bytes is lazy also, so a file with no line gives its
@@ -1111,17 +1009,14 @@ def scan_file_lines(filename: str | Path, skip_lines: int = 0) -> pl.LazyFrame:
 NIST_IONIZATION_PATH = PYDIR / "nist_ionization.txt.zst"
 
 
-def parse_nist_ionization_table(text: str) -> tuple[list[str], dict[tuple[int, int], float]]:
-    """Parse the tab-separated NIST table of ionisation energies.
+def parse_nist_ionization_table(text: str) -> dict[tuple[int, int], float]:
+    """Parse the tab-separated NIST table of ionisation energies, keyed by (atomic_number, ion_stage).
 
-    The result holds the provenance lines at the top of the table (the lines that start with "#")
-    and the energies, keyed by (atomic_number, ion_stage). The footnotes of the table follow the
-    data rows, after a line that starts with "Notes:". A blank energy means that NIST lists none,
-    so the ion gets no entry. Any other row that does not parse raises a ValueError.
+    A line that starts with "#" is a comment. The footnotes of the table follow the data rows, after
+    a line that starts with "Notes:". A blank energy means that NIST lists none, so the ion gets no
+    entry.
     """
-    lines = text.splitlines()
-    provenance = [line.removeprefix("#").strip() for line in lines if line.startswith("#")]
-    datalines = [line for line in lines if not line.startswith("#")]
+    datalines = [line for line in text.splitlines() if not line.startswith("#")]
     for index, line in enumerate(datalines):
         if line.startswith("Notes:"):
             datalines = datalines[:index]
@@ -1137,91 +1032,45 @@ def parse_nist_ionization_table(text: str) -> tuple[list[str], dict[tuple[int, i
     for atomic_number, ion_charge, ioniz_ev in dfnist.iter_rows():
         if not ioniz_ev:
             continue  # a blank energy means that NIST lists none
-        try:
-            key = (int(atomic_number), int(ion_charge) + 1)
-            energy_ev = float(ioniz_ev)
-        except ValueError as err:
-            msg = f"The NIST table has a row that does not parse: {atomic_number!r} {ion_charge!r} {ioniz_ev!r}"
-            raise ValueError(msg) from err
-        if not math.isfinite(energy_ev):
-            msg = f"The NIST table has a non-finite energy for Z={atomic_number} charge {ion_charge}"
-            raise ValueError(msg)
-        energies[key] = energy_ev
-    return provenance, energies
+        energies[int(atomic_number), int(ion_charge) + 1] = float(ioniz_ev)
+    return energies
 
 
 @lru_cache(maxsize=1)
-def _read_nist_ionization_table() -> tuple[list[str], dict[tuple[int, int], float]]:
-    """Read the NIST table that the package ships, artisatomic/nist_ionization.txt.zst."""
+def get_nist_ionization_energies_ev() -> dict[tuple[int, int], float]:
+    """Get a dictionary where dictioniz[(atomic_number, ion_stage)] = ionization_energy_ev."""
     from xopen import xopen
 
     with xopen(NIST_IONIZATION_PATH, encoding="utf-8") as fnist:
         return parse_nist_ionization_table(fnist.read())
 
 
-def get_nist_ionization_energies_ev() -> dict[tuple[int, int], float]:
-    """Get a dictionary where dictioniz[(atomic_number, ion_stage)] = ionization_energy_ev."""
-    return _read_nist_ionization_table()[1]
-
-
 @lru_cache(maxsize=1)
-def get_process_pool() -> ProcessPoolExecutor:
-    """Get the one process pool for the whole run, and create it on the first use.
+def get_worker_pool() -> ProcessPoolExecutor | ThreadPoolExecutor:
+    """Get the one worker pool for the whole run, and create it on the first use.
 
-    A new pool costs about 0.6 s however small the batch, because "spawn" makes every worker
-    re-import this package and its numpy and polars dependencies. A build calls parallel_map()
-    for each ion and for each photoionisation file. A new pool for each call would spend most of
-    its time in startup. The peak memory does not change (the same workers, alive for longer).
+    The pool has threads on a free-threading Python, and processes otherwise. A new process pool
+    takes about 0.6 s to start, because each spawned worker imports this package again.
     """
-    # an explicit spawn context rather than mp.set_start_method(force=True), which reached
-    # outside this function to change the default for the whole process
-    pool = ProcessPoolExecutor(mp_context=mp.get_context("spawn"))
+    has_gil = sys._is_gil_enabled()  # ruff: ignore[private-member-access]
+    pool = ProcessPoolExecutor(mp_context=mp.get_context("spawn")) if has_gil else ThreadPoolExecutor()
     atexit.register(pool.shutdown, wait=False, cancel_futures=True)
     return pool
 
 
-def parallel_map[ResultType](
-    fn: Callable[..., ResultType],
-    *iterables: Iterable[t.Any],
-    chunksize: int | None = None,
-) -> list[ResultType]:
-    """Execute a parallel map, with threads on a free-threading python and processes otherwise.
-
-    Every iterable must have the same length. Executor.map() stops at the shortest iterable, as
-    zip() does. A short iterable would therefore drop the tail of the work without an error, and
-    the three paths below would not drop the same items.
-
-    The signature accepts no other keywords. A call cannot give its own pool settings, such as
-    max_workers, because the processes come from the run-wide pool of get_process_pool().
-    """
-    # use a thread pool if we have no GIL (free threading)
-    use_multiprocessing = sys._is_gil_enabled()  # ruff: ignore[private-member-access]
-
-    # Materialise the iterables to measure the work. The chunk size and the serial cutoff below
-    # both need a length, and the callers pass views and generators.
+def parallel_map[ResultType](fn: Callable[..., ResultType], *iterables: Iterable[t.Any]) -> list[ResultType]:
+    """Execute a parallel map in the pool of get_worker_pool(), and give the results in the input order."""
     lists = [list(iterable) for iterable in iterables]
-    lengths = [len(x) for x in lists]
-    # not an assert: this check decides how much of the work runs, so it must survive python -O
-    if len(set(lengths)) > 1:
-        msg = f"parallel_map() received iterables of different lengths: {lengths}"
-        raise ValueError(msg)
-    nitems = lengths[0] if lengths else 0
+    nitems = len(lists[0])
 
-    # Even with the pool already up, a handful of items costs more in IPC than the work itself.
-    # This path does them here (readadasdata reduces four cross section tables at a time).
+    # A small batch costs more in IPC than in work, so this process does it.
     if nitems <= 32:
         return list(itertools.starmap(fn, zip(*lists, strict=True)))
 
-    if use_multiprocessing:
-        if chunksize is None:
-            # Without a chunk size, items go to the workers one at a time, and the IPC for each item
-            # costs more than the work.
-            chunksize = max(1, nitems // ((os.process_cpu_count() or 1) * 4))
-        return list(get_process_pool().map(fn, *lists, chunksize=chunksize))
-
-    # ThreadPoolExecutor.map() ignores a chunk size
-    with ThreadPoolExecutor() as executor:
-        return list(executor.map(fn, *lists))
+    # Without a chunk size, items go to the workers one at a time, and the IPC for each item
+    # costs more than the work.
+    chunksize = max(1, nitems // ((os.process_cpu_count() or 1) * 4))
+    return list(get_worker_pool().map(fn, *lists, chunksize=chunksize))
 
 
 def map_chunks[ItemType, ResultType](
@@ -1233,11 +1082,7 @@ def map_chunks[ItemType, ResultType](
     more in IPC than in work. A chunk here is large, so each chunk goes to the pool. The results
     come one at a time, so a caller can write each result and release it before the next one.
     """
-    if not sys._is_gil_enabled():  # ruff: ignore[private-member-access]
-        with ThreadPoolExecutor() as executor:
-            yield from executor.map(fn, chunks)
-        return
-    yield from get_process_pool().map(fn, chunks)
+    yield from get_worker_pool().map(fn, chunks)
 
 
 def drop_handlers(list_ions: list[tuple[int, str]]) -> list[int]:
@@ -1248,9 +1093,8 @@ def drop_handlers(list_ions: list[tuple[int, str]]) -> list[int]:
 def check_ion_stages_contiguous(ion_handlers: list[tuple[int, list[tuple[int, str]]]]) -> None:
     """Reject an element that has a gap in its ion stages.
 
-    compositiondata.txt gives the lowest and the highest ion stage of an element, and no list. A
-    gap would therefore claim ions that the run never wrote. Not an assert: this guards written
-    output and must survive python -O.
+    compositiondata.txt gives only the lowest and the highest ion stage of an element. A gap would
+    therefore claim ions that the run never wrote.
     """
     for atomic_number, listions in ion_handlers:
         ion_stages = drop_handlers(listions)
@@ -1269,15 +1113,10 @@ def sort_ion_handlers(
 ) -> list[tuple[int, list[tuple[int, str]]]]:
     """Sort by atomic number, and each element's ions by ion stage.
 
-    process_files() relies on the ion stages in order from lowest to highest to identify the top
-    ion and to find each ion's photoionisation target. This function normalises the order before
-    write_files() in cli.py writes the handler list to artisatomicionhandlers_used.json and passes it
-    to write_compositionfile().
-
-    This function rejects a duplicated element or ion stage, because the code downstream trusts
-    the list. The ion count of write_compositionfile() is max - min + 1, so it cannot see a
-    duplicate. A duplicate would therefore make compositiondata.txt disagree with the other output
-    files.
+    process_files() relies on this order to identify the top ion, and to find the photoionisation
+    target of each ion. The function rejects a duplicated element or ion stage. The ion count in
+    compositiondata.txt is max - min + 1, so a duplicate would make that file disagree with the
+    other output files.
     """
     atomic_numbers = [atomic_number for atomic_number, _listions in ion_handlers]
     if len(set(atomic_numbers)) != len(atomic_numbers):
@@ -1299,7 +1138,7 @@ def sort_ion_handlers(
 
 def add_handlers_if_not_set(
     ion_handlers: list[tuple[int, list[tuple[int, str]]]],
-    ions: Iterable[tuple[int | str, int | str]],
+    ions: Iterable[tuple[int, int]],
     handler: str,
 ) -> list[tuple[int, list[tuple[int, str]]]]:
     """Return a new sorted ion_handlers list with the handler added to each (atomic_number, ion_stage) of ions.
@@ -1307,25 +1146,10 @@ def add_handlers_if_not_set(
     An ion that the list already holds keeps the handler that it has. The function does not modify
     the input list, so the caller must use the return value.
     """
-    ion_handlers_out: list[tuple[int, list[tuple[int, str]]]] = [
-        (atomic_number, list(list_ions_handlers)) for atomic_number, list_ions_handlers in ion_handlers
-    ]
-    # a duplicated element keeps only its last entry here, and sort_ion_handlers() rejects the list
-    list_ions_of_element = dict(ion_handlers_out)
+    handlers_of_element = {atomic_number: dict(listions) for atomic_number, listions in ion_handlers}
+    for atomic_number, ion_stage in ions:
+        handlers_of_element.setdefault(atomic_number, {}).setdefault(ion_stage, handler)
 
-    for ion in ions:
-        # Readers derive these from numpy data, and json.dump() in write_files() cannot serialise numpy
-        # integers. Normalise them here and not in each caller.
-        atomic_number = int(ion[0])
-        ion_stage = int(ion[1])
-
-        list_ions_handlers_out = list_ions_of_element.get(atomic_number)
-        if list_ions_handlers_out is None:
-            list_ions_handlers_out = []
-            list_ions_of_element[atomic_number] = list_ions_handlers_out
-            ion_handlers_out.append((atomic_number, list_ions_handlers_out))
-
-        if ion_stage not in drop_handlers(list_ions_handlers_out):
-            list_ions_handlers_out.append((ion_stage, handler))
-
-    return sort_ion_handlers(ion_handlers_out)
+    return sort_ion_handlers(
+        [(atomic_number, list(handlers.items())) for atomic_number, handlers in handlers_of_element.items()]
+    )

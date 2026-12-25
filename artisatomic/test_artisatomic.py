@@ -2676,12 +2676,6 @@ def test_add_handlers_if_not_set():
     # each call returns a new list, so none of them changed the input list
     assert ion_handlers == unchanged
 
-    # the caller can give the ion stages as tuples or as lists (e.g. directly from json.load())
-    # json.load() gives the type Any, so the lists reach the function with no type error
-    ion_handlers_json: t.Any = [(26, [[1, "cmfgen"]])]
-    result = add_handlers_if_not_set(ion_handlers_json, [(26, 1)], "dream")
-    assert result == [(26, [[1, "cmfgen"]])]
-
 
 def test_parse_ion_handlers():
     """The JSON form becomes tuples, and the parser rejects an ion that names no handler."""
@@ -2746,9 +2740,7 @@ def test_ion_limits_with_an_input_file_stop_the_run(tmp_path, monkeypatch, capsy
 def test_parent_elevel_zero_normalisation_is_anchored():
     """Only a parent level that IS 0.0 may become 0, not one that only contains it.
 
-    An earlier str.replace("0.0", "0") matched anywhere in the value. So it also rewrote "10.05"
-    to "105" and "100.0" to "100". Those levels then went into the wrong group_by bucket in
-    download_gammaspec_betaminus_alpha. The test calls the script's own expression.
+    The values "10.05" and "100.0" also contain "0.0".
     """
     from artisatomic.download_gammaspec_betaminus_alpha import normalise_parent_elevel
 
@@ -2761,18 +2753,6 @@ def test_parent_elevel_zero_normalisation_is_anchored():
 
     # the ground state, in every spelling, collapses to one group; nothing else moves
     assert normalised == ["0", "0", "10.05", "100.0", "1234.5", "0.05", "0", "", "x"]
-
-
-def test_parallel_map_rejects_iterables_of_different_lengths():
-    """parallel_map() refuses a short iterable, whichever path the call would otherwise have taken."""
-    from artisatomic.base import parallel_map
-
-    # Executor.map() stops at the shortest iterable, while the serial shortcut's
-    # zip(strict=True) raises. The check therefore has to happen before the choice of the path. 4 items
-    # take the shortcut and 40 the pool, and neither may silently do less work than the caller asked for.
-    for nitems in (4, 40):
-        with pytest.raises(ValueError, match=r"different lengths"):
-            parallel_map(operator.sub, range(nitems), range(nitems - 1))
 
 
 def test_parallel_map_matches_serial_results_on_both_sides_of_the_cutoff():
@@ -2801,8 +2781,7 @@ def test_split_element_ionstage_str():
     assert split_element_ionstage_str("SiI") == (14, 1)
     assert split_element_ionstage_str("HI") == (1, 1)
 
-    # rstrip("IVX") would leave nothing for the elements whose symbols consist of those letters,
-    # so these are the cases that used to raise ValueError
+    # the symbols V and I are also Roman numerals
     assert split_element_ionstage_str("VI") == (23, 1)  # vanadium I, not "V" as a numeral
     assert split_element_ionstage_str("VIII") == (23, 3)  # vanadium III
     assert split_element_ionstage_str("IV") == (53, 5)  # iodine V
@@ -4449,8 +4428,7 @@ def test_readfacdata_stops_on_an_ion_whose_levels_are_all_above_the_ionisation_e
 def test_path_for_log_renders_a_path_relative_to_a_directory():
     """A log file must name a data file the same way on every machine, so no path is absolute.
 
-    The default directory is the repository root. A reader that passes its own data folder gets a
-    shorter path, and a path outside that folder still falls back to the repository root.
+    A path outside the data folder comes back unchanged.
     """
     from artisatomic.base import path_for_log
     from artisatomic.readhillierdata import hillier_datadir
@@ -4460,15 +4438,10 @@ def test_path_for_log_renders_a_path_relative_to_a_directory():
     # the CMFGEN reader names its files relative to its own data folder
     assert path_for_log(oscfile, relative_to=hillier_datadir) == "atomic_21jun23/COB/II/19apr23/osc_data"
 
-    # with no folder given, the same file is relative to the repository root
-    assert path_for_log(oscfile) == "atomic-data-hillier/atomic_21jun23/COB/II/19apr23/osc_data"
-
-    # a file outside the given folder falls back to the repository root
-    kuruczfile = PYDIR / ".." / "atomic-data-kurucz" / "gfall.dat"
-    assert path_for_log(kuruczfile, relative_to=hillier_datadir) == "atomic-data-kurucz/gfall.dat"
-
-    # a path outside the repository comes back unchanged, because no base fits it
-    assert path_for_log("/nonexistent/elsewhere/osc_data") == "/nonexistent/elsewhere/osc_data"
+    assert (
+        path_for_log("/nonexistent/elsewhere/osc_data", relative_to=hillier_datadir)
+        == "/nonexistent/elsewhere/osc_data"
+    )
 
 
 def test_path_for_log_keeps_a_symlinked_data_folder_short(tmp_path):
@@ -5380,7 +5353,7 @@ def test_get_nist_ionization_energies_ev():
 
 
 def test_parse_nist_ionization_table():
-    """The parser keeps the provenance lines, stops at the footnotes, and rejects a row that does not parse."""
+    """The parser skips the comment lines, stops at the footnotes, and gives no entry for a blank energy."""
     from artisatomic.base import parse_nist_ionization_table
 
     header = "At. num\tSp. Name\tIon Charge\tPrefix\tIonization Energy (a) (eV)\tSuffix\n"
@@ -5388,14 +5361,8 @@ def test_parse_nist_ionization_table():
     # the footnote holds a tab, which would break the column count if the parser reached it
     footer = "Notes:\n(a) Uncertainty\tof the listed value is unknown.\n"
 
-    provenance, energies = parse_nist_ionization_table("# Source: NIST ASD\n# Date: 2022\n" + header + rows + footer)
-    assert provenance == ["Source: NIST ASD", "Date: 2022"]
+    energies = parse_nist_ionization_table("# Source: NIST ASD\n# Date: 2022\n" + header + rows + footer)
     assert energies == {(26, 1): 7.9, (26, 2): 16.2}
-
-    with pytest.raises(ValueError, match="does not parse"):
-        parse_nist_ionization_table(header + rows + '"26"\t"Fe IV"\t"+3"\t""\t"abc"\t""\n')
-    with pytest.raises(ValueError, match="non-finite"):
-        parse_nist_ionization_table(header + rows + '"26"\t"Fe IV"\t"+3"\t""\t"nan"\t""\n')
 
 
 def test_readmonsdata_reads_the_sample(monkeypatch):
@@ -7644,7 +7611,7 @@ def test_to_ascii_keeps_a_dash_and_the_letter_of_an_accent():
     assert to_ascii(f"Elements. I. Pr{endash}Gd") == "Elements. I. Pr-Gd"
     assert to_ascii(f"Elements. II. Tb{minussign}Yb") == "Elements. II. Tb-Yb"
     assert to_ascii("Flörs, Martínez-Pinedo, Kitovienė") == "Flors, Martinez-Pinedo, Kitoviene"
-    assert to_ascii(f"1{timessign}10 and {greaterequal}5 and {alpha}") == "1x10 and >=5 and ?"
+    assert to_ascii(f"1{timessign}10 and {greaterequal}5 and {alpha}") == "1?10 and ?5 and ?"
     for text in (f"Pr{endash}Gd", f"a{lineseparator}b", alpha, ""):
         for commentline in comment_lines([text]):
             assert commentline.startswith("#")

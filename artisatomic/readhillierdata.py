@@ -30,7 +30,6 @@ from artisatomic.base import hc_in_ev_angstrom
 from artisatomic.base import hc_in_ev_cm
 from artisatomic.base import ion_label
 from artisatomic.base import IonLog
-from artisatomic.base import isfloat
 from artisatomic.base import log_and_print
 from artisatomic.base import log_comment
 from artisatomic.base import log_detail
@@ -678,7 +677,7 @@ def read_levels_and_transitions_from_file(
         for line in fhillierosc:
             linesread += 1
             row = line.split()
-            if len(row) == levelcolcount and all(map(isfloat, row[1:])):
+            if len(row) == levelcolcount and all(map(is_fortran_number, row[1:])):
                 hillierlevelid = int(row[colindex["hillierlevelid"]].lstrip("-"))
                 levelname = row[colindex["levelname"]]
                 energyabovegsinpercm = fortran_float(row[colindex["energyabovegsinpercm"]])
