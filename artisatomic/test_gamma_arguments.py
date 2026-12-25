@@ -120,6 +120,7 @@ def run_with_responses(monkeypatch, tmp_path: Path, sc44_response: str) -> Path:
 
 
 sc44_rows = [nudat_row("0.0", "G", "1157.020", "99.9"), nudat_row("0.0", "G", "1499.46", "0.908")]
+novalue_message = "A gamma line of the ground level has no energy or no intensity for 1 nuclides: sc44"
 
 
 def test_a_complete_ground_level_table_replaces_the_spectrum(monkeypatch, tmp_path, capsys):
@@ -151,19 +152,33 @@ def test_the_decay_tables_come_from_the_folder_of_the_option(monkeypatch, tmp_pa
     assert spectrumpath.read_text(encoding="utf-8") == "2\n1.157  0.9990\n1.499  0.0091\n"
 
 
-def test_a_truncated_table_keeps_the_earlier_spectrum(monkeypatch, tmp_path):
-    """A response that stops after one complete row must not give a spectrum of one line."""
-    spectrumpath = run_with_responses(monkeypatch, tmp_path, nudat_response(sc44_rows[:1], complete=False))
-    with pytest.raises(SystemExit, match="NuDat returned an incomplete table for 1 nuclides: sc44"):
-        gamma.main()
-    assert spectrumpath.read_text(encoding="utf-8") == "the spectrum of an earlier run\n"
-
-
-def test_an_unknown_parent_level_is_not_the_ground_level(monkeypatch, tmp_path):
-    """A parent level of asterisks is unknown. Its lines must not replace the spectrum of the ground level."""
-    rows = [nudat_row("**********", "G", "271.24", "86.7")]
-    spectrumpath = run_with_responses(monkeypatch, tmp_path, nudat_response(rows))
-    with pytest.raises(SystemExit, match="The NuDat table of 1 nuclides has no ground level: sc44"):
+@pytest.mark.parametrize(
+    ("rows", "complete", "message"),
+    [
+        # the response stops after one complete row
+        (sc44_rows[:1], False, "NuDat returned an incomplete table for 1 nuclides: sc44"),
+        # a parent level of asterisks and a blank parent level are unknown, and not the ground level
+        *(
+            ([nudat_row(level, "G", "271.24", "86.7")], True, "The NuDat table of 1 nuclides has no ground level: sc44")
+            for level in ("**********", "")
+        ),
+        # a gamma line with no energy or no intensity would leave a part of the gamma energy out of the spectrum
+        *(
+            ([*sc44_rows, nudat_row("0.0", "G", energy_kev, intensity)], True, novalue_message)
+            for energy_kev, intensity in (("**********", "5.0"), ("", "5.0"), ("2656.5", "**********"), ("2656.5", ""))
+        ),
+        # no gamma line of the ground level has an intensity
+        (
+            [nudat_row("0.0", "G", "1157.020", "**********"), nudat_row("0.0", "G", "1499.46", "")],
+            True,
+            novalue_message,
+        ),
+    ],
+)
+def test_a_bad_table_keeps_the_earlier_spectrum(monkeypatch, tmp_path, rows, complete, message):
+    """A table that does not give each gamma line of the ground level stops the nuclide with a message."""
+    spectrumpath = run_with_responses(monkeypatch, tmp_path, nudat_response(rows, complete=complete))
+    with pytest.raises(SystemExit, match=message):
         gamma.main()
     assert spectrumpath.read_text(encoding="utf-8") == "the spectrum of an earlier run\n"
 
@@ -176,44 +191,9 @@ def test_a_line_of_an_unknown_parent_level_stays_out_of_the_ground_level_spectru
     assert spectrumpath.read_text(encoding="utf-8") == "2\n1.157  0.9990\n1.499  0.0091\n"
 
 
-@pytest.mark.parametrize("novalue", ["**********", ""])
-@pytest.mark.parametrize("field", ["energy", "intensity"])
-def test_a_ground_level_gamma_line_with_no_value_keeps_the_earlier_spectrum(monkeypatch, tmp_path, field, novalue):
-    """A gamma line with no energy or no intensity must stop the nuclide.
-
-    The spectrum would otherwise lack a part of the gamma energy, and no message would show that.
-    A field with no value is blank, or it holds asterisks.
-    """
-    energy_kev, intensity = (novalue, "5.0") if field == "energy" else ("2656.5", novalue)
-    rows = [*sc44_rows, nudat_row("0.0", "G", energy_kev, intensity)]
-    spectrumpath = run_with_responses(monkeypatch, tmp_path, nudat_response(rows))
-    message = "A gamma line of the ground level has no energy or no intensity for 1 nuclides: sc44"
-    with pytest.raises(SystemExit, match=message):
-        gamma.main()
-    assert spectrumpath.read_text(encoding="utf-8") == "the spectrum of an earlier run\n"
-
-
-def test_a_ground_level_with_no_intensity_on_each_gamma_line_keeps_the_earlier_spectrum(monkeypatch, tmp_path):
-    """If no gamma line of the ground level has an intensity, the run must not delete the earlier spectrum."""
-    rows = [nudat_row("0.0", "G", "1157.020", "**********"), nudat_row("0.0", "G", "1499.46", "")]
-    spectrumpath = run_with_responses(monkeypatch, tmp_path, nudat_response(rows))
-    with pytest.raises(SystemExit, match="has no energy or no intensity for 1 nuclides: sc44"):
-        gamma.main()
-    assert spectrumpath.read_text(encoding="utf-8") == "the spectrum of an earlier run\n"
-
-
 def test_a_line_of_a_different_radiation_with_no_value_does_not_stop_the_nuclide(monkeypatch, tmp_path):
     """Only the gamma lines of the ground level go into the spectrum, so only they need each value."""
     rows = [*sc44_rows, nudat_row("0.0", "B+", "", "**********"), nudat_row("271.24", "G", "", "")]
     spectrumpath = run_with_responses(monkeypatch, tmp_path, nudat_response(rows))
     gamma.main()
     assert spectrumpath.read_text(encoding="utf-8") == "2\n1.157  0.9990\n1.499  0.0091\n"
-
-
-def test_a_blank_parent_level_is_not_the_ground_level(monkeypatch, tmp_path):
-    """A blank parent level is unknown, the same as a parent level of asterisks."""
-    rows = [nudat_row("", "G", "271.24", "86.7")]
-    spectrumpath = run_with_responses(monkeypatch, tmp_path, nudat_response(rows))
-    with pytest.raises(SystemExit, match="The NuDat table of 1 nuclides has no ground level: sc44"):
-        gamma.main()
-    assert spectrumpath.read_text(encoding="utf-8") == "the spectrum of an earlier run\n"
