@@ -5,8 +5,7 @@ import string
 from collections.abc import Iterator
 from itertools import starmap
 
-alphabets = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ "
-reversedalphabets = "zyxwvutsrqponmlkjihgfedcbaZYXWVUTSRQPONMLKJIHGFEDCBA "
+index_characters = string.ascii_letters + " "
 # the orbital letters in order of l. The sequence skips J, and it skips P and S at l = 12 and
 # l = 14, because those letters are l = 1 and l = 0.
 lchars = "SPDFGHIKLMNOQRTUVWXYZ"
@@ -56,9 +55,6 @@ def _split_orbitals(instr: str) -> list[str]:
         return strn.isdigit() and 10 <= int(strn) < max_n
 
     electron_config: list[str] = []
-    if instr.startswith("Eqv st"):
-        return electron_config
-
     while instr:
         if instr[-1].upper() in lchars:
             # Orbital with no occupation number, e.g. the '10d' of '3d6(5D)10d_5Pe'. A
@@ -108,85 +104,38 @@ def _split_orbitals(instr: str) -> list[str]:
     return electron_config
 
 
-def interpret_configuration(
-    instr_orig: str, warn: bool = True, hasterm: bool = True
-) -> tuple[list[str], int, int, int, int]:
-    """Split a level name into its orbitals and term.
-
-    Returns (orbitals, 2S+1, L, parity, index in symmetry). orbitals is the configuration split
-    into occupied orbitals and parent terms (kept in parentheses). The index in symmetry comes
-    from the seniority letter if the name has one. A term component that the function cannot read
-    comes back as -1.
-
-    warn=False silences the malformed-name message for callers that expect names this cannot
-    split. CMFGEN's merged levels ('1___', '8SNG') are such names by design, and there are
-    enough of them to bury a real warning.
+def interpret_configuration(instr: str, hasterm: bool = True) -> list[str]:
+    """Split a level name into occupied orbitals and parent terms. The parent terms keep their parentheses.
 
     hasterm=False reads the whole string as a configuration, for sources whose level name carries
     no term. An ADAS adf04 file keeps 2S+1 and L in their own columns, so its '5s2' is an orbital
-    and not a term to strip. Its '3S2 3P6 3D5 4P1' would otherwise lose the 4P1 in that way. All
-    the term components come back as -1, because there is no term to read.
+    and not a term to strip. Its '3S2 3P6 3D5 4P1' would otherwise lose the 4P1 in that way.
     """
-    instr = instr_orig.split("[", maxsplit=1)[0]  # remove trailing bracketed J value
+    instr = instr.split("[", maxsplit=1)[0]  # remove trailing bracketed J value
+    if not instr or not hasterm:
+        return _split_orbitals(instr)
+
+    # the last upper-case letter is the L of the term. With no such letter, termpos is -1, and only
+    # the last character goes
+    termpos = max(instr.rfind(letter) for letter in lchars)
+    term_letter = instr[termpos]
+    instr = instr[:termpos]
+    if instr[-1:].isdigit():
+        instr = instr[:-1]  # 2S+1
 
     if not instr:
-        # a name with nothing before its J bracket has no orbital and no term to read
-        return [], -1, -1, -1, -1
-
-    if not hasterm:
-        return _split_orbitals(instr), -1, -1, -1, -1
-
-    if instr[-1] in lchars:
-        term_parity = 0  # even
-    else:
-        term_parity = [0, 1][(instr[-1] == "o")]
-        if all(char not in lchars for char in instr):
-            # a name with no term letter. The ADAS reader passes hasterm=False and never reaches this.
-            if warn:
-                print(f"WARNING: the level name '{instr_orig}' has no term letter")
-        else:
-            # drop the parity letter, so the term parse below sees the term only
-            instr = instr[:-1]
-
-    term_twosplusone = -1
-    term_l = -1
-    indexinsymmetry = -1
-
-    while instr:
-        if instr[-1] in lchars:
-            term_l = lchars.index(instr[-1])
-            instr = instr[:-1]
-            break
-        if not str.isdigit(instr[-1]):
-            # A letter between the term and the parity letter, as in CMFGEN's '3d7(4F)6d_5Pbe', adds
-            # 2 to the parity. Such a level then matches no level of parity 0 or 1.
-            term_parity += 2
-        instr = instr[:-1]
-        if all(char not in lchars for char in instr):
-            if warn:
-                print(f"WARNING: the level name '{instr_orig}' has no term letter")
-            break
-
-    if instr and str.isdigit(instr[-1]):
-        term_twosplusone = int(instr[-1])
-        instr = instr[:-1]
-
+        return []
     # '2s8z1Z' and '1s5z3Zo' end in a merge marker whose letter is the term letter, not in an
     # index. An index letter never equals the term letter of its own name in CMFGEN.
-    ends_in_merge_marker = (
-        bool(instr) and instr[-1] in merged_orbital_letters and term_l == lchars.index(instr[-1].upper())
-    )
-    if not instr:
-        pass
-    elif instr[-1] == "_":
-        instr = instr[:-1]
-    elif instr[-1] in alphabets and not ends_in_merge_marker and _last_letter_is_index(instr):
-        # This catches, for example, the occupation piece 6d of '3d6(5D)6d4Ge[9/2]', which is not an index d.
-        # '3d7b2Fe' has the index b. The test keeps the index separate from the orbital occupation.
-        indexinsymmetry = reversedalphabets.index(instr[-1]) + 1 if term_parity == 1 else alphabets.index(instr[-1]) + 1
+    ends_in_merge_marker = instr[-1] in merged_orbital_letters and term_letter == instr[-1].upper()
+    # This catches, for example, the occupation piece 6d of '3d6(5D)6d4Ge[9/2]', which is not an index d.
+    # '3d7b2Fe' has the index b. The test keeps the index separate from the orbital occupation.
+    if instr[-1] == "_" or (
+        instr[-1] in index_characters and not ends_in_merge_marker and _last_letter_is_index(instr)
+    ):
         instr = instr[:-1]
 
-    return _split_orbitals(instr), term_twosplusone, term_l, term_parity, indexinsymmetry
+    return _split_orbitals(instr)
 
 
 def _last_letter_is_index(instr: str) -> bool:
@@ -195,23 +144,18 @@ def _last_letter_is_index(instr: str) -> bool:
 
 
 def _iter_occupied_orbitals(
-    instr, warn: bool, hasterm: bool = True, letters_only: bool = False
+    instr: str, hasterm: bool = True, letters_only: bool = False
 ) -> Iterator[tuple[int, int, bool]]:
     """Walk the occupied orbitals of a configuration and yield (l, number of electrons, merged).
 
-    Parent terms in parentheses are not occupied orbitals, and the walk skips them. An orbital
-    must satisfy l <= n - 1. CMFGEN's merged high-l levels ('2s2_13w_2W', '2s2_2p3(4So)5z_5Z')
-    fail this test, because the letter is a merge marker that spans several l and not one
-    orbital. A w or a z is such a marker at any n. '3s2_18w_2W' merges the whole n = 18 shell, and
-    l = 17 < 18 would pass the test. The walk yields those with merged=True, so callers can tell
-    the two cases apart.
+    The walk skips the parent terms in parentheses. It yields a merge marker with merged=True: a w or
+    a z (see merged_orbital_letters), or a letter with l >= n.
 
-    One token can hold more than one orbital, because _split_orbitals() keeps a
-    digit-letter-letter run together. '4sp(3P)_7Po' gives '4sp', which is 4s and 4p with one
+    One token can hold more than one orbital: '4sp(3P)_7Po' gives '4sp', which is 4s and 4p with one
     shared principal quantum number. The walk therefore takes each letter in turn, with the
     digits that follow it as its occupation and 1 where it has none.
     """
-    for orbitalstr in interpret_configuration(instr, warn=warn, hasterm=hasterm)[0]:
+    for orbitalstr in interpret_configuration(instr, hasterm=hasterm):
         if orbitalstr.startswith("("):
             continue  # a parent term such as '(5D)', not an occupied orbital
 
@@ -222,14 +166,10 @@ def _iter_occupied_orbitals(
         principalquantumnumber = int(orbitalstr[:nend]) if nend else 0
 
         pos = nend
-        foundorbital = False
         while pos < len(orbitalstr):
-            # Only a name with a term gets a case-sensitive read. CMFGEN writes orbitals in lower
-            # case and keeps upper case for terms. An upper-case letter there is a term symbol or
-            # a parent term, not an orbital. To read '8SNG' (He I's merged singlets) as an 8s
-            # orbital would be wrong, as would the mangled '3H' of '3d4(3H)s44p_x3Io' as a merge
-            # marker. A bare configuration has no term to confuse it with, and adf04 writes its
-            # orbitals in upper case ('3S2 3P6 3D5 4P1'). There the letter is unambiguous.
+            # A name with a term has its orbitals in lower case, so an upper-case letter is a term, as
+            # in '8SNG' and in the '3H' of '3d4(3H)s44p_x3Io'. adf04 files give a configuration with
+            # no term, in upper case.
             orbitalchar = orbitalstr[pos] if hasterm else orbitalstr[pos].lower()
             if orbitalchar not in lchars_lower:
                 pos += 1
@@ -240,7 +180,6 @@ def _iter_occupied_orbitals(
             while pos < len(orbitalstr) and orbitalstr[pos].isdigit():
                 pos += 1
             nelec = int(orbitalstr[nstart:pos]) if pos > nstart else 1
-            foundorbital = True
             # l >= n identifies a merge marker, but only where the token actually carried an n.
             # Tokens such as the 'sp' of '3d8(2H)sp_2Go' have none, and to call those merged
             # would discard the parity that their name states.
@@ -250,23 +189,17 @@ def _iter_occupied_orbitals(
             )
             yield l, nelec, merged
 
-        if not foundorbital and warn:
-            # Do not fail silently: a skipped orbital means the parity (and therefore the forbidden
-            # flags of every transition of this level) could come out wrong.
-            print(f"WARNING: could not read an orbital from '{orbitalstr}' in '{instr}'. The parity ignores it.")
 
-
-def has_merged_orbital(instr, hasterm: bool = True) -> bool:
+def has_merged_orbital(instr: str) -> bool:
     """Whether the configuration contains a merge marker: a w or z orbital, or an orbital with l >= n.
 
-    CMFGEN writes its merged high-l levels in this way ('2s2_13w_2W', '10z_2Z'). The letter
-    stands for several l of both parities at once. The level therefore has no parity, not an
-    unreadable one, and no suffix on the name can supply it.
+    CMFGEN writes its merged high-l levels in this way ('2s2_13w_2W', '10z_2Z'). The level has no
+    parity, and no suffix on the name can supply it.
     """
-    return any(merged for _l, _nelec, merged in _iter_occupied_orbitals(instr, warn=False, hasterm=hasterm))
+    return any(merged for _l, _nelec, merged in _iter_occupied_orbitals(instr))
 
 
-def has_merge_marker_letter(instr, hasterm: bool = True) -> bool:
+def has_merge_marker_letter(instr: str) -> bool:
     """Whether the configuration contains a w or a z orbital, the merge markers of CMFGEN.
 
     The test l >= n of has_merged_orbital() also finds names that are not merged levels. Co I
@@ -274,27 +207,19 @@ def has_merge_marker_letter(instr, hasterm: bool = True) -> bool:
     by the letters of lchars. Such a name states its parity with its last letter, and only a w or a
     z overrides that letter.
     """
-    return any(
-        merged for _l, _nelec, merged in _iter_occupied_orbitals(instr, warn=False, hasterm=hasterm, letters_only=True)
-    )
+    return any(merged for _l, _nelec, merged in _iter_occupied_orbitals(instr, letters_only=True))
 
 
-def get_config_parity(instr, warn: bool = False, hasterm: bool = True) -> int | None:
-    """Parity of a configuration (0 even, 1 odd), or None when it does not determine one.
+def get_config_parity(instr: str, hasterm: bool = True) -> int | None:
+    """Parity of a configuration (0 even, 1 odd), or None if no orbital in the name has a readable l.
 
-    None means that no orbital in the name had a readable l to sum. Examples are CMFGEN's merged
-    n-levels '1___' and '13___' (g = 2n^2, every l of that n) and He I's merged '8SNG' and
-    '8TRP'. An empty sum is 0, which is a real parity and the wrong answer for those. This
-    function therefore reports None and leaves the decision to the caller. A merge marker stays
-    out of the sum and does not make the whole result None. Check has_merged_orbital() as well to
-    recognise a level that has no definite parity at all.
-
-    Unreadable names are the expected case for the callers that need the None, so this function
-    is quiet by default. Pass warn=True to get the per-orbital diagnostics.
+    Examples of None are the merged levels '1___' and '8SNG' of CMFGEN, for which a sum of 0 would
+    be wrong. A merge marker stays out of the sum. Check has_merged_orbital() as well to recognise
+    a level that has no definite parity.
     """
     lsum = 0
     readable = False
-    for l, nelec, merged in _iter_occupied_orbitals(instr, warn=warn, hasterm=hasterm):
+    for l, nelec, merged in _iter_occupied_orbitals(instr, hasterm=hasterm):
         if not merged:
             lsum += l * nelec
             readable = True
@@ -351,7 +276,6 @@ eissner_shell_orders = {
     "AUTOSTRUCTURE": string.digits[1:] + string.ascii_uppercase + string.ascii_lowercase,
     "specification": string.digits[1:] + "0" + string.ascii_uppercase + string.ascii_lowercase,
 }
-default_eissner_order = "AUTOSTRUCTURE"
 # each shell is (n, l), in the order 1s, 2s, 2p, 3s, ...
 eissner_shell_by_char: dict[str, dict[str, tuple[int, int]]] = {
     order: dict(zip(chars, ((n, l) for n in range(1, len(chars)) for l in range(n)), strict=False))
@@ -378,7 +302,7 @@ def _with_full_first_triple(config: str) -> str:
     return config
 
 
-def _eissner_shells(config: str, order: str = default_eissner_order) -> list[tuple[int, int, int]] | None:
+def _eissner_shells(config: str, order: str) -> list[tuple[int, int, int]] | None:
     """Return the (n, l, occupation) of each shell of an Eissner configuration, or None for a different string."""
     config = _with_full_first_triple(config)
     if eissner_like_config_regex.fullmatch(config) is None:
@@ -400,7 +324,7 @@ def _max_total_l(l: int, occupation: int) -> int:
     return sum(l - index // 2 for index in range(electrons))
 
 
-def eissner_total_l_is_possible(config: str, total_l: int, order: str = default_eissner_order) -> bool:
+def eissner_total_l_is_possible(config: str, total_l: int, order: str) -> bool:
     """Return False if the shells of an Eissner configuration cannot give the total L of the level.
 
     A False result for many levels shows a wrong order of the shell characters. The test is exact
@@ -420,7 +344,7 @@ def eissner_total_l_is_possible(config: str, total_l: int, order: str = default_
     return True
 
 
-def is_eissner_config(config: str, order: str = default_eissner_order) -> bool:
+def is_eissner_config(config: str, order: str) -> bool:
     """Return True if the string is an Eissner configuration.
 
     The string is a sequence of Eissner triples, and the first triple can be short ("21522"). The
@@ -459,7 +383,7 @@ def expand_standard_config(config: str) -> str:
     return standard_word_regex.sub(_expand_standard_word, config)
 
 
-def convert_eissner_to_standard(eissner_config: str, order: str = default_eissner_order) -> str:
+def convert_eissner_to_standard(eissner_config: str, order: str) -> str:
     """Convert an electron configuration from Eissner notation to standard notation.
 
     The configuration "521522563524565" becomes "1s22s22p63s23p6".

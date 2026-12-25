@@ -276,7 +276,7 @@ def test_get_config_parity():
     # would be the wrong answer. It is right for '3d7' (2 * 7 = 14) only by coincidence, and wrong
     # for '5p3' (1 * 3 = 3, odd). None says so instead. Callers with a bare configuration pass
     # hasterm=False, below.
-    assert interpret_configuration("3d7")[0] == []
+    assert interpret_configuration("3d7") == []
     assert get_config_parity("3d7") is None
     assert get_config_parity("5p3") is None
 
@@ -294,7 +294,7 @@ def test_parity_of_a_bare_configuration():
     # of FeIII.adf04 came out even. 3s2 3p6 3d5 4p1 is 0 + 6 + 10 + 1 = 17, odd.
     assert get_config_parity("3S2 3P6 3D5 4P1   (1)", hasterm=False) == 1
     assert get_config_parity("3S2 3P6 3D6   (5)", hasterm=False) == 0  # 0 + 6 + 12 = 18
-    assert interpret_configuration("3S2 3P6 3D5 4P1   (1)", hasterm=False)[0] == [
+    assert interpret_configuration("3S2 3P6 3D5 4P1   (1)", hasterm=False) == [
         "3S2",
         "3P6",
         "3D5",
@@ -312,37 +312,36 @@ def test_parity_of_a_bare_configuration():
 
 def test_interpret_configuration():
     """Level names split into orbitals and term, including the ambiguous two-digit n and occupation cases."""
-    assert interpret_configuration("3d7(4F)6d_5Pbe") == (["3d7", "(4F)", "6d"], 5, 1, 2, -1)
-    assert interpret_configuration("3d6(5D)6d4Ge[9/2]") == (["3d6", "(5D)", "6d"], 4, 4, 0, -1)
-    assert interpret_configuration("3d6(3G)4s4p_w5Go[4]") == (["3d6", "(3G)", "4s", "4p"], 5, 4, 1, 4)
-    assert interpret_configuration("Eqv st (0S ) 0s  a4P") == ([], 4, 1, 0, 1)
-    assert interpret_configuration("3d6    (5D ) 4p  z6Do") == (["3d6", "(5D)", "4p"], 6, 2, 1, 1)
-    assert interpret_configuration("3d7b2Fe") == (["3d7"], 2, 3, 0, 2)
-    assert interpret_configuration("3d6_3P2e") == (["3d6"], 3, 1, 0, -1)
+    assert interpret_configuration("3d7(4F)6d_5Pbe") == ["3d7", "(4F)", "6d"]
+    assert interpret_configuration("3d6(5D)6d4Ge[9/2]") == ["3d6", "(5D)", "6d"]
+    assert interpret_configuration("3d6(3G)4s4p_w5Go[4]") == ["3d6", "(3G)", "4s", "4p"]
+    assert interpret_configuration("3d6    (5D ) 4p  z6Do") == ["3d6", "(5D)", "4p"]
+    assert interpret_configuration("3d7b2Fe") == ["3d7"]
+    assert interpret_configuration("3d6_3P2e") == ["3d6"]
 
     # the parser reads a two-digit principal quantum number as such when the orbital has no
     # occupation number, because then nothing else can own the digits
-    assert interpret_configuration("3d6(5D)10d_5Pe") == (["3d6", "(5D)", "10d"], 5, 1, 0, -1)
+    assert interpret_configuration("3d6(5D)10d_5Pe") == ["3d6", "(5D)", "10d"]
 
     # ...and also with an occupation number, when the digits cannot belong to a preceding
     # orbital (start of string, or right after a parent term)
-    assert interpret_configuration("10d1_2De") == (["10d1"], 2, 2, 0, -1)
-    assert interpret_configuration("3d6(5D)10d1_5Pe") == (["3d6", "(5D)", "10d1"], 5, 1, 0, -1)
+    assert interpret_configuration("10d1_2De") == ["10d1"]
+    assert interpret_configuration("3d6(5D)10d1_5Pe") == ["3d6", "(5D)", "10d1"]
 
     # a digit followed by two letters keeps the digit with the letters. The parser treats '4sp' as
     # an orbital plus an occupation, which is how the code handled this malformed Hillier name before
-    assert interpret_configuration("4sp(3P)_7Po[2]") == (["4sp", "(3P)"], 7, 1, 1, -1)
+    assert interpret_configuration("4sp(3P)_7Po[2]") == ["4sp", "(3P)"]
 
     # the parser always reads an orbital with a SINGLE-digit occupation with a single-digit n.
     # '3d14s2' is really ambiguous, and the occupation-1 read is the common one
-    assert interpret_configuration("3d14s2_2De") == (["3d1", "4s2"], 2, 2, 0, -1)
+    assert interpret_configuration("3d14s2_2De") == ["3d1", "4s2"]
 
     # ...but trailing digits after the orbital letter are the occupation. Closed d and f shells
     # with TWO-digit occupations are unambiguous and must keep both digits
-    assert interpret_configuration("3d104s_3De") == (["3d10", "4s"], 3, 2, 0, -1)
-    assert interpret_configuration("3d104s2_1Se") == (["3d10", "4s2"], 1, 0, 0, -1)
-    assert interpret_configuration("4d105s1_2Se") == (["4d10", "5s1"], 2, 0, 0, -1)
-    assert interpret_configuration("4f145d106s2_1Se") == (["4f14", "5d10", "6s2"], 1, 0, 0, -1)
+    assert interpret_configuration("3d104s_3De") == ["3d10", "4s"]
+    assert interpret_configuration("3d104s2_1Se") == ["3d10", "4s2"]
+    assert interpret_configuration("4d105s1_2Se") == ["4d10", "5s1"]
+    assert interpret_configuration("4f145d106s2_1Se") == ["4f14", "5d10", "6s2"]
 
 
 def test_hydrogenic_phixs():
@@ -3359,21 +3358,21 @@ def test_extend_ion_list_finds_a_compressed_adf04(tmp_path, monkeypatch):
 
 def test_convert_eissner_to_standard():
     """The converter gives the standard notation of the documented example and of a Ca III level."""
-    assert convert_eissner_to_standard("521522563524565") == "1s22s22p63s23p6"
-    assert convert_eissner_to_standard("522563524555516") == "2s22p63s23p53d1"
+    assert convert_eissner_to_standard("521522563524565", "AUTOSTRUCTURE") == "1s22s22p63s23p6"
+    assert convert_eissner_to_standard("522563524555516", "AUTOSTRUCTURE") == "2s22p63s23p53d1"
     # the order of the AUTOSTRUCTURE files: 9=4d, A=4f, B=5s. The first shell can give q alone.
-    assert convert_eissner_to_standard("51951A51B") == "4d14f15s1"
-    assert convert_eissner_to_standard("21522") == "1s22s2"
-    assert convert_eissner_to_standard("21") == "1s2"
-    assert convert_eissner_to_standard("3A52B") == "4f35s2"
+    assert convert_eissner_to_standard("51951A51B", "AUTOSTRUCTURE") == "4d14f15s1"
+    assert convert_eissner_to_standard("21522", "AUTOSTRUCTURE") == "1s22s2"
+    assert convert_eissner_to_standard("21", "AUTOSTRUCTURE") == "1s2"
+    assert convert_eissner_to_standard("3A52B", "AUTOSTRUCTURE") == "4f35s2"
     # the order of the specification: 9=4d, 0=4f, A=5s
     assert convert_eissner_to_standard("51951051A", "specification") == "4d14f15s1"
     # "520" has the shell character that only the specification uses. The last three give a
     # shell more electrons than it holds (1s9, 1s14, 2s6).
     for malformed in ("521junk", "501", "651", "520", "591", "641", "62"):
-        assert not is_eissner_config(malformed)
+        assert not is_eissner_config(malformed, "AUTOSTRUCTURE")
         with pytest.raises(ValueError, match="Not an Eissner configuration"):
-            convert_eissner_to_standard(malformed)
+            convert_eissner_to_standard(malformed, "AUTOSTRUCTURE")
 
 
 def test_eissner_total_l_is_possible():
@@ -3381,21 +3380,29 @@ def test_eissner_total_l_is_possible():
     from artisatomic.levelnames import eissner_total_l_is_possible
 
     # 1s 4f has L = 3, and 1s 5s has L = 0 (the OPEN-ADAS file for He-like C)
-    assert eissner_total_l_is_possible("51151A", 3)
-    assert eissner_total_l_is_possible("51151B", 0)
-    assert not eissner_total_l_is_possible("51151A", 0)
+    assert eissner_total_l_is_possible("51151A", 3, "AUTOSTRUCTURE")
+    assert eissner_total_l_is_possible("51151B", 0, "AUTOSTRUCTURE")
+    assert not eissner_total_l_is_possible("51151A", 0, "AUTOSTRUCTURE")
     assert eissner_total_l_is_possible("51151A", 0, "specification")
     # 3p5 4f gives L = 2, 3 or 4 (the Ca III file). With the order of the specification it is 3p5 5s, with L = 1.
     config = "52256352455551A"
-    assert [total_l for total_l in range(6) if eissner_total_l_is_possible(config, total_l)] == [2, 3, 4]
+    assert [total_l for total_l in range(6) if eissner_total_l_is_possible(config, total_l, "AUTOSTRUCTURE")] == [
+        2,
+        3,
+        4,
+    ]
     assert [total_l for total_l in range(6) if eissner_total_l_is_possible(config, total_l, "specification")] == [1]
     # closed shells have L = 0, and one hole in a p shell has L = 1
-    assert [total_l for total_l in range(3) if eissner_total_l_is_possible("521522563", total_l)] == [0]
-    assert [total_l for total_l in range(3) if eissner_total_l_is_possible("521522553", total_l)] == [1]
+    assert [total_l for total_l in range(3) if eissner_total_l_is_possible("521522563", total_l, "AUTOSTRUCTURE")] == [
+        0
+    ]
+    assert [total_l for total_l in range(3) if eissner_total_l_is_possible("521522553", total_l, "AUTOSTRUCTURE")] == [
+        1
+    ]
     # for 3d3 the test is only an upper limit: 2 + 2 + 1
-    assert eissner_total_l_is_possible("536", 5)
-    assert not eissner_total_l_is_possible("536", 6)
-    assert eissner_total_l_is_possible("4p65s2", 0)  # not Eissner notation: no test
+    assert eissner_total_l_is_possible("536", 5, "AUTOSTRUCTURE")
+    assert not eissner_total_l_is_possible("536", 6, "AUTOSTRUCTURE")
+    assert eissner_total_l_is_possible("4p65s2", 0, "AUTOSTRUCTURE")  # not Eissner notation: no test
 
 
 def test_expand_standard_config_expands_only_a_real_subshell():
@@ -5748,8 +5755,7 @@ def test_lchars_orbital_letters_skip_j_p_and_s():
     already l = 1 and l = 0. A table that repeated them read a 13q orbital as l = 13. That
     inverted its parity and made the l >= n merge test fire on a real orbital.
     """
-    orbitals, twosplusone, term_l, parity, _ = interpret_configuration("13q_2Q")
-    assert (orbitals, twosplusone, term_l, parity) == (["13q"], 2, 12, 0)
+    assert interpret_configuration("13q_2Q") == ["13q"]
     assert get_config_parity("13q_2Q") == 0
     assert not has_merged_orbital("13q_2Q")
     assert get_config_parity("14r_2R") == 1
@@ -5764,8 +5770,8 @@ def test_lchars_orbital_letters_skip_j_p_and_s():
 
 def test_interpret_configuration_empty_name():
     """A name with nothing before its J bracket has no parity, and does not raise."""
-    assert interpret_configuration("") == ([], -1, -1, -1, -1)
-    assert interpret_configuration("[1/2]") == ([], -1, -1, -1, -1)
+    assert interpret_configuration("") == []
+    assert interpret_configuration("[1/2]") == []
     assert get_config_parity("") is None
     assert not has_merged_orbital("[3/2]")
 
