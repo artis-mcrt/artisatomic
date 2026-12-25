@@ -12,6 +12,7 @@ import json
 import operator
 import pickle  # ruff: ignore[suspicious-pickle-import]  # the test writes a pandas HDFStore
 import re
+import sys
 import typing as t
 import zipfile
 from pathlib import Path
@@ -8618,6 +8619,28 @@ def test_chianti_total_rates_gives_the_reason_for_each_absent_rate():
         rates.no_dielectronic_reason
         == "ChiantiPy does not know the fit type of the dielectronic recombination parameters"
     )
+
+
+def test_makerecombratefile_stops_with_one_line_if_xuvtop_is_not_set(tmp_path, monkeypatch, capsys):
+    """ChiantiPy imports without XUVTOP and then fails with a KeyError, so the command gives the advice first."""
+    from artisatomic import makerecombratefile
+
+    chianti_core = object()
+    monkeypatch.setitem(sys.modules, "ChiantiPy.core", chianti_core)
+    monkeypatch.setattr(
+        makerecombratefile,
+        "get_composition_data",
+        lambda _path: pl.DataFrame({"Z": [2], "lowermost_ion_stage": [1], "uppermost_ion_stage": [2]}),
+    )
+    monkeypatch.setattr(makerecombratefile, "PYDIR", tmp_path / "artisatomic")
+    monkeypatch.delenv("XUVTOP", raising=False)
+    monkeypatch.setattr("sys.argv", ["makeartisrecombratefile", "-output_folder", str(tmp_path)])
+    with pytest.raises(SystemExit) as exit_info:
+        makerecombratefile.main()
+    assert exit_info.value.code == 2
+    assert "The environment variable XUVTOP is not set." in capsys.readouterr().err.splitlines()[-1]
+    monkeypatch.setenv("XUVTOP", str(tmp_path))
+    assert makerecombratefile.import_chianti_core("Z=2 He ion stage 2") is chianti_core
 
 
 def test_makerecombratefile_gives_a_warning_for_each_ion_with_an_absent_rate(tmp_path, monkeypatch, capsys):
