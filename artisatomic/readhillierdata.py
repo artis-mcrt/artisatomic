@@ -286,7 +286,7 @@ def check_data_folder() -> None:
     if not datafolder.is_dir():
         msg = (
             f"The CMFGEN data folder {datafolder} does not exist. To download the data set, run"
-            f" '. ./setup_cmfgen_data.sh' in {hillier_datadir}."
+            f" './setup_cmfgen_data.sh' in {hillier_datadir}."
         )
         raise FileNotFoundError(msg)
 

@@ -6,7 +6,7 @@ The readers use the atomic_21jun23 data set only. `setup_cmfgen_data.sh` downloa
 extracts it to `atomic_21jun23/`, and converts the iso-8859-1 files to utf-8:
 
 ```sh
-. ./setup_cmfgen_data.sh
+./setup_cmfgen_data.sh
 ```
 
 The files of an ion are in `atomic_21jun23/<element>/<ion stage>/<date>/`, for example `atomic_21jun23/FE/II/`

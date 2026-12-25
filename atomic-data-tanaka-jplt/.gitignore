@@ -1,4 +1,3 @@
-*.tar.gz
 data_*
 grasp_*
 !*.md5

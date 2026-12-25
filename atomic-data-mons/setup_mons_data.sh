@@ -1,4 +1,4 @@
-#!/usr/bin/env zsh
+#!/usr/bin/env bash
 
 # Download the MONS lanthanide V-VII archives. artisatomic reads both archives in place, so do
 # not extract them. outggf_Ln_V--VII.zip is 21.7 GB. To download a file again, delete it first.
