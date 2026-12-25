@@ -2143,7 +2143,7 @@ def read_phixs_tables(atomic_number, ion_stage, dfenergy_levels: pl.DataFrame, a
         }
         for lowerlevelname, tablein in reader.phixstables[filenum].items():
             if len(tablein) == 0 or tablein[0][0] == 0.0:
-                # the worker gives such a table an all-zero reduced table, which is a closed route
+                # such a table has no threshold, and its route is closed
                 continue
             if lowerlevelname not in names_by_level:
                 tables[lowerlevelname] = tablein
@@ -2174,13 +2174,14 @@ def read_phixs_tables(atomic_number, ion_stage, dfenergy_levels: pl.DataFrame, a
         if not combined.fractions:
             log_and_print(flog, f"WARNING: every cross section point of {label} is zero, so its levels get no table.")
             return None
-        if len(combined.factors) > 1:
-            factortext = ", ".join(f"{target}: {factor:.4e} Mb" for target, factor in combined.factors)
+        factors = [(reader.phixstargets[filenum], float(reduced.sum())) for filenum, reduced in routes if reduced.any()]
+        if len(factors) > 1:
+            factortext = ", ".join(f"{target}: {factor:.4e} Mb" for target, factor in factors)
             log_detail(
                 flog,
                 ("phixsdata",),
                 "level with more than one route",
-                f"{label} has a cross section table in {len(combined.factors)} photoionisation files."
+                f"{label} has a cross section table in {len(factors)} photoionisation files."
                 f" The sums of the reduced tables are {factortext}.",
             )
             # a kind of its own, so that the comment block shows a dropped target also when the
