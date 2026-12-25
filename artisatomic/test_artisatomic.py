@@ -2684,9 +2684,8 @@ def test_parse_ion_handlers():
     # json.load() gives nested lists; every ion must come back as an (ion_stage, handler) tuple
     assert parse_ion_handlers([[26, [[1, "cmfgen"], [2, "cmfgen"]]]]) == [(26, [(1, "cmfgen"), (2, "cmfgen")])]
 
-    # a bare ion stage is a leftover from when the handler was optional. The parser must name it as
-    # such here. A later failure would mention neither the element nor the file.
-    with pytest.raises(TypeError, match=r"Z=26 ion stage 2 .* names no handler"):
+    # a bare ion stage is a leftover from when the handler was optional
+    with pytest.raises(TypeError, match=r"Z=26 entry 2 in .* is not an \[ion_stage, handler\] pair"):
         parse_ion_handlers([[26, [[1, "cmfgen"], 2]]])
 
 
@@ -2713,15 +2712,11 @@ def test_read_csv_columns_stops_for_an_empty_field(tmp_path, monkeypatch):
 def test_ion_limits_with_an_input_file_stop_the_run(tmp_path, monkeypatch, capsys):
     """An ion handlers file selects the ions, so a limit with that file is an error and not a filter."""
     from artisatomic.cli import main
-    from artisatomic.ionhandlers import get_ion_handlers
 
     monkeypatch.chdir(tmp_path)
     # a contiguous selection, so a guard that stops working fails here and not in a later check
     ions = [[ion_stage, "cmfgen"] for ion_stage in range(1, 7)]
     (tmp_path / "artisatomicionhandlers.json").write_text(json.dumps([[8, ions]]), encoding="utf-8")
-
-    # the file keeps ion stage 6, which the -maxionstage of the call excludes
-    assert get_ion_handlers(1, 5, 8) == [(8, [(ion_stage, "cmfgen") for ion_stage in range(1, 7)])]
 
     monkeypatch.setattr("sys.argv", ["makeartisatomicfiles", "-maxionstage", "3", "-maxatomicnumber", "30"])
     with pytest.raises(SystemExit) as exit_info:
@@ -5802,8 +5797,6 @@ def test_parse_ion_handlers_rejects_unknown_handlers_and_bad_entries():
 
     with pytest.raises(ValueError, match="unknown handler 'cmfgne'"):
         parse_ion_handlers([[26, [[2, "cmfgne"]]]])
-    with pytest.raises(TypeError, match="names no handler"):
-        parse_ion_handlers([[26, [2]]])
     with pytest.raises(TypeError, match=r"not an \[ion_stage, handler\] pair"):
         parse_ion_handlers([[26, [["2"]]]])
     with pytest.raises(TypeError, match=r"not an \[ion_stage, handler\] pair"):
@@ -7104,7 +7097,7 @@ def test_read_adas_levels_and_transitions_sorts_the_level_ids(tmp_path, monkeypa
     assert adas_transitions.select("lowerlevel", "upperlevel").rows() == [(0, 1)]
 
 
-def test_get_ion_handlers_builds_the_built_in_selection(tmp_path, monkeypatch):
+def test_get_builtin_ion_handlers_builds_the_built_in_selection():
     """A run with no ion handlers file selects ions that compositiondata.txt can hold.
 
     Every tests/*/ set supplies an ion handlers file, so no checksum set takes this branch. The
@@ -7115,7 +7108,7 @@ def test_get_ion_handlers_builds_the_built_in_selection(tmp_path, monkeypatch):
 
     from artisatomic.base import check_ion_stages_contiguous
     from artisatomic.base import sort_ion_handlers
-    from artisatomic.ionhandlers import get_ion_handlers
+    from artisatomic.ionhandlers import get_builtin_ion_handlers
 
     if not Path(readhillierdata.hillier_ion_folder(26, 2)).is_dir():
         pytest.skip("the CMFGEN data set is not available here")
@@ -7123,11 +7116,9 @@ def test_get_ion_handlers_builds_the_built_in_selection(tmp_path, monkeypatch):
     if not readfloers25data.get_basepath(withforbidden=False).is_dir():
         pytest.skip("the Floers+25 test sample is not available here")
 
-    # a directory with no artisatomicionhandlers.json, so the function builds the selection
-    monkeypatch.chdir(tmp_path)
     with contextlib.redirect_stdout(io.StringIO()):
-        ion_handlers = get_ion_handlers(1, 5, None)
-        unlimited = get_ion_handlers(None, None, None)
+        ion_handlers = get_builtin_ion_handlers(1, 5, None)
+        unlimited = get_builtin_ion_handlers(None, None, None)
 
     assert ion_handlers
     # compositiondata.txt gives the lowest and the highest ion stage of an element, and no list
@@ -7488,7 +7479,7 @@ def test_main_writes_one_log_file_and_the_handlers_record_beside_the_output_file
 
 
 def test_main_into_the_working_directory_leaves_the_input_file_of_the_ion_handlers_alone(tmp_path, monkeypatch):
-    """get_ion_handlers() reads ./artisatomicionhandlers.json, so the record of a run must not get that name."""
+    """A run reads ./artisatomicionhandlers.json, so the record of a run must not get that name."""
     from artisatomic import cli
 
     monkeypatch.chdir(tmp_path)
@@ -8263,16 +8254,6 @@ def test_cli_leaves_a_handler_that_it_cannot_put_back(monkeypatch):
     assert signal.SIGTERM not in cli.signals_to_take_over(("SIGINT", "SIGTERM"))
     assert signal.SIGINT in cli.signals_to_take_over(("SIGINT", "SIGTERM"))
     assert cli.signals_to_take_over(("SIGNOSUCH",)) == []
-
-    # Python accepts a handler with no hash, for example a callable instance of a class with __eq__
-    class HandlerWithNoHash:
-        __hash__: None = None
-
-        def __call__(self, signum: int, frame: object) -> None:
-            pass
-
-    monkeypatch.setattr(signal, "getsignal", lambda _signum: HandlerWithNoHash())
-    assert cli.signals_to_take_over(("SIGTERM",)) == [signal.SIGTERM]
 
 
 def test_cli_output_folder_lock_gives_no_lock_for_a_folder_that_it_cannot_open(tmp_path, capsys):

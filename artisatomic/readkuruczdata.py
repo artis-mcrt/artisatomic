@@ -166,7 +166,7 @@ def parse_gfall(fname: str) -> pl.LazyFrame:
 def find_gfall(atomic_number: int, ion_charge: int) -> Path:
     """Locate one ion's Kurucz line list in the extendedatoms layout or the zztar layout.
 
-    Raises FileNotFoundError if the ion has no file. get_ion_handlers() calls it to check the files
+    Raises FileNotFoundError if the ion has no file. get_builtin_ion_handlers() calls it to check the files
     of the built-in selection before the read starts.
     """
     stems = [

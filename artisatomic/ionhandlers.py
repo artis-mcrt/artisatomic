@@ -18,25 +18,21 @@ from artisatomic.base import add_handlers_if_not_set
 from artisatomic.base import elsymbols
 from artisatomic.base import sort_ion_handlers
 from artisatomic.base import TESTMODE
+from artisatomic.cli import defaulthandlersfilename
 from artisatomic.iondata import known_handlers
 
 # The file that holds a full ion selection, in the working directory. The option -ionhandlersfile
 # names a different file. main() rejects an ion limit that comes with such a file.
-inputhandlersfile = Path("artisatomicionhandlers.json")
+inputhandlersfile = Path(defaulthandlersfilename)
 
 
 def find_handlers_file(handlersfile: Path | None) -> Path | None:
     """Give the ion handlers file of the run, or None if the run uses the built-in ion selection.
 
-    handlersfile is the value of the option -ionhandlersfile. That file must exist. With None, the
-    file is inputhandlersfile in the working directory, if it exists. The file can be a pipe, for
-    example /dev/stdin, because get_ion_handlers() reads it one time only.
-
-    An empty regular file is an error. A shell redirect to the file, for example the output of
-    --listions, empties the file before the program starts. A folder and a link to no file at the
-    name inputhandlersfile are errors also, and do not give the built-in ion selection.
+    handlersfile is the value of the option -ionhandlersfile. With None, the file is
+    inputhandlersfile, if it exists. The file can be a pipe, for example /dev/stdin, so this function
+    does not read it.
     """
-    isdefault = handlersfile is None
     if handlersfile is None:
         if not inputhandlersfile.exists() and not inputhandlersfile.is_symlink():
             return None
@@ -53,16 +49,9 @@ def find_handlers_file(handlersfile: Path | None) -> Path | None:
         msg = f"The ion handlers file {handlersfile} is a folder. Give the path of the JSON file in the folder."
         raise ValueError(msg)
     if handlersfile.is_file() and handlersfile.stat().st_size == 0:
-        # The file in the working directory controls each run with no option, so the remedy there is
-        # to remove it. A user who named the file needs a different file.
-        remedy = (
-            "Remove the file. As an alternative, write the output of --listions to a different file."
-            if isdefault
-            else "Give a file that holds an ion selection."
-        )
         msg = (
             f"The ion handlers file {handlersfile} is empty. A shell redirect to a file empties the file before"
-            f" the program starts. {remedy}"
+            " the program starts. Give a file that holds an ion selection, or remove the file."
         )
         raise ValueError(msg)
     return handlersfile
@@ -90,28 +79,6 @@ def keep_ions_within_limits(
     return [(atomic_number, listions) for atomic_number, listions in kept if listions]
 
 
-def get_ion_handlers(
-    minionstage: int | None,
-    maxionstage: int | None,
-    maxatomicnumber: int | None,
-    handlersfile: Path | None = None,
-) -> list[tuple[int, list[tuple[int, str]]]]:
-    """Get the ions to process and the handler to read each one with.
-
-    The function reads the ion handlers file when find_handlers_file() gives one, so the user can
-    repeat a run exactly. That file holds the ion stages and the atomic numbers already, so no limit
-    applies to it. Otherwise the function builds the built-in ion selection: the ions below plus every
-    ion for which the readers' extend_ion_list() functions find data.
-
-    minionstage, maxionstage and maxatomicnumber limit that built-in ion selection. A value of None
-    applies no limit. The caller states all three, because build_parser() holds their default values.
-    """
-    handlersfile = find_handlers_file(handlersfile)
-    if handlersfile is not None:
-        return read_handlers_file(handlersfile)
-    return get_builtin_ion_handlers(minionstage, maxionstage, maxatomicnumber)
-
-
 def read_handlers_file(handlersfile: Path) -> list[tuple[int, list[tuple[int, str]]]]:
     """Read the ion selection of an ion handlers file, which find_handlers_file() gave.
 
@@ -132,7 +99,10 @@ def read_handlers_file(handlersfile: Path) -> list[tuple[int, list[tuple[int, st
 def get_builtin_ion_handlers(
     minionstage: int | None, maxionstage: int | None, maxatomicnumber: int | None
 ) -> list[tuple[int, list[tuple[int, str]]]]:
-    """Build the built-in ion selection, with the limits of get_ion_handlers()."""
+    """Build the built-in ion selection: the ions below, and every ion for which extend_ion_list() of a reader finds data.
+
+    A limit of None applies no limit.
+    """
     # Include every ion that has data.
     # The first call that adds an ion sets its handler, so the order of these calls matters.
     # readdreamdata, readfacdata, readmonsdata and groundstatesonlynist also offer extend_ion_list(). Add them to
@@ -223,12 +193,6 @@ def parse_ion_handlers(
             raise ValueError(msg)
         ions: list[tuple[int, str]] = []
         for entry in listions:
-            if isinstance(entry, int):
-                msg = (
-                    f"Z={atomic_number} ion stage {entry} in {filename} names no handler."
-                    " Write every ion as [ion_stage, handler]."
-                )
-                raise TypeError(msg)
             try:
                 ion_stage, handler = entry
             except (TypeError, ValueError):

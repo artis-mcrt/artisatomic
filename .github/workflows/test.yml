@@ -94,7 +94,7 @@ jobs:
               working-directory: atomic-data-hillier/
               run: ./setup_cmfgen_data.sh
 
-            # test_get_ion_handlers_builds_the_built_in_selection skips without this sample
+            # test_get_builtin_ion_handlers_builds_the_built_in_selection skips without this sample
             - name: Extract Floers25 atomic data
               working-directory: atomic-data-floers25/
               run: tar -xJvf testdata.tar.xz

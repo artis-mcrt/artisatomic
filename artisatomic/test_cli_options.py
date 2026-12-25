@@ -11,8 +11,8 @@ from artisatomic import readadasdata
 from artisatomic import readhillierdata
 from artisatomic.iondata import handlers
 from artisatomic.ionhandlers import find_handlers_file
-from artisatomic.ionhandlers import get_ion_handlers
 from artisatomic.ionhandlers import inputhandlersfile
+from artisatomic.ionhandlers import read_handlers_file
 
 selection = [[26, [[1, "gsnist"], [2, "gsnist"]]], [34, [[5, "gsnist"]]]]
 
@@ -22,11 +22,6 @@ def run_main(monkeypatch, *arguments: str) -> None:
     monkeypatch.setattr(readadasdata, "rename_old_adas_directory", lambda: None)
     monkeypatch.setattr("sys.argv", ["makeartisatomicfiles", *arguments])
     cli.main()
-
-
-def test_default_handlers_file_name_is_the_same_in_both_modules():
-    """The parser names the file in its help text with no import of ionhandlers."""
-    assert Path(cli.defaulthandlersfilename) == inputhandlersfile
 
 
 @pytest.mark.parametrize("option", ["-ionhandlersfile", "--ionhandlersfile"])
@@ -50,10 +45,7 @@ def test_ionhandlersfile_option_comes_before_the_file_in_the_working_directory(t
     (tmp_path / inputhandlersfile).write_text(json.dumps([[8, [[1, "cmfgen"]]]]), encoding="utf-8")
     handlersfile = tmp_path / "my_ions.json"
     handlersfile.write_text(json.dumps(selection), encoding="utf-8")
-    assert get_ion_handlers(1, 5, None, handlersfile=handlersfile) == [
-        (26, [(1, "gsnist"), (2, "gsnist")]),
-        (34, [(5, "gsnist")]),
-    ]
+    assert find_handlers_file(handlersfile) == handlersfile
 
 
 def test_ionhandlersfile_that_does_not_exist_stops_the_run(tmp_path, monkeypatch, capsys):
@@ -85,7 +77,7 @@ def test_a_bad_entry_names_the_file_of_the_option(tmp_path, monkeypatch):
     handlersfile = tmp_path / "my_ions.json"
     handlersfile.write_text(json.dumps([[26, [[1, "no_such_handler"]]]]), encoding="utf-8")
     with pytest.raises(ValueError, match=r"my_ions\.json names the unknown handler 'no_such_handler'"):
-        get_ion_handlers(1, 5, None, handlersfile=handlersfile)
+        read_handlers_file(handlersfile)
 
 
 def test_listions_prints_a_valid_handlers_file_and_writes_nothing(tmp_path, monkeypatch, capsys):
@@ -102,7 +94,7 @@ def test_listions_prints_a_valid_handlers_file_and_writes_nothing(tmp_path, monk
 
     listfile = tmp_path / "listed.json"
     listfile.write_text(captured.out, encoding="utf-8")
-    assert get_ion_handlers(1, 5, None, handlersfile=listfile) == get_ion_handlers(1, 5, None)
+    assert read_handlers_file(listfile) == read_handlers_file(inputhandlersfile)
 
 
 def test_listhandlers_prints_each_handler_with_its_source(tmp_path, monkeypatch, capsys):
@@ -292,11 +284,11 @@ def test_handlers_file_that_is_not_json_names_the_file(tmp_path):
     handlersfile = tmp_path / "my_ions.json"
     handlersfile.write_text("[[26, [[1, ", encoding="utf-8")
     with pytest.raises(ValueError, match=r"my_ions\.json does not hold valid JSON"):
-        get_ion_handlers(1, 5, None, handlersfile=handlersfile)
+        read_handlers_file(handlersfile)
     # a byte that is not UTF-8, for example from a file in the encoding cp1252
     handlersfile.write_bytes(b'[[26, [[1, "gsn\xefst"]]]]')
     with pytest.raises(ValueError, match=r"my_ions\.json does not hold valid JSON"):
-        get_ion_handlers(1, 5, None, handlersfile=handlersfile)
+        read_handlers_file(handlersfile)
 
 
 @pytest.mark.parametrize("encoding", ["utf-8-sig", "utf-16", "utf-16-be", "utf-32"])
@@ -306,7 +298,7 @@ def test_handlers_file_can_have_a_byte_order_mark(tmp_path, encoding):
     # Python writes the byte order mark for utf-8-sig, utf-16 and utf-32, but not for utf-16-be
     bom = "﻿" if encoding == "utf-16-be" else ""
     handlersfile.write_bytes((bom + json.dumps(selection)).encode(encoding))
-    assert get_ion_handlers(1, 5, None, handlersfile=handlersfile) == [
+    assert read_handlers_file(handlersfile) == [
         (26, [(1, "gsnist"), (2, "gsnist")]),
         (34, [(5, "gsnist")]),
     ]
@@ -333,16 +325,14 @@ def test_broken_link_with_the_default_name_stops_the_run(tmp_path, monkeypatch, 
     assert "is a link to a file that does not exist." in capsys.readouterr().err
 
 
-def test_empty_file_of_the_option_needs_no_removal(tmp_path, monkeypatch, capsys):
-    """The message tells the user to give a different file, and not to remove the file of the option."""
+def test_empty_file_of_the_option_stops_the_run(tmp_path, monkeypatch, capsys):
+    """The message tells the user to give a file with an ion selection."""
     monkeypatch.chdir(tmp_path)
     (tmp_path / "my_ions.json").write_text("", encoding="utf-8")
     with pytest.raises(SystemExit) as exit_info:
         run_main(monkeypatch, "-ionhandlersfile", "my_ions.json")
     assert exit_info.value.code == 2
-    error = capsys.readouterr().err
-    assert "Give a file that holds an ion selection." in error
-    assert "Remove the file" not in error
+    assert "Give a file that holds an ion selection" in capsys.readouterr().err
 
 
 def test_run_keeps_its_handlers_file_in_the_old_log_folder(tmp_path, monkeypatch):
