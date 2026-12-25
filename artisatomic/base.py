@@ -358,6 +358,7 @@ def resolve_transition_levelid_columns(
     The result has the columns lowerlevel and upperlevel, in the row order of dflines. The function
     raises on a file index that names no level, and on a transition from a level to itself.
     """
+    check_integer_columns(dflines, (lowercolumn, uppercolumn), sourcename)
 
     def levelid(column: str) -> pl.Expr:
         return pl.col(column).replace_strict(levelid_of_fileindex, default=None, return_dtype=pl.Int64)
