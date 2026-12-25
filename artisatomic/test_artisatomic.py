@@ -4677,6 +4677,10 @@ def test_get_level_valence_n():
         == 4
     )
 
+    # Th III writes the closed 6s2 6p6 of the core after the open 5f shell. The 6s2 of Gd II is the valence shell.
+    assert readtanakajpltdata.get_level_valence_n("34,even,5d10_5f2_6s2_6p6   5d(10).5f(2)3H.6s(2).6p(6)_3H") == 5
+    assert readtanakajpltdata.get_level_valence_n("1,odd,4f7_6s2   4f(7)8S.6s(2)_8S") == 6
+
     # the 2024 Ge-sequence JPLT files append an LS-coupled term string after the configuration
     assert (
         readtanakajpltdata.get_level_valence_n(
@@ -4725,6 +4729,8 @@ def test_get_level_valence_n():
     assert readkuruczdata.get_level_valence_n("d105s 2S,enpercm=1.0,j=0.5") == 5
     assert readkuruczdata.get_level_valence_n("s10d 2D,enpercm=1.0,j=1.5") == 10
     assert readkuruczdata.get_level_valence_n("d5p' 3P,enpercm=37292.106,j=0.0") == 5
+    # the term can have two words
+    assert readkuruczdata.get_level_valence_n("5s5p 3P 2,enpercm=1.0,j=2.0", 38) == 5
 
     # a name with no readable n gives None, never a guessed n. match_hydrogenic_phixs() then
     # skips the level and logs it. A guess would give a cross section of the wrong size
@@ -11597,6 +11603,26 @@ def test_split_orbitals_reads_a_two_digit_n_after_an_occupation():
     assert get_config_parity("4p6 5s1 10p1", hasterm=False) == 1
     # the occupation-1 reading still wins where both readings are possible: 3d1 4s2
     assert get_config_parity("3d14s2", hasterm=False) == 0
+
+
+@pytest.mark.parametrize(
+    ("config", "orbitals", "parity"),
+    [
+        ("1s1 20p1", ["1s1", "20p1"], 1),
+        ("4p6 5s1 25p", ["4p6", "5s1", "25p"], 1),
+        ("4p65s120p1", ["4p6", "5s1", "20p1"], 1),
+        ("3d520p", ["3d5", "20p"], 1),
+        ("3d104s", ["3d10", "4s"], 0),
+        ("4s24p", ["4s2", "4p"], 1),
+        # 21p1 with no space before it: the split is wrong, so the parity is unknown
+        ("4p621p1", ["4p62", "1p1"], None),
+        ("4p122p1", ["4p12", "2p1"], None),
+    ],
+)
+def test_split_orbitals_reads_an_n_of_20_or_more(config, orbitals, parity):
+    """An n of 20 or more must keep its first digit, and a wrong split must not give a parity."""
+    assert interpret_configuration(config, hasterm=False)[0] == orbitals
+    assert get_config_parity(config, hasterm=False) == parity
 
 
 def jplt_lines(
