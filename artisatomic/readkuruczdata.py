@@ -1,8 +1,4 @@
-"""Read levels and transitions from the Kurucz gfall line lists (http://kurucz.harvard.edu/linelists/gfall/).
-
-The reference for the line lists is Kurucz, R. L. (2017), Can. J. Phys., 95, 825-827,
-doi:10.1139/cjp-2016-0794.
-"""
+"""Read levels and transitions from the Kurucz gfall line lists (http://kurucz.harvard.edu/linelists/gfall/)."""
 
 import itertools
 import re
@@ -12,6 +8,7 @@ from pathlib import Path
 import polars as pl
 
 from artisatomic.base import breaks_deltaj_rule
+from artisatomic.base import count_text
 from artisatomic.base import find_file_check_extension
 from artisatomic.base import fixed_width_column
 from artisatomic.base import gf_to_a_coefficient
@@ -119,10 +116,8 @@ def parse_gfall(fname: str) -> pl.LazyFrame:
         .str.strip_chars()
     )
 
-    # read each line whole, then cut the fixed-width fields out of it
     gfall = scan_file_lines(fname).select(
         *(
-            # a blank field, and a line too short to reach the field, both give a null
             null_if_blank(loggf_point_repaired if name == "loggf" else fixed_width_column(offset, width))
             .cast(dtype)
             .alias(name)
@@ -134,8 +129,7 @@ def parse_gfall(fname: str) -> pl.LazyFrame:
     gfall = gfall.drop_nulls(["z_dot_ioncharge", "energyabovegsinpercm_first", "energyabovegsinpercm_second"])
     double_columns = [col.replace("_first", "") for col in gfall.collect_schema().names() if col.endswith("first")]
 
-    # compare the magnitudes: a negative energy marks a predicted level, and the sign does not
-    # order the levels
+    # compare the magnitudes, because the sign marks a predicted level and does not order the levels
     first_is_lower = pl.col("energyabovegsinpercm_first").abs() < pl.col("energyabovegsinpercm_second").abs()
     gfall = gfall.with_columns(
         pl.when(first_is_lower).then(f"{column}_{then}").otherwise(f"{column}_{other}").alias(f"{column}_{side}")
@@ -143,10 +137,7 @@ def parse_gfall(fname: str) -> pl.LazyFrame:
         for column in double_columns
     )
 
-    # Clean labels. str.replace_all(), not Expr.replace(): the latter swaps whole values that
-    # equal the literal string "\s+", so it cannot collapse the whitespace runs that pad the gfall
-    # columns ('s4d  1D'). fill_null(""): a blank label parses to null, and a null is_in() result
-    # makes filter() drop the row. The filter removes only the three pseudo-level labels.
+    # a null is_in() result makes filter() drop the row, so a blank label becomes ""
     ignored_labels = ["AVERAGE", "ENERGIES", "CONTINUUM"]
     atomic_number = pl.col("z_dot_ioncharge").cast(pl.Int64)
     return gfall.with_columns(
@@ -164,11 +155,7 @@ def parse_gfall(fname: str) -> pl.LazyFrame:
 
 
 def find_gfall(atomic_number: int, ion_charge: int) -> Path:
-    """Locate one ion's Kurucz line list in the extendedatoms layout or the zztar layout.
-
-    Raises FileNotFoundError if the ion has no file. get_ion_handlers() calls it to check the files
-    of the built-in selection before the read starts.
-    """
+    """Locate one ion's Kurucz line list in the extendedatoms layout or the zztar layout."""
     stems = [
         kuruczdatapath / "extendedatoms" / f"gf{atomic_number:02d}{ion_charge:02d}.lines",
         kuruczdatapath / "extendedatoms" / f"gf{atomic_number:02d}{ion_charge:02d}z.lines",
@@ -275,11 +262,6 @@ def with_j_limits(dfgfall: pl.DataFrame, nelectrons: int) -> pl.DataFrame:
     )
 
 
-def lines_text(count: int) -> str:
-    """Give "1 line" or "N lines"."""
-    return f"{count:d} line" if count == 1 else f"{count:d} lines"
-
-
 def assign_missing_j(dfgfall: pl.DataFrame, nelectrons: int, flog) -> pl.DataFrame:
     """Give a level its J where a gfall row gives J = 0.0 and the level cannot have J = 0.
 
@@ -322,7 +304,6 @@ def assign_missing_j(dfgfall: pl.DataFrame, nelectrons: int, flog) -> pl.DataFra
         )
         for side in sides
     ).unique()
-    # the levels with J = 0 that a row gives together with a J other than 0.0 on its other level
     supported_zero_j = pl.concat(
         dfgfall.filter(
             (pl.col(f"j_{side}") == 0.0) & pl.col(f"possible_{side}") & (pl.col(f"j_{other}") != 0.0)
@@ -385,14 +366,14 @@ def assign_missing_j(dfgfall: pl.DataFrame, nelectrons: int, flog) -> pl.DataFra
         log_comment(
             flog,
             ("adata", "transitiondata"),
-            f"On {lines_text(nassigned)}, the file gives J = 0.0 for a level that cannot have J = 0. The LS term of"
+            f"On {count_text(nassigned, 'line')}, the file gives J = 0.0 for a level that cannot have J = 0. The LS term of"
             " the label and the delta J rule permit only one J. The reader gave the level that J.",
         )
     if ndivided > 0:
         log_comment(
             flog,
             ("adata", "transitiondata"),
-            f"On {lines_text(ndivided)}, the file gives J = 0.0 for a level that cannot have J = 0. The LS term and"
+            f"On {count_text(ndivided, 'line')}, the file gives J = 0.0 for a level that cannot have J = 0. The LS term and"
             " the delta J rule permit more than one J, and the file gives a level for each one. The reader divided"
             " the gf value of the line between these levels in proportion to g = 2J + 1.",
         )
@@ -415,7 +396,6 @@ def round_j_to_half_integers(dfgfall: pl.DataFrame, nelectrons: int, flog) -> pl
         if rows.is_empty():
             continue
         nearest = twoj.round()
-        # the nearest 2J with the parity of the electron count
         allowed = (
             pl.when(nearest % 2 == nelectrons % 2)
             .then(nearest)
@@ -425,7 +405,7 @@ def round_j_to_half_integers(dfgfall: pl.DataFrame, nelectrons: int, flog) -> pl
         log_comment(
             flog,
             ("adata", "transitiondata"),
-            f"WARNING: On {lines_text(rows.height)}, the file gives a J that is not a multiple of 1/2, for example"
+            f"WARNING: On {count_text(rows.height, 'line')}, the file gives a J that is not a multiple of 1/2, for example"
             f" J = {example[2]} for '{example[0]}' at {example[1]} cm^-1. The reader rounds such a J to the"
             " nearest J that the ion can have.",
         )
@@ -459,7 +439,7 @@ def drop_lines_of_a_second_ground_j(dfgfall: pl.DataFrame, flog) -> pl.DataFrame
         flog,
         ("adata", "transitiondata"),
         f"WARNING: The file gives the level at 0 cm^-1 with {jcounts.height:d} J values. The reader keeps J = {keptj},"
-        f" which {lines_text(jcounts['count'][0])} give, and drops the {lines_text(ndropped)} with another J at 0 cm^-1.",
+        f" which {count_text(jcounts['count'][0], 'line')} give, and drops the {count_text(ndropped, 'line')} with another J at 0 cm^-1.",
     )
     return dfgfall.filter(~stray)
 
@@ -664,17 +644,12 @@ level_energy_tolerance_percm = 0.05
 def merge_levels_at_near_energies(dfgfall: pl.DataFrame, flog) -> pl.DataFrame:
     """Give one energy to a level that the lines give at two or more near energies.
 
-    The key of a level holds its energy. gfall can give one level at energies that differ by a few
-    0.001 cm^-1 in different lines. Without this function, such a level becomes two levels, each with
-    the full statistical weight and a part of the lines.
-
     Energies with the same label and J are one level if each is at most level_energy_tolerance_percm
     above the energy before it. The level gets the energy that most lines give, and the lowest of
     these for equal counts. A level that the file gives at 0 cm^-1 keeps that energy, because the ion
-    needs a level at 0. Two lines of such a level to one other level stay two transitions if their
-    loggf values differ. All lines of a level pair follow this rule. A line can join one level to
-    itself after the merge, and the function drops it. If the lower level of a line goes above its
-    upper level, the function exchanges the two levels, as parse_gfall() orders them by energy.
+    needs a level at 0. Two lines of one level pair stay two transitions if their loggf values
+    differ. The function drops a line that joins one level to itself after the merge. It exchanges
+    the two levels of a line whose lower level is then above its upper level.
     """
     sides = ("lower", "upper")
     energies = (
@@ -724,7 +699,7 @@ def merge_levels_at_near_energies(dfgfall: pl.DataFrame, flog) -> pl.DataFrame:
     log_comment(
         flog,
         ("adata", "transitiondata"),
-        f"The file gives {'1 level' if nlevels == 1 else f'{nlevels:d} levels'} at two or more energies, each"
+        f"The file gives {count_text(nlevels, 'level')} at two or more energies, each"
         f" {level_energy_tolerance_percm:g} cm^-1 or less above the energy before it. The reader gives each such"
         f" level the energy that most lines give, and a level at 0 cm^-1 keeps that energy. For example,"
         f" {example['label']!r} J = {example['j']} at {example['energy']} cm^-1 gets {example['mergedenergy']} cm^-1.",
@@ -737,7 +712,7 @@ def merge_levels_at_near_energies(dfgfall: pl.DataFrame, flog) -> pl.DataFrame:
         log_comment(
             flog,
             ("transitiondata",),
-            f"After the merge, the two levels of {lines_text(nselfline)} are the same level. The reader drops each"
+            f"After the merge, the two levels of {count_text(nselfline, 'line')} are the same level. The reader drops each"
             " such line.",
         )
     reversedline = pl.col("energyabovegsinpercm_lower") > pl.col("energyabovegsinpercm_upper")
@@ -750,7 +725,7 @@ def merge_levels_at_near_energies(dfgfall: pl.DataFrame, flog) -> pl.DataFrame:
         log_comment(
             flog,
             ("transitiondata",),
-            f"After the merge, the lower level of {lines_text(nreversed)} is above the upper level. The reader"
+            f"After the merge, the lower level of {count_text(nreversed, 'line')} is above the upper level. The reader"
             " exchanges the two levels of each such line.",
         )
     return dfgfall
@@ -909,7 +884,7 @@ def drop_parities_that_strong_lines_contradict(dflevels: pl.DataFrame, transitio
         flog,
         ("transitiondata",),
         f"The labels give a parity to {known:d} of {dflevels.height:d} levels. The reader removed the parity of"
-        f" {levelids.len():d} of them. It found {lines_text(contradictions.height)} with f above {min_f_asserts_e1:g}"
+        f" {levelids.len():d} of them. It found {count_text(contradictions.height, 'line')} with f above {min_f_asserts_e1:g}"
         " between two levels of the same label parity. The count has only lines that obey the delta J rule."
         " The reader takes such a line as an electric dipole line, which changes the parity, so it uses neither"
         " label.",
@@ -1132,7 +1107,7 @@ def read_levels_and_transitions(atomic_number: int, ion_stage: int, flog) -> tup
         log_comment(
             flog,
             ("transitiondata",),
-            f"The reader dropped {lines_text(transitions_in - transitions.height)} that gfall lists more than one time.",
+            f"The reader dropped {count_text(transitions_in - transitions.height, 'line')} that gfall lists more than one time.",
         )
 
     # the level ids follow a sort on (energy, J), but the file ordered its pair by energy alone.
