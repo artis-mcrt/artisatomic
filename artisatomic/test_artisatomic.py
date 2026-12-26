@@ -233,7 +233,7 @@ def test_get_level_parity():
     # '1___' and '13___' hold every l of that n (g = 2n^2). '8SNG' and '8TRP' are He I's merged
     # singlets and triplets. 'w' and 'z' are merge markers for the high-l orbitals of a shell.
     for merged in ("1___", "2___", "13___", "8SNG", "8TRP", "2s2_29w_2W", "10z_2Z", "2s2_2p3(4So)5z_5Z"):
-        assert get_level_parity(merged) < 0
+        assert get_level_parity(merged) == -1
 
 
 def test_has_merged_orbital():
@@ -1413,7 +1413,9 @@ def test_readboyledata_rejects_a_fractional_file_index(aoife_folder):
     levels = aoife_tables()["levels_data"].with_columns(pl.col("level_number") + 0.5)
     levels.write_parquet(aoife_folder / "levels_data.parquet")
     readboyledata.read_aoife_table.cache_clear()
-    with pytest.raises(ValueError, match="gives the file indices of the column level_number as Float64 values"):
+    with pytest.raises(
+        ValueError, match=r"^The AOIFE levels_data table gives the file indices of the column level_number as Float64"
+    ):
         readboyledata.read_levels_and_transitions(2, 1, io.StringIO())
 
 
@@ -7949,6 +7951,21 @@ def test_qub_co2_negative_or_non_finite_cross_section_stops_the_run(tmp_path, mo
         ValueError, match=r"3\.gz has 8000 negative or non-finite values in the energy column and the 40 target columns"
     ):
         readadasdata.read_co2_phixs_channels(27, 2, args, io.StringIO())
+
+
+def test_qub_co2_one_value_that_is_not_finite_stops_the_run(tmp_path, monkeypatch):
+    """One bad value is sufficient. A mask of the positive values would take the threshold from the next row."""
+    write_qub_co2_phixs_files(tmp_path, level3scale=1.0)
+    with gzip.open(tmp_path / "1.gz", "rt", encoding="utf-8") as fin:
+        lines = fin.read().splitlines()
+    fields = lines[0].split()
+    fields[1] = "nan"
+    lines[0] = " ".join(fields)
+    with gzip.open(tmp_path / "1.gz", "wt", encoding="utf-8") as fout:
+        fout.write("\n".join(lines) + "\n")
+    monkeypatch.setattr(readadasdata, "tyndall_co3_path", tmp_path)
+    with pytest.raises(ValueError, match=r"1\.gz has 1 negative or non-finite value in the energy column"):
+        readadasdata.read_co2_phixs_channels(27, 2, phixs_args(), io.StringIO())
 
 
 @pytest.mark.parametrize("declared", [39, 41])
