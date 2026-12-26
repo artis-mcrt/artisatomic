@@ -4,7 +4,6 @@
 import re
 import string
 import typing as t
-from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -13,7 +12,6 @@ import numpy.typing as npt
 import polars as pl
 
 # the "cmfgen_qubphixs" handler takes the CMFGEN phot files for an ion with no QUB cross sections.
-# readhillierdata imports nothing from this module, so the import is not circular.
 from artisatomic import readhillierdata
 from artisatomic.base import add_handlers_if_not_set
 from artisatomic.base import check_no_nulls
@@ -22,6 +20,7 @@ from artisatomic.base import count_text
 from artisatomic.base import empty_transitions_schema
 from artisatomic.base import find_file_check_extension
 from artisatomic.base import fixed_width_column
+from artisatomic.base import fortran_float
 from artisatomic.base import get_nist_ionization_energies_ev
 from artisatomic.base import hc_in_ev_cm
 from artisatomic.base import ion_filename_pattern
@@ -36,6 +35,7 @@ from artisatomic.base import path_in_data_folder
 from artisatomic.base import PhixsChannels
 from artisatomic.base import PhixsData
 from artisatomic.base import PYDIR
+from artisatomic.base import resolve_transition_levelid_columns
 from artisatomic.base import ryd_to_ev
 from artisatomic.base import TESTMODE
 from artisatomic.base import upsilon_schema
@@ -119,7 +119,6 @@ def rename_old_adas_directory() -> None:
 # not resolved below the data folder: a link there must not put its target into a comment line
 tyndall_co3_path = adaspath / ("co_tyndall_test_sample" if TESTMODE else "co_tyndall")
 
-# the "source:" line of the comment blocks in the output files (see Handler.description in iondata.py)
 description = (
     "files in the ADAS adf04 format, in the folder atomic-data-adas of the artisatomic repository (see its README.txt)"
 )
@@ -151,7 +150,6 @@ ion_origins: dict[tuple[int, int | None], str] = {
 }
 qub_cobalt_phixs_description = "the Co cross sections of Queen's University Belfast (private communication)"
 
-# the name of a data file, e.g. 26_2.adf04 or 26_2.adf04.zst
 adas_filename_pattern = ion_filename_pattern(".adf04")
 
 
@@ -176,20 +174,12 @@ class ADASEnergyLevel(t.NamedTuple):
 ions_not_offered = frozenset({(20, 3)})
 
 
-def extend_ion_list(
-    ion_handlers,
-):
+def extend_ion_list(ion_handlers):
     """Add every ion with an ADAS adf04 file to ion_handlers under the "adas" handler."""
-    # the files ship compressed or plain, so match every form of the name that a reader accepts
     adasfiles = [f for ext in compression_extensions for f in adaspath.glob(f"*_*.adf04{ext}")]
-    # each name holds the atomic number and the ion stage, e.g. 26_2.adf04
     adasions = [ion for ion in ions_from_filenames(adasfiles, adas_filename_pattern) if ion not in ions_not_offered]
 
-    return add_handlers_if_not_set(
-        ion_handlers,
-        adasions,
-        "adas",
-    )
+    return add_handlers_if_not_set(ion_handlers, adasions, "adas")
 
 
 adf04_section_end = "-1"
@@ -249,11 +239,6 @@ def adf04_float(offset: int, length: int) -> pl.Expr:
         .str.replace_all(adf04_exponent_pattern, "${1}E${2}")
         .cast(pl.Float64, strict=False)
     )
-
-
-def adf04_number(text: str) -> float:
-    """Convert a number in the ADAS form, where the exponent has a sign and no letter ("5.00+03")."""
-    return float(re.sub(adf04_exponent_pattern, r"\1E\2", text))
 
 
 def adf04_file_index(offset: int, length: int, prefix: str = "") -> pl.Expr:
@@ -392,7 +377,7 @@ def _read_adf04_temperatures(line: str, filepath: str | Path) -> list[float]:
         )
         raise ValueError(msg)
     try:
-        return [adf04_number(text) for text in temperatures]
+        return [fortran_float(text) for text in temperatures]
     except ValueError:
         msg = f"{filepath} has a temperature that is not a number: {line!r}"
         raise ValueError(msg) from None
@@ -446,36 +431,17 @@ def _eissner_order_of_file(levels: list[tuple[str, int]], filepath: str | Path, 
     return order
 
 
-def _split_at_terms(config: str) -> Iterator[tuple[str, bool]]:
-    """Yield each part of a configuration, and True if the part is a term in parentheses.
-
-    The column of the configuration has 18 characters, so a term can have no closing parenthesis.
-    """
-    depth = 0
-    start = 0
-    for position, char in enumerate(config):
-        if char == "(":
-            if depth == 0:
-                yield config[start:position], False
-                start = position
-            depth += 1
-        elif char == ")" and depth > 0:
-            depth -= 1
-            if depth == 0:
-                yield config[start : position + 1], True
-                start = position + 1
-    yield config[start:], depth > 0
-
-
 def _standardise_config(config: str, *, eissner_order: str | None) -> str:
     """Return the configuration in standard notation. eissner_order is None for a file in standard notation."""
     config = config.strip()
     if eissner_order is not None and is_eissner_config(config, eissner_order):
         return convert_eissner_to_standard(config, eissner_order)
 
-    # Each term in parentheses stays in upper case, e.g. "3D6(5D)4DA" becomes "3d6(5D)4d10".
+    # Each term in parentheses stays in upper case, e.g. "3D6(5D)4DA" becomes "3d6(5D)4d10". The
+    # column of the configuration has 18 characters, so a term can have no closing parenthesis.
     return "".join(
-        part if is_term else expand_standard_config(part.lower()) for part, is_term in _split_at_terms(config)
+        part if part.startswith("(") else expand_standard_config(part.lower())
+        for part in re.split(r"(\((?:[^()]|\([^()]*\))*\)?)", config)
     )
 
 
@@ -743,16 +709,10 @@ def read_adf04(
             )
             raise ValueError(msg)
 
-        upsilons = sorted_file_index_pairs(
-            goodrows.select("lower", "upper", "upsilon"), len(energylevels), "collision strength", filepath
-        )
+        dfupsilon = resolve_transition_levelid_columns(
+            goodrows, "lower", "upper", levelid_of_file_index(len(energylevels)), str(filepath)
+        ).with_columns(goodrows["upsilon"])
 
-        # the file index starts at one; level ids are zero-based in memory
-        dfupsilon = upsilons.select(
-            lowerlevel=pl.col("lower") - 1, upperlevel=pl.col("upper") - 1, upsilon=pl.col("upsilon")
-        )
-
-    log_and_print(flog, f"The reader got {len(energylevels):d} levels.")
     if skipped_rows:
         log_comment(
             flog,
@@ -794,53 +754,170 @@ def read_adf04(
     return ionization_energy_ev, energylevels, dfupsilon, collisiondf
 
 
-def sorted_file_index_pairs(dfpairs: pl.DataFrame, levelcount: int, kind: str, filepath) -> pl.DataFrame:
-    """Put the lower file index first in each pair, and check that each pair connects two levels of the file.
-
-    dfpairs has the file indices "lower" and "upper", which start at 1, and other columns, which do
-    not change. A file does not always give the lower level first. kind names the rows in the
-    message, for example "transition". A raise rather than an assert: this validates an input file,
-    and the check must survive python -O.
-
-    A missing file index, or a file index below 1 or above levelcount, names no level. Two equal
-    file indices name a transition from a level to itself. The writer would stop at such a
-    transition only after adata.txt holds the ion.
-    """
-    if dfpairs.select(pl.any_horizontal(pl.col("lower", "upper").is_null()).any()).item():
-        msg = f"A {kind} row in {filepath} has no file index for one of its two levels"
-        raise ValueError(msg)
-    dfsorted = dfpairs.with_columns(
-        lower=pl.min_horizontal("lower", "upper"), upper=pl.max_horizontal("lower", "upper")
-    )
-    badrows = dfsorted.filter(
-        (pl.col("lower") < 1) | (pl.col("upper") > levelcount) | (pl.col("lower") == pl.col("upper"))
-    )
-    if not badrows.is_empty():
-        lower, upper = badrows.select("lower", "upper").row(0)
-        if lower == upper and 1 <= lower <= levelcount:
-            msg = f"{kind} in {filepath} has the same file index {lower} for the two levels"
-        else:
-            msg = f"{kind} file indices {lower}, {upper} in {filepath} are outside the file's {levelcount} levels"
-        raise ValueError(msg)
-    return dfsorted
-
-
 def adas_transitions_frame(levelcount: int, dfpairs: pl.DataFrame, filepath) -> pl.DataFrame:
-    """Validate the radiative transition rows and return the transitions with zero-based level ids.
+    """Give the transitions of dfpairs, which has the file indices "upper" and "lower" and the A-value "avalue"."""
+    return resolve_transition_levelid_columns(
+        dfpairs, "lower", "upper", levelid_of_file_index(levelcount), str(filepath)
+    ).with_columns(A=dfpairs["avalue"])
 
-    dfpairs has the file indices "upper" and "lower", which start at 1, and the A-value "avalue".
-    sorted_file_index_pairs() puts the lower level first, as for the collision pairs of read_adf04().
-    A reversed pair would give a transition that the upsilon join misses.
-    """
-    dfsorted = sorted_file_index_pairs(dfpairs.select("lower", "upper", A="avalue"), levelcount, "transition", filepath)
-    # the file numbers levels from one; level ids are zero-based in memory
-    return dfsorted.select(lowerlevel=pl.col("lower") - 1, upperlevel=pl.col("upper") - 1, A=pl.col("A"))
+
+def levelid_of_file_index(levelcount: int) -> dict[int, int]:
+    """Give the level id of each file index of an adf04 file. The file indices start at 1."""
+    return {levelid + 1: levelid for levelid in range(levelcount)}
+
+
+# The ions of the "adas" handler with cross sections. The check before a run reads the set: each other
+# ion below the top ion gets the hydrogenic estimate.
+phixs_ions = frozenset({(27, 3)})
 
 
 def read_photoionizations(atomic_number, ion_stage, dfenergylevels, args, flog) -> PhixsData:
-    """Read the cross sections of an ion of the "adas" handler. Only Co III, with its QUB levels, has data."""
-    fill_arrays = phixs_fillers.get((atomic_number, ion_stage))
-    return _read_qub_phixs(fill_arrays, atomic_number, ion_stage, dfenergylevels.height, args, flog)
+    """Read the cross sections of an ion of the "adas" handler. Only Co III, with its QUB levels, has data.
+
+    Each other ion gets an empty array, not zeros. The caller reads an empty array as "no data", and
+    then applies the hydrogenic estimate.
+    """
+    if (atomic_number, ion_stage) not in phixs_ions:
+        log_comment(flog, ("phixsdata",), "The ADAS data has no photoionisation cross sections for this ion.")
+        return PhixsData(np.empty((0, args.nphixspoints)), targetfractions=[])
+    log_source(flog, ("phixsdata",), "the cross sections", qub_cobalt_phixs_description)
+
+    phixsvalues_const = [
+        9.3380692,
+        7.015829602,
+        5.403975231,
+        4.250372872,
+        3.403086443,
+        2.766835319,
+        2.279802051,
+        1.900685772,
+        1.601177846,
+        1.361433037,
+        1.16725865,
+        1.008321909,
+        0.8769787,
+        0.76749151,
+        0.675496904,
+        0.597636429,
+        0.531296609,
+        0.474423066,
+        0.425385805,
+        0.382880364,
+        0.345854415,
+        0.313452694,
+        0.284975256,
+        0.259845541,
+        0.237585722,
+        0.217797532,
+        0.200147231,
+        0.184353724,
+        0.17017913,
+        0.157421217,
+        0.145907331,
+        0.135489462,
+        0.126040239,
+        0.117449648,
+        0.109622338,
+        0.102475382,
+        0.095936439,
+        0.089942202,
+        0.084437113,
+        0.079372279,
+        0.074704554,
+        0.070395769,
+        0.066412076,
+        0.062723384,
+        0.059302883,
+        0.056126637,
+        0.053173226,
+        0.050423446,
+        0.047860046,
+        0.045467498,
+        0.043231802,
+        0.041140312,
+        0.039181587,
+        0.037345256,
+        0.035621907,
+        0.034002983,
+        0.032480693,
+        0.031047932,
+        0.029698215,
+        0.028425611,
+        0.027224692,
+        0.026090478,
+        0.025018404,
+        0.02400427,
+        0.023044216,
+        0.022134683,
+        0.021272391,
+        0.020454314,
+        0.019677652,
+        0.018939819,
+        0.018238416,
+        0.017571225,
+        0.016936183,
+        0.016331377,
+        0.01575503,
+        0.015205486,
+        0.014681206,
+        0.014180754,
+        0.013702792,
+        0.013246071,
+        0.012809423,
+        0.012391758,
+        0.011992055,
+        0.011609359,
+        0.011242775,
+        0.010891464,
+        0.010554639,
+        0.010231561,
+        0.009921535,
+        0.009623909,
+        0.009338069,
+        0.009063438,
+        0.008799471,
+        0.008545656,
+        0.00830151,
+        0.008066575,
+        0.007840423,
+        0.007622646,
+        0.00741286,
+        0.007210703,
+    ]
+
+    # The table has 100 points from 1.0 to 10.9 times the threshold. The stop of 10.95 makes
+    # arange produce all 100 grid points. A stop of 10.9 produced 99 points, and the strict flag
+    # then dropped the table's last point.
+    # The downsample takes the first column in Rydberg. The weight of a bin depends on the
+    # energy of the photon, and not on its ratio to the threshold. The threshold of the ground
+    # quartet is the ionisation energy of Co III (33.50 eV in the NIST table). The levels of the
+    # quartet lie within 0.23 eV of each other (1866.8 cm^-1), so the one table covers each of them.
+    # The downsample runs also for the grid of the table itself. Every table of the output file
+    # holds weighted averages, as the file comment says. The point values of the table are not
+    # those averages.
+    threshold_ryd = get_nist_ionization_energies_ev()[atomic_number, ion_stage] / ryd_to_ev
+    dict_phixstable = {
+        "gs": np.array(list(zip(np.arange(1.0, 10.95, 0.1) * threshold_ryd, phixsvalues_const, strict=True)))
+    }
+    phixsvalues = reduce_phixs_tables(
+        dict_phixstable,
+        args.optimaltemperature,
+        args.nphixspoints,
+        args.phixsnuincrement,
+        interpolation=args.phixsinterpolation,
+        label=f"{ion_label(atomic_number, ion_stage)} QUB constant table",
+    )["gs"]
+
+    log_comment(
+        flog,
+        ("phixsdata",),
+        "The reader holds one cross section table for the ground quartet of Co III. Each higher level gets a table"
+        " of zeros.",
+    )
+    photoionization_crosssections = np.zeros((dfenergylevels.height, args.nphixspoints))
+    photoionization_crosssections[:4] = phixsvalues
+    # each level has the ground state of the upper ion as its target
+    return PhixsData(photoionization_crosssections, targetfractions=[[(0, 1.0)] for _ in range(dfenergylevels.height)])
 
 
 def read_cmfgen_qubphixs_photoionizations(atomic_number, ion_stage, dfenergylevels, args, flog) -> PhixsData:
@@ -854,7 +931,7 @@ def read_cmfgen_qubphixs_photoionizations(atomic_number, ion_stage, dfenergyleve
         channels = read_co2_phixs_channels(atomic_number, ion_stage, args, flog)
         levelcount = dfenergylevels.height
         # zeros and no targets until resolve_phixs_channels() fills them, after the run reads Co III
-        return PhixsData(np.zeros((levelcount, args.nphixspoints)), np.full(levelcount, np.nan), channels=channels)
+        return PhixsData(np.zeros((levelcount, args.nphixspoints)), channels=channels)
     return readhillierdata.read_phixs_tables(atomic_number, ion_stage, dfenergylevels, args, flog)
 
 
@@ -898,13 +975,9 @@ def read_adas_levels_and_transitions(atomic_number, ion_stage, flog, args):
                     raise ValueError(msg) from exc
                 if pairrow[2] > 2e-30:
                     pairrows.append(pairrow)
-        try:
-            dfpairs = pl.DataFrame(
-                pairrows, schema={"upper": pl.Int64, "lower": pl.Int64, "avalue": pl.Float64}, orient="row"
-            )
-        except pl.exceptions.ComputeError as exc:
-            msg = f"{transitionfile} has a file index that is too large for a 64-bit integer"
-            raise ValueError(msg) from exc
+        dfpairs = pl.DataFrame(
+            pairrows, schema={"upper": pl.Int64, "lower": pl.Int64, "avalue": pl.Float64}, orient="row"
+        )
         adas_transitions = adas_transitions_frame(len(adas_energylevels), dfpairs, transitionfile)
 
     elif (atomic_number == 27) and (ion_stage == 4):
@@ -932,8 +1005,6 @@ def read_adas_levels_and_transitions(atomic_number, ion_stage, flog, args):
     else:
         msg = f"No ADAS data available for Z={atomic_number} ion_stage {ion_stage} (no file {atom_filepath})"
         raise ValueError(msg)
-
-    log_and_print(flog, f"The reader got {len(adas_transitions):d} transitions.")
 
     return ionization_energy_ev, adas_energylevels, adas_transitions, dfupsilon
 
@@ -1070,208 +1141,12 @@ def read_co2_phixs_channels(atomic_number, ion_stage, args, flog) -> PhixsChanne
     )
 
 
-def _fill_co3_phixs(
-    atomic_number,
-    ion_stage,
-    levelcount: int,
-    args,
-    flog,
-    photoionization_crosssections,
-    photoionization_targetfractions,
-) -> None:
-    """Fill the arrays with the QUB cross sections of Co III. The table is for the QUB levels of Co III."""
-    # photoionise to a single level ion
-
-    phixsvalues_const = [
-        9.3380692,
-        7.015829602,
-        5.403975231,
-        4.250372872,
-        3.403086443,
-        2.766835319,
-        2.279802051,
-        1.900685772,
-        1.601177846,
-        1.361433037,
-        1.16725865,
-        1.008321909,
-        0.8769787,
-        0.76749151,
-        0.675496904,
-        0.597636429,
-        0.531296609,
-        0.474423066,
-        0.425385805,
-        0.382880364,
-        0.345854415,
-        0.313452694,
-        0.284975256,
-        0.259845541,
-        0.237585722,
-        0.217797532,
-        0.200147231,
-        0.184353724,
-        0.17017913,
-        0.157421217,
-        0.145907331,
-        0.135489462,
-        0.126040239,
-        0.117449648,
-        0.109622338,
-        0.102475382,
-        0.095936439,
-        0.089942202,
-        0.084437113,
-        0.079372279,
-        0.074704554,
-        0.070395769,
-        0.066412076,
-        0.062723384,
-        0.059302883,
-        0.056126637,
-        0.053173226,
-        0.050423446,
-        0.047860046,
-        0.045467498,
-        0.043231802,
-        0.041140312,
-        0.039181587,
-        0.037345256,
-        0.035621907,
-        0.034002983,
-        0.032480693,
-        0.031047932,
-        0.029698215,
-        0.028425611,
-        0.027224692,
-        0.026090478,
-        0.025018404,
-        0.02400427,
-        0.023044216,
-        0.022134683,
-        0.021272391,
-        0.020454314,
-        0.019677652,
-        0.018939819,
-        0.018238416,
-        0.017571225,
-        0.016936183,
-        0.016331377,
-        0.01575503,
-        0.015205486,
-        0.014681206,
-        0.014180754,
-        0.013702792,
-        0.013246071,
-        0.012809423,
-        0.012391758,
-        0.011992055,
-        0.011609359,
-        0.011242775,
-        0.010891464,
-        0.010554639,
-        0.010231561,
-        0.009921535,
-        0.009623909,
-        0.009338069,
-        0.009063438,
-        0.008799471,
-        0.008545656,
-        0.00830151,
-        0.008066575,
-        0.007840423,
-        0.007622646,
-        0.00741286,
-        0.007210703,
-    ]
-
-    # The table has 100 points from 1.0 to 10.9 times the threshold. The energy is in Rydberg, because
-    # the weight of a bin depends on the energy of the photon. The threshold is the ionisation energy
-    # of Co III (33.50 eV in the NIST table). The levels of the ground quartet lie within 0.23 eV of
-    # each other, so the one table covers each of them.
-    threshold_ryd = get_nist_ionization_energies_ev()[atomic_number, ion_stage] / ryd_to_ev
-    dict_phixstable = {
-        "gs": np.array(list(zip(np.arange(1.0, 10.95, 0.1) * threshold_ryd, phixsvalues_const, strict=True)))
-    }
-    phixsvalues = reduce_phixs_tables(
-        dict_phixstable,
-        args.optimaltemperature,
-        args.nphixspoints,
-        args.phixsnuincrement,
-        interpolation=args.phixsinterpolation,
-        label=f"{ion_label(atomic_number, ion_stage)} QUB constant table",
-    )["gs"]
-
-    log_comment(
-        flog,
-        ("phixsdata",),
-        "The reader holds one cross section table for the ground quartet of Co III. Each higher level gets a table"
-        " of zeros.",
-    )
-    # every level deliberately gets a phixs entry. The ground quartet gets the tabulated cross
-    # section, and the higher levels get an explicit all-zero table.
-    for levelid in range(levelcount):
-        photoionization_targetfractions[levelid] = [(0, 1.0)]  # the upper ion's ground state
-        if levelid < 4:
-            photoionization_crosssections[levelid] = phixsvalues
-
-
-# The function that fills the cross sections of each ion of the "adas" handler that has data. The
-# check before a run reads the keys: each other ion below the top ion gets the hydrogenic estimate.
-phixs_fillers = {(27, 3): _fill_co3_phixs}
-
-
-def _read_qub_phixs(fill_arrays, atomic_number, ion_stage, levelcount: int, args, flog) -> PhixsData:
-    """Read the photoionisation cross sections for one ion, downsampled onto the output grid.
-
-    Returns the cross sections, the threshold energies and the upper-ion target fractions per
-    level, all indexed by zero-based level id. Levels with no data keep an empty target list,
-    which is how write_phixs_data() knows to skip them.
-
-    fill_arrays is None for an ion with no QUB data. Such an ion gets the empty arrays, not
-    zero-filled ones. The caller reads an empty cross section array as "no data", and then applies
-    the hydrogenic estimate.
-    """
-    if fill_arrays is None:
-        log_comment(
-            flog,
-            ("phixsdata",),
-            "The ADAS data has no photoionisation cross sections for this ion.",
-        )
-        return PhixsData(np.empty((0, args.nphixspoints)), np.empty(0), targetfractions=[])
-    log_source(flog, ("phixsdata",), "the cross sections", qub_cobalt_phixs_description)
-    photoionization_crosssections = np.zeros((levelcount, args.nphixspoints))
-    photoionization_targetfractions: list[list[tuple[int, float]]] = [[] for _ in range(levelcount)]
-    photoionization_thresholds_ev = np.full(levelcount, np.nan)
-    fill_arrays(
-        atomic_number,
-        ion_stage,
-        levelcount,
-        args,
-        flog,
-        photoionization_crosssections,
-        photoionization_targetfractions,
-    )
-    return PhixsData(
-        photoionization_crosssections, photoionization_thresholds_ev, targetfractions=photoionization_targetfractions
-    )
-
-
 def get_level_valence_n(levelname: str) -> int | None:
-    """Principal quantum number of the valence electron, read from an ADAS level name.
-
-    Returns None for a name that it cannot parse. The caller, match_hydrogenic_phixs(), then
-    gives the level no estimate and writes a warning to the log file.
-
-    Kept separate from the other readers' versions. Each data source names its levels
-    differently, so a shared parser would have to guess the convention of each name.
-    """
+    """Principal quantum number of the valence electron in an ADAS level name, or None if the name gives no n."""
     namesplit = levelname.split("_")
-    # lower(): adf04 writes some orbitals in upper case ('3S2 3P6 3D5 4P1'), and the orbital
-    # tests below compare against the lower-case orbital letters only
+    # adf04 writes some orbitals in upper case ('3S2 3P6 3D5 4P1')
     part = namesplit[0].strip().lower()
-    # `part` is empty for a name that starts with '_'. The removal of a parent term at the end of
-    # the name below can empty it too. So test it again before every part[-1], which prevents an IndexError.
+    # part is empty for a name that starts with '_'
     if len(namesplit) < 2 or not part:
         return None
 
@@ -1298,10 +1173,9 @@ def get_level_valence_n(levelname: str) -> int | None:
     if nmatch is None:
         return None
 
-    # a lower-case orbital letter before the number means that the number is an electron count
-    # of the previous orbital, then n. For example, the '24' in '3d24s' is two electrons and
-    # n=4. The same rule as readkuruczdata applies, and it also reads '5s111s1' (5s1 11s1) as
-    # n = 11. A space in front of the run separates two shells, so the run holds n alone
+    # A lower-case orbital letter before the digits means that they hold the electron count of the
+    # previous orbital, then n: the '24' of '3d24s' is two electrons and n = 4. After a space they
+    # hold n alone.
     return (
         split_count_and_n(nmatch[1], nmatch[2], valenceorbital)
         if nmatch[1] and nmatch[1] in lchars_lower

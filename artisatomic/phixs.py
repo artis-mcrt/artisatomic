@@ -36,7 +36,7 @@ def match_hydrogenic_phixs(
     get_level_valence_n: Callable[[str], int | None] | None,
     args,
     flog,
-) -> tuple[npt.NDArray[np.float64], list[list[tuple[int, float]]], npt.NDArray[np.float64]]:
+) -> tuple[npt.NDArray[np.float64], list[list[tuple[int, float]]]]:
     """Estimate photoionisation cross sections for a data set that supplies none.
 
     The function assigns a hydrogenic cross section to each of the
@@ -55,7 +55,7 @@ def match_hydrogenic_phixs(
             f" {ion_handler} handler has no parser for the principal quantum number that the hydrogenic estimate"
             " needs.",
         )
-        return np.empty((0, args.nphixspoints)), [], np.empty(0)
+        return np.empty((0, args.nphixspoints)), []
 
     log_and_print(
         flog,
@@ -67,7 +67,6 @@ def match_hydrogenic_phixs(
 
     photoionization_crosssections = np.zeros((energy_levels.height, args.nphixspoints))
     photoionization_targetfractions: list[list[tuple[int, float]]] = [[] for _ in range(energy_levels.height)]
-    photoionization_thresholds_ev = np.full(energy_levels.height, np.nan)
     phixstables = {}
     # the arrays use the level id as index, and the stable sort keeps levels of one energy in id order
     lowest_levels = energy_levels.sort("energyabovegsinpercm", maintain_order=True).head(
@@ -102,7 +101,6 @@ def match_hydrogenic_phixs(
             levels_outside_tables += 1
             continue
 
-        photoionization_thresholds_ev[levelindex] = threshold_ev
         lambda_angstrom = hc_in_ev_angstrom / threshold_ev
         # get_hydrogenic_n_phixstable() already scales by the effective charge, since its
         # scale factor 7.91 / (E_threshold / Ryd) / n is the Kramers result 7.91 * n / Z_eff^2
@@ -110,18 +108,17 @@ def match_hydrogenic_phixs(
         phixstables[levelindex] = readhillierdata.get_hydrogenic_n_phixstable(lambda_angstrom=lambda_angstrom, n=n)
         photoionization_targetfractions[levelindex] = [(0, 1.0)]  # the upper ion's ground state
 
+    skipped = levels_above_ionization + levels_without_n + levels_outside_tables
+    skippedtext = (
+        f"{levels_above_ionization} are at or above the ionisation energy, {levels_without_n} have a level name with no"
+        f" principal quantum number, and {levels_outside_tables} have an n outside the hydrogenic tables."
+    )
     if not phixstables:
         log_comment(
             flog,
             ("adata",),
             "WARNING: This ion has no photoionisation table. Its data source gives no cross section, and the"
-            f" hydrogenic estimate gives no table to the lowest {count_text(lowest_levels.height, 'level')}."
-            f" {count_text(levels_above_ionization, 'level')} {'is' if levels_above_ionization == 1 else 'are'}"
-            " at or above the ionisation energy."
-            f" {count_text(levels_without_n, 'level name')} {'has' if levels_without_n == 1 else 'have'}"
-            " no principal quantum number."
-            f" {count_text(levels_outside_tables, 'level')} {'has' if levels_outside_tables == 1 else 'have'}"
-            " a principal quantum number outside the hydrogenic tables.",
+            f" hydrogenic estimate gives no table to the lowest {count_text(lowest_levels.height, 'level')}: {skippedtext}",
         )
 
     # ARTIS stops for an ion with a table for an excited level and none for the ground level
@@ -133,7 +130,7 @@ def match_hydrogenic_phixs(
             "WARNING: the ground level gets no hydrogenic photoionisation table, so artisatomic gives no table to any"
             " level of this ion. ARTIS needs a table for the ground level if an excited level has one.",
         )
-        return np.empty((0, args.nphixspoints)), [], np.empty(0)
+        return np.empty((0, args.nphixspoints)), []
 
     reduced_phixs_dict = reduce_phixs_tables(
         phixstables,
@@ -157,18 +154,14 @@ def match_hydrogenic_phixs(
             f" {gauntpath}",
         )
 
-        skipped = levels_above_ionization + levels_without_n + levels_outside_tables
         if skipped:
             log_comment(
                 flog,
                 ("phixsdata",),
-                f"{skipped} of the lowest {lowest_levels.height} levels got no hydrogenic table:"
-                f" {levels_above_ionization} are at or above the ionisation energy, {levels_without_n} have a level"
-                f" name with no principal quantum number, and {levels_outside_tables} have an n outside the"
-                " hydrogenic tables.",
+                f"{skipped} of the lowest {lowest_levels.height} levels got no hydrogenic table: {skippedtext}",
             )
 
-    return photoionization_crosssections, photoionization_targetfractions, photoionization_thresholds_ev
+    return photoionization_crosssections, photoionization_targetfractions
 
 
 # Every multi-route target of the CMFGEN test sets is above 3%, so the value only acts on the QUB Co data.
@@ -176,13 +169,13 @@ PHIXS_TARGET_FRACTION_CUT = 0.02
 
 
 class PhixsRoutes[TargetType](t.NamedTuple):
-    """The one output table of a level and the targets of its routes, from combine_phixs_routes()."""
+    """The one output table of a level and the targets of its routes."""
 
     table: npt.NDArray[np.float64]
-    # the kept targets with their fractions, and the open targets with their factors
+    # the kept targets
     fractions: list[tuple[TargetType, float]]
-    factors: list[tuple[TargetType, float]]
-    # the open targets that the cut removes
+    # The open targets that the cut removes. The number is the factor of the target from
+    # combine_phixs_routes(), and its fraction before the cut from combine_phixs_routes_by_rate().
     dropped: list[tuple[TargetType, float]]
 
 
@@ -197,23 +190,16 @@ def combine_phixs_routes[TargetType](
     Each reduced table is on the ratio grid of its own route, which is the grid that ARTIS reads
     for that target. A target then gets its share of the total shape.
 
-    The factor of a target is the sum of the cross sections in its reduced table. A zero factor
-    means that the route is closed. The function keeps each target whose share of the total is
-    greater than fractioncut. It also keeps every target with the largest positive factor.
-
-    The sum is exact for routes of one shape. For routes of different shapes it spreads the
-    error over the targets, so no target gets a zero where its own route is open. With no open
-    route the table is zero and the fraction list is empty.
+    The factor of a target is the sum of the cross sections in its reduced table. The cut keeps each
+    target whose share of the total is greater than fractioncut, and every target with the largest
+    factor. The table is exact only for routes of one shape. For different shapes, the error goes to
+    each target, so no target gets a zero where its own route is open.
     """
-    if not routes:
-        msg = "combine_phixs_routes() needs at least one route"
-        raise ValueError(msg)
     openroutes = [(target, reduced, float(reduced.sum())) for target, reduced in routes if reduced.any()]
-    factors = [(target, factor) for target, _, factor in openroutes]
     if not openroutes:
-        return PhixsRoutes(np.zeros_like(routes[0][1]), [], [], [])
-    factor_sum = sum(factor for _, factor in factors)
-    largest = max(factor for _, factor in factors)
+        return PhixsRoutes(np.zeros_like(routes[0][1]), [], [])
+    factor_sum = sum(factor for _, _, factor in openroutes)
+    largest = max(factor for _, _, factor in openroutes)
     keptroutes = [
         (target, reduced, factor)
         for target, reduced, factor in openroutes
@@ -225,8 +211,7 @@ def combine_phixs_routes[TargetType](
     return PhixsRoutes(
         np.sum([reduced for _, reduced, _ in keptroutes], axis=0),
         [(target, factor / keptfactor_sum) for target, _, factor in keptroutes],
-        factors,
-        [(target, factor) for target, factor in factors if target not in kepttargets],
+        [(target, factor) for target, _, factor in openroutes if target not in kepttargets],
     )
 
 
@@ -261,23 +246,13 @@ def recombination_point_weights(
     return weights
 
 
-class PhixsRoutesByRate[TargetType](t.NamedTuple):
-    """The one output table of a level and its targets, from combine_phixs_routes_by_rate()."""
-
-    table: npt.NDArray[np.float64]
-    # the kept targets with their fractions
-    fractions: list[tuple[TargetType, float]]
-    # each open target that the cut removes, with the fraction that it had when the cut removed it
-    dropped: list[tuple[TargetType, float]]
-
-
 def combine_phixs_routes_by_rate[TargetType](
     routes: list[tuple[TargetType, npt.NDArray[np.float64], float]],
     optimaltemperature: float,
     phixsnuincrement: float,
     interpolation: t.Literal["linear", "classic"],
     fractioncut: float = PHIXS_TARGET_FRACTION_CUT,
-) -> PhixsRoutesByRate[TargetType]:
+) -> PhixsRoutes[TargetType]:
     """Combine the routes of one level into one table, so that each target keeps its recombination rate.
 
     combine_phixs_routes() takes the fractions from the plain sums of the reduced tables. That
@@ -294,24 +269,15 @@ def combine_phixs_routes_by_rate[TargetType](
     cross section changes. For one route, the result is the reduced table and the fraction 1.
 
     A route with a table of zeros is closed. The cut removes each target whose fraction is
-    fractioncut or less, but never a target with the largest fraction. The function then makes the
-    table and the fractions again from the routes that stay. It repeats the cut until each target
-    that stays has a fraction above fractioncut. A fraction does not depend on the unit of the
-    weight, but it depends on the threshold of its route.
+    fractioncut or less, but never a target with the largest fraction. It repeats, because the
+    fractions change when a target goes.
 
     An open route has a recombination integral of zero if it has a cross section only at points
     with a weight of zero. Such a target gets the fraction 0, and the cut removes it. If each open
     route has an integral of zero, the plain sums of the reduced tables take the place of the
     integrals.
-
-    With no open route the table is zero and the fraction list is empty.
     """
-    if not routes:
-        msg = "combine_phixs_routes_by_rate() needs at least one route"
-        raise ValueError(msg)
     openroutes = [(target, reduced, threshold_ryd) for target, reduced, threshold_ryd in routes if reduced.any()]
-    if not openroutes:
-        return PhixsRoutesByRate(np.zeros_like(routes[0][1]), [], [])
     xgrid = output_xgrid(len(routes[0][1]), phixsnuincrement)
     weights = [
         recombination_point_weights(xgrid, threshold_ryd, optimaltemperature, interpolation)
@@ -327,10 +293,6 @@ def combine_phixs_routes_by_rate[TargetType](
     while True:
         # a new array: the caller hands out the reduced tables, so this function must not mutate them
         shape = np.sum([openroutes[index][1] for index in kept], axis=0)
-        if len(kept) == 1:
-            # The two dot products of one route can differ in the last bit, so no division here.
-            table, fractions = shape, [1.0]
-            break
         # a positive integral of a route gives a positive integral of the sum
         fractions = [
             integrals[index] / float(weights[index] @ shape) if integrals[index] > 0.0 else 0.0 for index in kept
@@ -348,7 +310,7 @@ def combine_phixs_routes_by_rate[TargetType](
             break
         dropped |= below
         kept = [index for index in kept if index not in below]
-    return PhixsRoutesByRate(
+    return PhixsRoutes(
         table,
         [(openroutes[index][0], fraction) for index, fraction in zip(kept, fractions, strict=True)],
         [(openroutes[index][0], fraction) for index, fraction in sorted(dropped.items())],
@@ -544,19 +506,10 @@ def resolve_phixs_channels(
 ) -> None:
     """Fill the cross sections and the target fractions of an ion from its target channels.
 
-    The function first selects the target channels: each one that match_channels_to_levels() gives
-    a level of the upper ion. A target channel with no such level has no target in the output. Its
-    cross section goes away, and the comment block reports the share.
-
-    The target channels of a level have different shapes, so combine_phixs_routes_by_rate() then
-    gives the table and the fractions of each level. It applies the cut of the weak targets to the
-    selected target channels. The two steps are separate, so the cut sees each target channel that
-    has a target. The file comment describes the rule of the plain sums, so the comment block of
-    the ion states the rule of this function.
-
-    The threshold of a route is the threshold of its target channel in the source, as in the
-    downsample. ARTIS takes the threshold of a target from the level energies, which can be
-    different.
+    A target channel for which match_channels_to_levels() gives no level loses its cross section. The
+    cut of the weak targets comes after the match, so it sees each target channel that has a target.
+    combine_phixs_routes_by_rate() gives the table and the fractions of each level, with the
+    thresholds of the target channels in the source.
 
     The function stops the run if the source has cross sections, but no level gets a table. The
     ion then has no comment block, so no output file would show the loss.
@@ -610,8 +563,6 @@ def resolve_phixs_channels(
                 f" at its energy, with its J and its parity, is {uppertext}. The run takes that level as the target.",
             )
         else:
-            # The output gives the target level of this match, and the offset is in the tolerance. So the
-            # line has no information for a user of the output files.
             log_and_print(flog, f"The target channel {channel + 1} goes to {uppertext}. {offsettext}")
     if unmatched:
         log_comment(
@@ -761,9 +712,6 @@ def weight_moments(start: npt.NDArray[np.float64], width: npt.NDArray[np.float64
         moments[2] += weight * offset
 
     wide = a * width > 0.25
-    # a very high temperature has no wide segment, and a power of its a underflows to zero
-    if not wide.any():
-        return moments
     # exponential[k] is the integral of s^k exp(-a s): k! / a^(k+1) (1 - exp(-t) (1 + t + ... + t^k / k!)),
     # with t = a * width
     twidth = a * width[wide]
@@ -820,14 +768,8 @@ def reduce_phixs_tables_worker(
     keytext = "" if key is None else f" The key of the table is {key!r}."
     npoints = len(xgrid) - 1
 
-    if len(tablein) == 0:
-        return np.zeros(npoints)
-
-    threshold = tablein[0][0]
-    # tablein is an array of pairs (energy, phixs cross section). Split it once, because numpy
-    # re-slices a strided view of a 2D array every time.
-    energies = np.ascontiguousarray(tablein[:, 0])
-    sigmas = np.ascontiguousarray(tablein[:, 1])
+    energies, sigmas = tablein.T
+    threshold = energies[0]
     invalid = np.flatnonzero(~np.isfinite(sigmas) | (sigmas < 0.0))
     if invalid.size:
         row = int(invalid[0])
@@ -838,11 +780,7 @@ def reduce_phixs_tables_worker(
         row = int(invalid[0])
         msg = f"A source energy is not finite at row {row + 1}: {energies[row]}.{labeltext}{keytext}"
         raise ValueError(msg)
-    # A zero threshold means that the level has no cross section.
-    if threshold == 0.0:
-        return np.zeros(npoints)
-    # not an assert: np.searchsorted() and np.interp() below both give a wrong result for a
-    # table that decreases in energy. This function also reads the first energy as the threshold.
+    # np.searchsorted() and np.interp() give a wrong result for a table that decreases in energy
     if np.any(np.diff(energies) < 0.0):
         msg = (
             f"The energy column of a photoionisation table decreases. The table shape is {tablein.shape}"

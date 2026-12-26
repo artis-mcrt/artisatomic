@@ -15,6 +15,7 @@ jobs:
         name: Check the links of the documentation
         runs-on: ubuntu-26.04-arm
         steps:
+            # setuptools_scm needs the full history and the tags to give the correct version
             - name: Checkout Code
               uses: actions/checkout@v7
               with:

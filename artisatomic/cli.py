@@ -3,6 +3,7 @@
 
 import argparse
 import contextlib
+import fcntl
 import json
 import math
 import os
@@ -17,16 +18,15 @@ import typing as t
 from collections.abc import Generator
 from collections.abc import Iterable
 from contextlib import contextmanager
+from importlib.metadata import PackageNotFoundError
+from importlib.metadata import version
 from pathlib import Path
 
 import argcomplete
 
-# The functions import the modules of the package only when they need them. The package imports
-# polars and numpy, which took 0.3 s, so "--help" and the tab completion waited for them.
+# The functions import the modules of the package late, so "--help" and the tab completion do not wait for polars.
 
-# The name of the ion handlers file that a run reads from the working directory.
-# ionhandlers.inputhandlersfile holds the same name, and a test compares the two. The parser needs
-# the name for its help text, and an import of ionhandlers there would import polars.
+# the ion handlers file that a run reads from the working directory
 defaulthandlersfilename = "artisatomicionhandlers.json"
 # the record of the ions and the handlers of a run, in the output folder
 handlersrecordname = "artisatomicionhandlers_used.json"
@@ -34,33 +34,8 @@ handlersrecordname = "artisatomicionhandlers_used.json"
 failedlogname = "artisatomiclog_failed.txt"
 
 
-class VersionAction(argparse.Action):
-    """Print the version of the package and stop. The import of importlib.metadata waits until the user gives the option."""
-
-    def __init__(self, option_strings: list[str], dest: str, **kwargs: t.Any) -> None:
-        """Make an option that takes no value and puts no attribute into the namespace."""
-        super().__init__(option_strings, dest, nargs=0, default=argparse.SUPPRESS, **kwargs)
-
-    @t.override
-    def __call__(self, parser: argparse.ArgumentParser, *_args: object, **_kwargs: object) -> None:
-        """Print the version and stop the program with status 0."""
-        from importlib.metadata import PackageNotFoundError
-        from importlib.metadata import version
-
-        try:
-            packageversion = version("artisatomic")
-        except PackageNotFoundError:
-            packageversion = "has no version, because the environment holds no metadata of the package"
-        print(f"artisatomic {packageversion}")
-        parser.exit()
-
-
 class HelpFormatter(argparse.ArgumentDefaultsHelpFormatter):
-    """Add the default value to the help of each option, except for a default of None.
-
-    None is no value that a user can give. The help of such an option says what the program does
-    with no such option.
-    """
+    """Add the default value to the help of each option, except for a default of None."""
 
     @t.override
     def _get_help_string(self, action: argparse.Action) -> str | None:
@@ -88,7 +63,11 @@ def build_parser() -> argparse.ArgumentParser:
             " https://artisatomic.readthedocs.io"
         ),
     )
-    parser.add_argument("--version", "-version", action=VersionAction, help="Show the version of artisatomic and stop")
+    try:
+        packageversion = version("artisatomic")
+    except PackageNotFoundError:
+        packageversion = "has no version, because the environment holds no metadata of the package"
+    parser.add_argument("--version", "-version", action="version", version=f"artisatomic {packageversion}")
     parser.add_argument(
         "-output_folder", "--output-folder", action="store", default="artis_files", help="Folder for output files"
     )
@@ -234,14 +213,9 @@ def format_handlers() -> str:
 def cmfgen_data_needed(ion_handlers: list[tuple[int, list[tuple[int, str]]]], args: argparse.Namespace) -> bool:
     """Whether the run reads the CMFGEN data set for certain.
 
-    Each ion of the cmfgen and cmfgen_qubphixs handlers reads its files, except the bare nuclei H II
-    and He III. The reader builds them from constants. Each is a top ion, so it needs no cross section.
-
-    The hydrogenic estimate of an ion below the top ion reads the hydrogen tables of the data set.
-    An ion gets the estimate if its handler has a parser for its level names and no cross sections
-    for the ion. --nophixs and -nlevels_hydrogenic_for_unknown_phixs 0 switch the estimate off.
-    Handler.phixs_ions names the ions with cross sections of a handler such as adas. For a
-    different handler with cross sections, only the data shows if an ion gets the estimate.
+    The reader builds the bare nuclei H II and He III from constants. The hydrogenic estimate of an
+    ion below the top ion reads the hydrogen tables of the data set. For a handler with cross
+    sections and no phixs_ions, only the data shows if an ion gets the estimate, and
     read_hyd_phixsdata() checks the folder then.
     """
     from artisatomic.iondata import handlers
@@ -265,12 +239,7 @@ def cmfgen_data_needed(ion_handlers: list[tuple[int, list[tuple[int, str]]]], ar
 def check_arguments(
     args: argparse.Namespace, handlersfile: Path | None, ionlimits: tuple[str, ...], ionlimits_given: list[str]
 ) -> None:
-    """Raise ValueError for an option value, or for a set of options, that the run cannot use.
-
-    handlersfile is the ion handlers file that find_handlers_file() gives.
-    """
-    # An ion handlers file holds the ion stages and the atomic numbers already, so that file selects
-    # the ions itself. Not an assert: this validates the command line and must survive python -O.
+    """Raise ValueError for an option value, or for a set of options, that the run cannot use."""
     if ionlimits_given and handlersfile is not None:
         options = ", ".join(f"-{name}" for name in ionlimits_given)
         remedy = (
@@ -283,8 +252,6 @@ def check_arguments(
         msg = f"{handlersfile.absolute()} exists, so that file selects the ions. {remedy}"
         raise ValueError(msg)
 
-    # Ion stage 1 is the neutral atom, and hydrogen is atomic number 1. A smaller limit selects no
-    # ion at all, and is therefore a typo.
     for name in ionlimits:
         limit = getattr(args, name)
         if limit is not None and limit < 1:
@@ -295,8 +262,6 @@ def check_arguments(
         msg = f"-minionstage {args.minionstage} is above -maxionstage {args.maxionstage}, so no ion remains"
         raise ValueError(msg)
 
-    # 0 switches the estimate off. A negative value is therefore a typo and not a second way to
-    # switch it off.
     if args.nlevels_hydrogenic_for_unknown_phixs < 0:
         msg = f"-nlevels_hydrogenic_for_unknown_phixs must not be negative, got {args.nlevels_hydrogenic_for_unknown_phixs}"
         raise ValueError(msg)
@@ -333,14 +298,11 @@ def main() -> None:
         print(format_handlers(), end="")
         return
 
-    # The import loads numpy and polars. It comes before the try block, so an error of the
-    # environment gives its traceback and not a usage error.
+    # before the try block, so an error of the environment gives its traceback and not a usage error
     from artisatomic.ionhandlers import find_handlers_file
     from artisatomic.ionhandlers import get_builtin_ion_handlers
     from artisatomic.ionhandlers import read_handlers_file
 
-    # parser.error() prints the usage and one line, and stops with status 2. A traceback would hide
-    # the line that names the option.
     try:
         handlersfile = find_handlers_file(args.ionhandlersfile)
         check_arguments(args, handlersfile, ionlimits, ionlimits_given)
@@ -371,19 +333,16 @@ def main() -> None:
                 # a data set is absent, and the message names its download script
                 parser.error(str(error))
 
-    # The checks below run before the read of the ions, which can take hours. Each one reports an
-    # error of the input, so the user gets one line and no traceback.
+    # the checks below run before the read of the ions, which can take hours
     if not any(ions for _, ions in ion_handlers):
-        # Not an assert: an empty selection writes an empty database and does not fail. An ion
-        # handlers file can give it, so this check validates input and must survive python -O.
+        # an empty selection would write an empty database with no error
         parser.error(
             "No ions selected. The ion limits exclude every ion, the ion handlers file names"
             " no ion, or no reader found any data."
         )
 
-    # The readers can offer an element that has a gap in its ion stages. -maxionstage 6 gives
-    # Sr I-IV and Sr VI, because no data source here holds Sr V. compositiondata.txt gives only the
-    # first and the last ion stage, so it cannot hold such a gap.
+    # -maxionstage 6 gives Sr I-IV and Sr VI, because no data source here holds Sr V. compositiondata.txt
+    # gives only the first and the last ion stage, so it cannot hold such a gap.
     try:
         check_ion_stages_contiguous(ion_handlers)
     except ValueError as error:
@@ -395,8 +354,7 @@ def main() -> None:
 
     outputfolder = Path(args.output_folder)
     try:
-        # The run reads the CMFGEN files only after it wrote compositiondata.txt, and after it read the
-        # ions of each lower element.
+        # without this check, an absent data set stops the run only after the read of each lower element
         if cmfgen_data_needed(ion_handlers, args):
             from artisatomic import readhillierdata
 
@@ -408,17 +366,14 @@ def main() -> None:
         parser.error(str(error))
     remove_stale_work_folders(outputfolder)
 
-    # The run writes into a new folder in the output folder, and moves the files at the end. A run
-    # that fails then leaves the output of the earlier run. The level ids of one file refer to the
-    # others. The name holds the host and the process id, so a later run can find a stale folder.
+    # A run that fails leaves the output of the earlier run, because the run moves its files at the end.
+    # The folder name holds the host and the process id, so a later run can find a stale folder.
     try:
         workfolder = Path(
             tempfile.mkdtemp(prefix=f"{workfolder_prefix}{os.getpid()}@{socket.gethostname()}@", dir=outputfolder)
         )
     except OSError as error:
         parser.error(str(error))
-    # The signal handler stays active until the end of the install, so a SIGTERM during the moves
-    # also restores the files of the earlier run.
     with stop_signals_as_exit():
         try:
             write_files(ion_handlers, argparse.Namespace(**{**vars(args), "output_folder": str(workfolder)}))
@@ -427,10 +382,8 @@ def main() -> None:
                 discard_run(workfolder, outputfolder, error)
             raise
 
-        # Two runs into one output folder can end at the same time. The lock lets only one run change
-        # the files in the output folder, so the folder holds the files of one run. A signal waits
-        # until the end of the install and its cleanup, also during the wait for the lock. Between the
-        # last move and the cleanup, no handler could tell a full install from a part install.
+        # A signal waits until the end of the cleanup. Between the last move and the cleanup, no handler
+        # could tell a full install from a part install.
         with signals_held(), output_folder_lock(outputfolder):
             try:
                 earlierfolder = install_files(workfolder, outputfolder)
@@ -438,8 +391,7 @@ def main() -> None:
                 discard_run(workfolder, outputfolder, error)
                 raise
 
-            # The output folder holds the full new output now. A failure of the cleanup must not make
-            # the run fail, because the files of the earlier run are gone from the output folder.
+            # the output folder holds the full new output, so a failure of the cleanup must not make the run fail
             try:
                 shutil.rmtree(earlierfolder)
                 workfolder.rmdir()
@@ -462,29 +414,18 @@ def signals_to_take_over(names: tuple[str, ...]) -> list[int]:
     """
     signums = [getattr(signal, name) for name in names if hasattr(signal, name)]
     handlers = {signum: signal.getsignal(signum) for signum in signums}
-    # by identity: a handler can be an object with no hash, which a membership test cannot take
     return [signum for signum, handler in handlers.items() if handler is not signal.SIG_IGN and handler is not None]
 
 
 @contextmanager
 def stop_signals_as_exit() -> Generator[None]:
-    """Turn SIGTERM and SIGHUP into SystemExit, so that the cleanup of a failed run runs for them also.
-
-    A batch system sends SIGTERM at the end of the time of a job. Python stops at such a signal with
-    no cleanup, and the work folder stayed in the output folder. signals_to_take_over() gives the
-    signals that the function leaves alone.
-    """
+    """Turn SIGTERM and SIGHUP into SystemExit, so that the cleanup of a failed run runs for them also."""
     signums = signals_to_take_over(("SIGTERM", "SIGHUP"))
 
     def raise_exit(signum: int, _frame: object) -> None:
         raise SystemExit(128 + signum)
 
-    try:
-        previous = {signum: signal.signal(signum, raise_exit) for signum in signums}
-    except ValueError:
-        # signal.signal() works only in the main thread
-        yield
-        return
+    previous = {signum: signal.signal(signum, raise_exit) for signum in signums}
     try:
         yield
     finally:
@@ -498,7 +439,6 @@ def signals_held() -> Generator[None]:
 
     A handler records each signal during the block. A signal mask is not enough, because the system
     can give a signal to another thread, and Python then runs the handler in the main thread.
-    signals_to_take_over() gives the signals that the function leaves alone.
     """
     signums = signals_to_take_over(("SIGINT", "SIGTERM", "SIGHUP"))
     held: list[int] = []
@@ -506,12 +446,7 @@ def signals_held() -> Generator[None]:
     def hold(signum: int, _frame: object) -> None:
         held.append(signum)
 
-    try:
-        previous = {signum: signal.signal(signum, hold) for signum in signums}
-    except ValueError:
-        # signal.signal() works only in the main thread
-        yield
-        return
+    previous = {signum: signal.signal(signum, hold) for signum in signums}
     try:
         yield
     finally:
@@ -552,12 +487,7 @@ def remove_stale_work_folders(outputfolder: Path) -> None:
 
 
 def process_exists(pid: int) -> bool:
-    """Whether a process with this id exists on this host. On Windows the function always gives True.
-
-    On Windows, os.kill() does not test a process: it sends a console event or stops the process.
-    """
-    if sys.platform == "win32":
-        return True
+    """Whether a process with this id exists on this host."""
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
@@ -571,17 +501,10 @@ def process_exists(pid: int) -> bool:
 def output_folder_lock(outputfolder: Path) -> Generator[None]:
     """Hold an exclusive lock on the output folder. A second run waits until the first run releases it.
 
-    The operating system releases the lock when the process stops, so a run that crashes leaves no
-    lock. Windows has no flock(), so there the function gives no lock. Some file systems refuse
-    flock() (Lustre with the option noflock, NFS with no lock daemon), and a folder with no read
-    permission refuses the open. There the function gives a warning and no lock, so a run does not
-    fail after all of its work.
+    A run that crashes leaves no lock. Some file systems refuse flock() (Lustre with the option
+    noflock, NFS with no lock daemon), and a folder with no read permission refuses the open. There
+    the function gives a warning and no lock, so a run does not fail after all of its work.
     """
-    try:
-        import fcntl
-    except ImportError:
-        yield
-        return
     folderfd = None
     try:
         try:
@@ -632,9 +555,8 @@ output_file_names = (
 def check_no_folder_at_output_paths(outputfolder: Path, names: Iterable[str]) -> None:
     """Stop if the output folder holds a folder with the name of an output file.
 
-    install_files() moves each earlier output file into a folder, and the cleanup then removes
-    that folder with its contents. A folder of the user with the name of an output file would
-    therefore lose each of its files.
+    install_files() moves each earlier output file away, and the cleanup then removes it. A folder of
+    the user with the name of an output file would therefore lose each of its files.
     """
     folders = [name for name in sorted(set(names)) if (outputfolder / name).is_dir()]
     if folders:
@@ -648,11 +570,9 @@ def check_no_folder_at_output_paths(outputfolder: Path, names: Iterable[str]) ->
 def install_files(workfolder: Path, outputfolder: Path) -> Path:
     """Move the files of the run from workfolder into outputfolder. Give the folder that holds the earlier files.
 
-    The files of the earlier run go to a new folder first. If a move fails, the function moves the
-    new files back to workfolder, restores the earlier files, and raises the error again.
-    phixsdata_v2.txt goes to the new folder also, because --nophixs writes no new one. Its level
-    ids belong to the adata.txt of the earlier run. The function moves no file if a folder has
-    the name of an output file (check_no_folder_at_output_paths()).
+    If a move fails, the function moves the new files back to workfolder, restores the earlier
+    files, and raises the error again. phixsdata_v2.txt of the earlier run also leaves the output
+    folder when --nophixs writes no new one, because its level ids belong to the earlier adata.txt.
     """
     newnames = sorted(newfile.name for newfile in workfolder.iterdir())
     check_no_folder_at_output_paths(outputfolder, [*newnames, "phixsdata_v2.txt"])
@@ -684,11 +604,9 @@ def write_files(ion_handlers: list[tuple[int, list[tuple[int, str]]]], args: arg
     # this makes the log file. The passes of each ion append to the file.
     log_path(args.output_folder).write_text("", encoding="utf-8")
 
-    # A record of what this run used, beside the output files. Its name is not the name of the
-    # file that find_handlers_file() finds (./artisatomicionhandlers.json). A run into the working
-    # directory, or a later run from inside an output folder, must not take the record of an
-    # earlier run as its ion selection. Give the record to -ionhandlersfile to repeat a run exactly.
-    # It holds the ions that the limits kept, so the repeat run must not give a limit again.
+    # The name of the record differs from the file that find_handlers_file() finds. A run into the
+    # working directory, or a later run from inside an output folder, must not take the record of an
+    # earlier run as its ion selection.
     with Path(args.output_folder, handlersrecordname).open("w", encoding="utf-8") as f:
         json.dump(obj=ion_handlers, fp=f)
     write_compositionfile(ion_handlers, args)
@@ -762,9 +680,8 @@ old_log_name_regex = re.compile(r"([a-z]{1,2})([1-9][0-9]*)\.txt")
 def process_files(ion_handlers: list[tuple[int, list[tuple[int, str]]]], args: argparse.Namespace) -> None:
     """Read every configured ion and append it to the output files, one element at a time.
 
-    The loop processes the ion stages from the lowest to the highest. Each ion's photoionisation
-    targets are levels of the next ion up, so the loop knows them already. The order also
-    identifies the top ion, which gets no cross sections.
+    The ion stages must go from the lowest to the highest. Each ion's photoionisation targets are
+    levels of the next ion up, and the last ion is the top ion, which gets no cross sections.
     """
     from artisatomic.base import log_path
     from artisatomic.iondata import read_ion_data

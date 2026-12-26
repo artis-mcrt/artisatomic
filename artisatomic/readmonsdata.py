@@ -12,7 +12,6 @@ from artisatomic.base import add_handlers_if_not_set
 from artisatomic.base import elsymbols
 from artisatomic.base import empty_transitions_schema
 from artisatomic.base import gf_to_a_coefficient
-from artisatomic.base import log_and_print
 from artisatomic.base import log_comment
 from artisatomic.base import nist_ionization_energy_ev
 from artisatomic.base import path_in_data_folder
@@ -29,7 +28,6 @@ if TESTMODE:
 levels_archive = "outglv_Ln_V--VII.zip"
 transitions_archive = "outggf_Ln_V--VII.zip"
 
-# the "source:" line of the comment blocks in the output files (see Handler.description in iondata.py)
 description = (
     "the University of Mons data set of the lanthanides V-VII. Carvajal Gallego, H., Deprince, J., Maison, L.,"
     " Palmeri, P., Quinet, P. (2024), A&A, 685, A91, doi:10.1051/0004-6361/202347723. Data set:"
@@ -78,9 +76,7 @@ def read_csv_columns(archivename: str, membername: str, columncount: int) -> lis
     return [dfcolumns[name].to_numpy() for name in columnnames]
 
 
-def extend_ion_list(
-    ion_handlers,
-):
+def extend_ion_list(ion_handlers):
     """Add every ion with a MONS level file to ion_handlers.
 
     The archive holds La-Lu (Z=57-71) in the ion stages V-VII. The list comes from the archive
@@ -96,27 +92,24 @@ def extend_ion_list(
         if levels_member(atomic_number, ion_stage) in membernames
     ]
 
-    return add_handlers_if_not_set(
-        ion_handlers,
-        monsions,
-        "mons",
-    )
+    return add_handlers_if_not_set(ion_handlers, monsions, "mons")
+
+
+def nearest_index(sortedvalues: np.ndarray, values: np.ndarray) -> np.ndarray:
+    """Give the index of the closest sorted value to each value. A tie goes to the lower index."""
+    right = np.searchsorted(sortedvalues, values).clip(1, len(sortedvalues) - 1)
+    left = right - 1
+    leftisnearer = np.abs(values - sortedvalues[left]) <= np.abs(values - sortedvalues[right])
+    return np.where(leftisnearer, left, right)
 
 
 def get_nearest_level_indices(sorted_energies: np.ndarray, energies: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """Find the closest and the second closest level for each energy.
 
     The transition file gives the lower level energy and the wavelength, so the reader finds both
-    levels of a transition by their energy. The search is binary, so the full data set (up to 45
-    million transitions per ion) needs no distance matrix. A tie goes to the lower index.
+    levels of a transition by their energy. A tie goes to the lower index.
     """
-    if len(sorted_energies) < 2:
-        return np.zeros(len(energies), dtype=np.int64), np.zeros(len(energies), dtype=np.int64)
-
-    idx_right = np.searchsorted(sorted_energies, energies).clip(1, len(sorted_energies) - 1)
-    idx_left = idx_right - 1
-    leftisnearer = np.abs(energies - sorted_energies[idx_left]) <= np.abs(energies - sorted_energies[idx_right])
-    nearest = np.where(leftisnearer, idx_left, idx_right)
+    nearest = nearest_index(sorted_energies, energies)
 
     # the second closest level is a neighbour of the closest level, and it can be on the same side of the energy
     below = (nearest - 1).clip(0)
@@ -153,16 +146,7 @@ def match_tagged_levels(
     """
     order = np.argsort(tagged1000percm, kind="stable")
     sorted_tagged = tagged1000percm[order]
-    if len(order) > 1:
-        right = np.searchsorted(sorted_tagged, energies1000percm).clip(1, len(order) - 1)
-        left = right - 1
-        leftisnearer = np.abs(energies1000percm - sorted_tagged[left]) <= np.abs(
-            energies1000percm - sorted_tagged[right]
-        )
-        levels = order[np.where(leftisnearer, left, right)]
-        del right, left, leftisnearer
-    else:
-        levels = np.zeros(len(energies1000percm), int)
+    levels = order[nearest_index(sorted_tagged, energies1000percm)]
     untagged = np.flatnonzero(np.abs(tagged1000percm[levels] - energies1000percm) > TAG_TOLERANCE_1000PERCM)
     closest, second = get_nearest_level_indices(sorted_energies_percm, energies1000percm[untagged] * 1000)
     levels[untagged] = closest
@@ -174,17 +158,14 @@ def read_levels_and_transitions(atomic_number: int, ion_stage: int, flog):
 
     The level file gives the energy (in 1000 cm^-1) and J of each level, in no particular order.
     The transition file gives the wavelength, the lower level energy and the weighted oscillator
-    strength of each E1 transition. The reader finds the levels of a transition by their tagged
-    energy (see tagged_level_energies()). The upper level energy is the lower level energy plus the
-    photon energy. Each level name is
-    the energy plus the zero-based level id, so two levels with one energy keep separate names.
-    NIST supplies the ionisation energy.
+    strength of each E1 transition. The upper level energy is the lower level energy plus the photon
+    energy. Each level name is the energy plus the zero-based level id, so two levels with one energy
+    keep separate names. NIST supplies the ionisation energy.
     """
     # the path of the archive, then the name of its member
     levelspath = path_in_data_folder(datafilepath / levels_archive, monsfolder)
     log_comment(flog, ("adata",), f"The levels come from {levelspath}/{levels_member(atomic_number, ion_stage)}.")
     energy_levels1000percm, j_arr = read_csv_columns(levels_archive, levels_member(atomic_number, ion_stage), 2)
-    log_and_print(flog, f"The reader got {len(energy_levels1000percm)} levels.")
 
     sortorder = np.argsort(energy_levels1000percm, kind="stable")
     tagged_levels1000percm = tagged_level_energies(energy_levels1000percm, j_arr)[sortorder]
@@ -194,7 +175,6 @@ def read_levels_and_transitions(atomic_number: int, ion_stage: int, flog):
 
     dflevels = pl.DataFrame(
         {
-            # the id makes the name unique: two levels with one energy would otherwise share a name
             "levelname": [f"{energy},id={levelid}" for levelid, energy in enumerate(energiesabovegsinpercm)],
             "energyabovegsinpercm": energiesabovegsinpercm,
             "g": g_arr,
@@ -211,7 +191,6 @@ def read_levels_and_transitions(atomic_number: int, ion_stage: int, flog):
     transition_wavelength_A, energy_levels_lower_1000percm, weighted_oscillator_strength = read_csv_columns(
         transitions_archive, transitions_member(atomic_number, ion_stage), 3
     )
-    log_and_print(flog, f"The reader got {len(energy_levels_lower_1000percm)} transitions.")
 
     energy_levels_upper_1000percm = energy_levels_lower_1000percm + 1e5 / transition_wavelength_A
     energy_levels_lower_percm = energy_levels_lower_1000percm * 1000
@@ -250,8 +229,7 @@ def read_levels_and_transitions(atomic_number: int, ion_stage: int, flog):
         )
         raise ValueError(msg)
 
-    # A match without a tag is a guess where a second level is inside the match tolerance. The reader
-    # keeps the closest level, and the count says how much of the ion depends on that choice.
+    # a match without a tag is a guess where a second level is inside the match tolerance
     ambiguouscount = int(
         (
             np.abs(energy_levels_lower_percm[lower_untagged] - energiesabovegsinpercm[lowerlevels_second])

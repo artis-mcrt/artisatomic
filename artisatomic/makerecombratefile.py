@@ -186,7 +186,6 @@ def interpolate_total_rates(table: TotalRateTable, arr_logT: np.ndarray) -> tupl
         arr_logT <= table_logT[-1] + trparams_logtemperature_tolerance
     )
     covered_logT = arr_logT[covered]
-    # np.interp() gives the end value for a grid point that is outside the table by less than the tolerance
     return covered_logT, 10 ** np.interp(covered_logT, table_logT, np.log10(table.rates))
 
 
@@ -249,11 +248,8 @@ def chianti_total_rates(ch: t.Any, atomic_number: int, upperionstage: int, tempe
     if getattr(ion, "RrParams", {}) is None:
         return ChiantiRates(None, unknown_type.format("radiative"), "")
     ion.rrRate()
-    rrparams = getattr(ion, "RrParams", None)
-    if rrparams is None:
+    if not hasattr(ion, "RrParams"):
         return ChiantiRates(None, "CHIANTI has no radiative recombination parameters", "")
-    if rrparams.get("rrtype") not in chianti_rr_fit_types:
-        return ChiantiRates(None, unknown_type.format("radiative"), "")
     # a copy, so the sum below does not change the array of the ion
     total = np.array(ion.RrRate["rate"], dtype=float)
 
@@ -265,9 +261,6 @@ def chianti_total_rates(ch: t.Any, atomic_number: int, upperionstage: int, tempe
         return ChiantiRates(total, "", "CHIANTI has no dielectronic recombination parameters")
     return ChiantiRates(total, "", "")
 
-
-# the fit types of the radiative parameters that ChiantiPy evaluates (Ion.rrRate())
-chianti_rr_fit_types = (1, 2, 3)
 
 # the largest atomic number of the CHIANTI database
 max_chianti_atomic_number = 30
@@ -292,18 +285,13 @@ def main():
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
         description=__doc__,
         epilog=(
-            "An ion with no Nahar file takes the CHIANTI rates if its atomic number is 30 or less. The program"
-            " reads the CHIANTI file of total recombination rates (.trparams) of the ion, if the folder of the"
-            " environment variable XUVTOP has one. Each other ion takes the sum of the radiative and the"
-            " dielectronic rate of ChiantiPy, which needs the chianti extra (uv sync --frozen --extra chianti)."
-            " For each ion in recombrates.txt, the program prints the source in the terminal. recombrates.txt"
-            " has no rates for an ion with an atomic number above 30 and no Nahar file, and ARTIS uses its own"
-            " rates for it. The same applies to an ion for which CHIANTI has no radiative recombination"
-            " parameters and no .trparams file."
+            "The rates of an ion come from its Nahar file. Else, for an atomic number of 30 or less, they come from"
+            " its .trparams file in the CHIANTI folder of the environment variable XUVTOP, or from the sum that"
+            " ChiantiPy gives, which needs the chianti extra. ARTIS uses its own rates for an ion with no rates in"
+            " recombrates.txt."
         ),
     )
-    # the same default as makeartisatomicfiles, relative to the working directory, so the two
-    # scripts read and write one folder
+    # keep this default equal to the one in cli.py
     parser.add_argument(
         "-output_folder",
         "--output-folder",
@@ -315,8 +303,6 @@ def main():
     args = parser.parse_args()
     artis_files_path = Path(args.output_folder)
 
-    # the Nahar files are in no checkout of this repository. Without this line, an absent
-    # directory sends every ion to CHIANTI and the output gives no sign of it
     naharpath = PYDIR.parent / "atomic-data-nahar"
     if naharpath.is_dir():
         print(f"Nahar data directory: {naharpath}")
@@ -328,35 +314,25 @@ def main():
 
     dfcomposition = get_composition_data(artis_files_path / "compositiondata.txt")
 
-    # the source of every ion comes first, so the program imports ChiantiPy only if an ion needs it
-    naharsources: list[tuple[int, int, Path | None]] = []
-    for Z, lowermost_ion_stage, uppermost_ion_stage in dfcomposition.select(
-        "Z", "lowermost_ion_stage", "uppermost_ion_stage"
-    ).iter_rows():
-        atomic_number = int(Z)
-        # naharpath starts at the repository, so the entry point finds the Nahar files from any
-        # working directory
-        naharsources.extend(
-            (atomic_number, lowerionstage, find_nahar_file(naharpath, atomic_number, lowerionstage))
-            for lowerionstage in range(int(lowermost_ion_stage), int(uppermost_ion_stage))
-        )
-
-    # CHIANTI holds the ions of Z <= 30 only, and ChiantiPy gives an error that names no ion for
-    # another one. ARTIS keeps its own rate for an ion with no block in recombrates.txt.
+    # the source of every ion comes first, so the program imports ChiantiPy only if an ion needs it.
     # A .trparams file comes before the ChiantiPy rates, as in the CHIANTI routine recomb_rate.pro.
     ionsources: list[tuple[int, int, Path | None, Path | None]] = []
-    for atomic_number, lowerionstage, naharfilename in naharsources:
-        if naharfilename is not None:
-            ionsources.append((atomic_number, lowerionstage, naharfilename, None))
-        elif atomic_number > max_chianti_atomic_number:
-            print(
-                f"WARNING: Z={atomic_number} {elsymbols[atomic_number]} ion stage {lowerionstage + 1} has no Nahar file"
-                f" ({nahar_file_prefix(atomic_number, lowerionstage)}.rrc*.txt), and CHIANTI has no data above Z = 30."
-                " recombrates.txt gives no rates for this ion."
-            )
-        else:
-            trparamsfilename = find_chianti_trparams_file(atomic_number, lowerionstage + 1)
-            ionsources.append((atomic_number, lowerionstage, None, trparamsfilename))
+    for atomic_number, lowermost_ion_stage, uppermost_ion_stage in dfcomposition.select(
+        "Z", "lowermost_ion_stage", "uppermost_ion_stage"
+    ).iter_rows():
+        for lowerionstage in range(lowermost_ion_stage, uppermost_ion_stage):
+            naharfilename = find_nahar_file(naharpath, atomic_number, lowerionstage)
+            trparamsfilename = None
+            if naharfilename is None:
+                if atomic_number > max_chianti_atomic_number:
+                    print(
+                        f"WARNING: Z={atomic_number} {elsymbols[atomic_number]} ion stage {lowerionstage + 1} has no Nahar file"
+                        f" ({nahar_file_prefix(atomic_number, lowerionstage)}.rrc*.txt), and CHIANTI has no data above Z = 30."
+                        " recombrates.txt gives no rates for this ion."
+                    )
+                    continue
+                trparamsfilename = find_chianti_trparams_file(atomic_number, lowerionstage + 1)
+            ionsources.append((atomic_number, lowerionstage, naharfilename, trparamsfilename))
 
     firstchiantipyion = next(
         (
@@ -372,7 +348,6 @@ def main():
     except ValueError as error:
         parser.error(str(error))
 
-    # the earlier recombrates.txt stays if a reader or ChiantiPy fails
     ions_without_rate: dict[str, list[str]] = {}
     ions_without_dielectronic_rate: list[str] = []
     sourcecounts = {"Nahar files": 0, "CHIANTI .trparams files": 0, "ChiantiPy": 0}

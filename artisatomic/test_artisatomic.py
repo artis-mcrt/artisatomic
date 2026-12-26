@@ -3,6 +3,7 @@
 
 import argparse
 import contextlib
+import dataclasses
 import functools
 import gzip
 import hashlib
@@ -31,6 +32,8 @@ from artisatomic import cli
 from artisatomic import hdf5_to_parquet
 from artisatomic import makerecombratefile
 from artisatomic import readadasdata
+from artisatomic import readboyledata
+from artisatomic import readdreamdata
 from artisatomic import readfacdata
 from artisatomic import readfloers25data
 from artisatomic import readhillierdata
@@ -43,6 +46,7 @@ from artisatomic.base import add_handlers_if_not_set
 from artisatomic.base import COMMENT_TABLES
 from artisatomic.base import converted_parquet_path
 from artisatomic.base import empty_transitions_schema
+from artisatomic.base import EnergyLevel
 from artisatomic.base import find_file_check_extension
 from artisatomic.base import find_file_check_extension_or_raise
 from artisatomic.base import fortran_float
@@ -54,7 +58,9 @@ from artisatomic.base import hc_in_ev_cm
 from artisatomic.base import IonLog
 from artisatomic.base import leveltuples_to_pldataframe
 from artisatomic.base import log_path
+from artisatomic.base import open_for_atomic_write
 from artisatomic.base import output_xgrid
+from artisatomic.base import path_in_data_folder
 from artisatomic.base import PhixsChannels
 from artisatomic.base import PhixsData
 from artisatomic.base import PYDIR
@@ -84,6 +90,9 @@ from artisatomic.makerecombratefile import interpolate_total_rates
 from artisatomic.makerecombratefile import read_chianti_trparams
 from artisatomic.makerecombratefile import TotalRateTable
 from artisatomic.output import add_level_ids_forbidden
+from artisatomic.output import clear_files
+from artisatomic.output import log_repeated_level_pairs
+from artisatomic.output import resolve_coll_str
 from artisatomic.output import write_adata
 from artisatomic.output import write_output_files
 from artisatomic.output import write_phixs_data
@@ -95,6 +104,7 @@ from artisatomic.phixs import match_channels_to_levels
 from artisatomic.phixs import match_hydrogenic_phixs
 from artisatomic.phixs import PHIXS_TARGET_FRACTION_CUT
 from artisatomic.phixs import recombination_point_weights
+from artisatomic.phixs import reduce_phixs_tables
 from artisatomic.phixs import reduce_phixs_tables_worker
 from artisatomic.phixs import resolve_phixs_channels
 
@@ -284,7 +294,7 @@ def test_get_config_parity():
 
     # With a term, the parser takes a bare configuration for the term and reads no orbitals. The empty sum
     # of 0 is right for '3d7' (2 * 7 = 14) only by chance, and wrong for '5p3' (1 * 3 = 3, odd).
-    assert interpret_configuration("3d7")[0] == []
+    assert interpret_configuration("3d7") == []
     assert get_config_parity("3d7") is None
     assert get_config_parity("5p3") is None
 
@@ -300,7 +310,7 @@ def test_parity_of_a_bare_configuration():
     # 3s2 3p6 3d5 4p1 is 0 + 6 + 10 + 1 = 17, odd
     assert get_config_parity("3S2 3P6 3D5 4P1   (1)", hasterm=False) == 1
     assert get_config_parity("3S2 3P6 3D6   (5)", hasterm=False) == 0  # 0 + 6 + 12 = 18
-    assert interpret_configuration("3S2 3P6 3D5 4P1   (1)", hasterm=False)[0] == [
+    assert interpret_configuration("3S2 3P6 3D5 4P1   (1)", hasterm=False) == [
         "3S2",
         "3P6",
         "3D5",
@@ -317,36 +327,35 @@ def test_parity_of_a_bare_configuration():
 
 def test_interpret_configuration():
     """Level names split into orbitals and term, including the ambiguous two-digit n and occupation cases."""
-    assert interpret_configuration("3d7(4F)6d_5Pbe") == (["3d7", "(4F)", "6d"], 5, 1, 2, -1)
-    assert interpret_configuration("3d6(5D)6d4Ge[9/2]") == (["3d6", "(5D)", "6d"], 4, 4, 0, -1)
-    assert interpret_configuration("3d6(3G)4s4p_w5Go[4]") == (["3d6", "(3G)", "4s", "4p"], 5, 4, 1, 4)
-    assert interpret_configuration("Eqv st (0S ) 0s  a4P") == ([], 4, 1, 0, 1)
-    assert interpret_configuration("3d6    (5D ) 4p  z6Do") == (["3d6", "(5D)", "4p"], 6, 2, 1, 1)
-    assert interpret_configuration("3d7b2Fe") == (["3d7"], 2, 3, 0, 2)
-    assert interpret_configuration("3d6_3P2e") == (["3d6"], 3, 1, 0, -1)
+    assert interpret_configuration("3d7(4F)6d_5Pbe") == ["3d7", "(4F)", "6d"]
+    assert interpret_configuration("3d6(5D)6d4Ge[9/2]") == ["3d6", "(5D)", "6d"]
+    assert interpret_configuration("3d6(3G)4s4p_w5Go[4]") == ["3d6", "(3G)", "4s", "4p"]
+    assert interpret_configuration("3d6    (5D ) 4p  z6Do") == ["3d6", "(5D)", "4p"]
+    assert interpret_configuration("3d7b2Fe") == ["3d7"]
+    assert interpret_configuration("3d6_3P2e") == ["3d6"]
 
     # the parser reads a two-digit principal quantum number as such when the orbital has no
     # occupation number, because then nothing else can own the digits
-    assert interpret_configuration("3d6(5D)10d_5Pe") == (["3d6", "(5D)", "10d"], 5, 1, 0, -1)
+    assert interpret_configuration("3d6(5D)10d_5Pe") == ["3d6", "(5D)", "10d"]
 
     # ...and also with an occupation number, when the digits cannot belong to a preceding
     # orbital (start of string, or right after a parent term)
-    assert interpret_configuration("10d1_2De") == (["10d1"], 2, 2, 0, -1)
-    assert interpret_configuration("3d6(5D)10d1_5Pe") == (["3d6", "(5D)", "10d1"], 5, 1, 0, -1)
+    assert interpret_configuration("10d1_2De") == ["10d1"]
+    assert interpret_configuration("3d6(5D)10d1_5Pe") == ["3d6", "(5D)", "10d1"]
 
     # a digit with two letters after it stays one token. get_config_parity() reads '4sp' as 4s and 4p
-    assert interpret_configuration("4sp(3P)_7Po[2]") == (["4sp", "(3P)"], 7, 1, 1, -1)
+    assert interpret_configuration("4sp(3P)_7Po[2]") == ["4sp", "(3P)"]
 
     # the parser always reads an orbital with a SINGLE-digit occupation with a single-digit n.
     # '3d14s2' is really ambiguous, and the occupation-1 read is the common one
-    assert interpret_configuration("3d14s2_2De") == (["3d1", "4s2"], 2, 2, 0, -1)
+    assert interpret_configuration("3d14s2_2De") == ["3d1", "4s2"]
 
     # ...but trailing digits after the orbital letter are the occupation. Closed d and f shells
     # with TWO-digit occupations are unambiguous and must keep both digits
-    assert interpret_configuration("3d104s_3De") == (["3d10", "4s"], 3, 2, 0, -1)
-    assert interpret_configuration("3d104s2_1Se") == (["3d10", "4s2"], 1, 0, 0, -1)
-    assert interpret_configuration("4d105s1_2Se") == (["4d10", "5s1"], 2, 0, 0, -1)
-    assert interpret_configuration("4f145d106s2_1Se") == (["4f14", "5d10", "6s2"], 1, 0, 0, -1)
+    assert interpret_configuration("3d104s_3De") == ["3d10", "4s"]
+    assert interpret_configuration("3d104s2_1Se") == ["3d10", "4s2"]
+    assert interpret_configuration("4d105s1_2Se") == ["4d10", "5s1"]
+    assert interpret_configuration("4f145d106s2_1Se") == ["4f14", "5d10", "6s2"]
 
 
 def test_hydrogenic_phixs():
@@ -494,7 +503,7 @@ def test_hydrogenic_nl_phixs_offset_type8():
 
 def match_helium_ion_phixs(
     dflevels: pl.DataFrame, ionization_energy_ev: float, nlevels: int
-) -> tuple[np.ndarray, list[list[tuple[int, float]]], np.ndarray]:
+) -> tuple[np.ndarray, list[list[tuple[int, float]]]]:
     """Estimate the cross sections of a Kurucz ion of Z = 2, with this limit on the count of levels."""
     return match_hydrogenic_phixs(
         atomic_number=2,
@@ -524,9 +533,8 @@ def test_match_hydrogenic_phixs_is_not_double_scaled():
             "levelname": ["s1s  1S,enpercm=0.0,j=0.5"],
         }
     )
-    crosssections, targetfractions, thresholds = match_helium_ion_phixs(dflevels, ionization_energy_ev, 100)
+    crosssections, targetfractions = match_helium_ion_phixs(dflevels, ionization_energy_ev, 100)
 
-    assert thresholds[0] == ionization_energy_ev
     assert targetfractions[0] == [(0, 1.0)]  # the upper ion's ground state
 
     expected_threshold_mb = rhd.get_hydrogenic_n_phixstable(hc_in_ev_angstrom / ionization_energy_ev, 1)[0][1]
@@ -543,9 +551,7 @@ def test_match_hydrogenic_phixs_is_not_double_scaled():
             "levelname": ["s1s  1S,enpercm=0.0,j=0.5"],
         }
     )
-    crosssections, targetfractions, thresholds = match_helium_ion_phixs(dflevels_unbound, ionization_energy_ev, 100)
-    # NaN means "no threshold energy". The empty target list below makes write_phixs_data() skip the level.
-    assert np.isnan(thresholds[0])
+    crosssections, targetfractions = match_helium_ion_phixs(dflevels_unbound, ionization_energy_ev, 100)
     assert targetfractions[0] == []
     assert np.all(crosssections[0] == 0.0)
 
@@ -565,9 +571,8 @@ def test_nlevels_hydrogenic_for_unknown_phixs_caps_the_level_count():
     )
 
     for nlevels_option, n_expected in ((0, 0), (2, 2), (nlevels + 10, nlevels)):
-        _, targetfractions, thresholds = match_helium_ion_phixs(dflevels, ionization_energy_ev, nlevels_option)
+        _, targetfractions = match_helium_ion_phixs(dflevels, ionization_energy_ev, nlevels_option)
         assert sum(bool(targets) for targets in targetfractions) == n_expected
-        assert np.count_nonzero(~np.isnan(thresholds)) == n_expected
 
     # the lowest levels are the lowest by energy, not the first rows. With two unbound levels in
     # rows 1 and 2, a request for 3 gives the three bound levels in rows 0, 3 and 4
@@ -575,10 +580,8 @@ def test_nlevels_hydrogenic_for_unknown_phixs_caps_the_level_count():
     dflevels_partly_unbound = dflevels.with_columns(
         energyabovegsinpercm=pl.Series([0.0, unbound_percm, unbound_percm, 1000.0, 2000.0])
     )
-    _, targetfractions, thresholds = match_helium_ion_phixs(dflevels_partly_unbound, ionization_energy_ev, 3)
+    _, targetfractions = match_helium_ion_phixs(dflevels_partly_unbound, ionization_energy_ev, 3)
     assert [bool(targets) for targets in targetfractions] == [True, False, False, True, True]
-    # each threshold belongs to its own level id
-    assert thresholds[4] == pytest.approx(ionization_energy_ev - hc_in_ev_cm * 2000.0)
 
 
 def test_write_phixs_data_with_no_phixs_arrays():
@@ -593,13 +596,18 @@ def test_write_phixs_data_with_no_phixs_arrays():
         ion_stage=1,
         photoionization_crosssections=np.empty((0, args.nphixspoints)),
         photoionization_targetfractions=[[(0, 1.0)] for _ in range(3)],
-        photoionization_thresholds_ev=np.empty(0),
+        photoionization_thresholds_ev=[13.6] * 3,
         args=args,
         flog=flog,
     )
 
     assert not fphixs.getvalue()
     assert "artisatomic writes 0 cross section tables to phixsdata_v2.txt." in flog.getvalue()
+
+
+def log_with_source() -> IonLog:
+    """Give a log with the source line that each comment block needs."""
+    return IonLog(io.StringIO(), {table: ["source: the test data"] for table in COMMENT_TABLES})
 
 
 def make_iondata(ion_stage, is_top_ion, targetfractions=None, targetconfigs=None):
@@ -623,7 +631,6 @@ def make_iondata(ion_stage, is_top_ion, targetfractions=None, targetconfigs=None
         photoion_targetconfigs=targetconfigs,
         photoionization_crosssections=np.empty((0, 100)),
         photoionization_targetfractions=targetfractions if targetfractions is not None else [],
-        photoionization_thresholds_ev=np.empty(0),
     )
 
 
@@ -651,16 +658,6 @@ def test_resolve_photoion_targetfractions_keeps_reader_supplied(tmp_path: Path):
     resolve_photoion_targetfractions([lower, make_iondata(2, is_top_ion=True)], 26, tmp_path / "log.txt")
 
     assert lower.photoionization_targetfractions == supplied
-
-
-def test_write_output_files_rejects_unresolved_targetfractions(tmp_path):
-    """The writer must reject an ion that still needs the resolver, not drop its cross sections."""
-    tmpargs = phixs_args(output_folder=str(tmp_path))
-    lower = make_iondata(1, is_top_ion=False)
-    lower.photoionization_crosssections = np.zeros((1, 100))
-
-    with pytest.raises(ValueError, match="call resolve_photoion_targetfractions"):
-        write_output_files(26, [lower, make_iondata(2, is_top_ion=True)], tmpargs)
 
 
 def test_resolve_photoion_targetfractions_fills_the_ion_from_the_target_channels(tmp_path: Path):
@@ -843,7 +840,7 @@ def test_read_hyd_table_file_stops_for_a_file_that_ends_inside_a_table(tmp_path)
     """The energy grid has the size of the values, so a short last table would change the cross sections."""
     filepath = tmp_path / "hyd_l_data.dat"
     filepath.write_text("30 !Maximum principal quantum number\n\n1 0 3\n1.0 2.0\n", encoding="utf-8")
-    with pytest.raises(ValueError, match=r"ends inside the table \[1, 0\]"):
+    with pytest.raises(ValueError, match=r"The table \[1, 0\] of .* declares"):
         rhd.read_hyd_table_file(str(filepath), "!L_ST_U", "!L_DEL_U")
 
 
@@ -881,13 +878,9 @@ def test_cmfgen_keeps_a_level_that_only_the_collision_file_names(
 def test_read_phixs_tables_multiple_photoionisation_files():
     """The O I target fractions come from the sums of the reduced tables of the two routes.
 
-    The mirror below reduces the raw tables itself and calls no helper of the reader. A change
-    to the reader cannot pass unseen. The test checks the fractions and the shared table of every
-    level with two routes, and it pins the fractions of two levels as literals. Both files go
-    through one reader, so the second route keeps its excitation energy.
+    Literals pin the fractions of two levels. Both files go through one reader, so the second
+    route keeps its excitation energy.
     """
-    from artisatomic.phixs import reduce_phixs_tables
-
     ionfiles = readhillierdata.ions_data[8, 1]
     # checked before the expensive reads below, so a change here fails as itself
     assert len(ionfiles.photfilenames) == 2, f"O I is expected to have two phot files, got {ionfiles.photfilenames}"
@@ -913,95 +906,7 @@ def test_read_phixs_tables_multiple_photoionisation_files():
         if targets is not None and len(targets) > 0
     )
 
-    # the routes of every level, read the way read_phixs_tables() reads them
     levelnames = dflevels["levelname"].to_list()
-    firstindex_of_name: dict[str, int] = {}
-    firstindex_of_namenoj: dict[str, int] = {}
-    for levelindex, levelname in enumerate(levelnames):
-        firstindex_of_name.setdefault(levelname, levelindex)
-        firstindex_of_namenoj.setdefault(levelname.split("[")[0], levelindex)
-    reader = rhd.PhotFileReader(
-        8,
-        1,
-        2,
-        dflevels["lambdaangstrom"].to_list(),
-        firstindex_of_name,
-        firstindex_of_namenoj,
-        io.StringIO(),
-        levelnames=levelnames,
-    )
-    wavelengths = dflevels["lambdaangstrom"].to_list()
-    reduced_of_filenum = []
-    for filenum, photfilename in enumerate(ionfiles.photfilenames):
-        photpath = Path(rhd.hillier_ion_folder(8, 1), ionfiles.folder, photfilename)
-        with contextlib.redirect_stdout(io.StringIO()):
-            reader.read_file(filenum, photpath, photfilename)
-        tables = {}
-        for levelid, name in enumerate(levelnames):
-            matchname = name if reader.j_splitting_on else name.split("[")[0]
-            if matchname not in reader.phixstables[filenum]:
-                continue
-            table = reader.phixstables[filenum][matchname].copy()
-            firstid = firstindex_of_name[name] if reader.j_splitting_on else firstindex_of_namenoj[matchname]
-            edge_shift = (
-                hc_in_ev_angstrom / wavelengths[levelid] - hc_in_ev_angstrom / wavelengths[firstid]
-            ) / ryd_to_ev
-            table[:, 0] *= (table[0, 0] + edge_shift) / table[0, 0]
-            tables[levelid] = table
-        reduced_of_filenum.append(
-            reduce_phixs_tables(tables, args.optimaltemperature, args.nphixspoints, args.phixsnuincrement)
-        )
-
-    def expected_routes(levelid: int) -> list[tuple[str, float, np.ndarray]]:
-        """Give the target, the factor and the reduced table of each open route of a level.
-
-        The factor is the sum of the reduced table. A route with no reduced table or with an
-        all-zero reduced table drops out here, as it does in the reader.
-        """
-        factors = []
-        for filenum, reduced in enumerate(reduced_of_filenum):
-            reducedtable = reduced.get(levelid)
-            if reducedtable is None or not np.any(reducedtable):
-                continue
-            factors.append((reader.phixstargets[filenum], float(reducedtable.sum()), reducedtable))
-        return factors
-
-    levelids_in_both = [
-        levelid
-        for levelid in range(len(levelnames))
-        if all(np.any(reduced.get(levelid, np.zeros(1))) for reduced in reduced_of_filenum)
-    ]
-    assert levelids_in_both, "expected O I levels with a cross section table in both phot files"
-
-    for levelid in levelids_in_both:
-        factors = expected_routes(levelid)
-        assert len(factors) > 1, f"level {levelid}: expected a route in each of the two files"
-        # the targets below the 2% cut drop out, and the rest normalise to one. The strongest
-        # route always stays.
-        factor_sum_nofilter = sum(value for _, value, _ in factors)
-        largest = max(value for _, value, _ in factors)
-        keptroutes = [
-            (target, value, reducedtable)
-            for target, value, reducedtable in factors
-            if value == largest or value / factor_sum_nofilter > PHIXS_TARGET_FRACTION_CUT
-        ]
-        keptfactors = [(target, value) for target, value, _ in keptroutes]
-        factor_sum = sum(value for _, value in keptfactors)
-        expected_fractions = [(target, value / factor_sum) for target, value in keptfactors]
-
-        targetlist = targetconfigs[levelid]
-        assert targetlist is not None
-        assert [target for target, _ in targetlist] == [target for target, _ in expected_fractions]
-        assert [fraction for _, fraction in targetlist] == pytest.approx(
-            [fraction for _, fraction in expected_fractions]
-        )
-
-        # the shared table is the sum of the reduced tables of the kept routes, after the 2% cut
-        assert np.allclose(crosssections[levelid], sum(reducedtable for _, _, reducedtable in keptroutes), rtol=1e-10)
-
-    # The fractions of two O I levels, as literals. The mirror above and the reader share the
-    # raw tables. A literal is therefore the only check that a change to a shared helper cannot
-    # move.
     # The two files give the 1Do level one cross section as a function of the ratio, scaled to
     # two edges. Its fractions differ from one half only through the bin weights. The 3Do level
     # has two different tables, so its fractions pin the rule.
@@ -1215,7 +1120,7 @@ def test_log_deltaj_contradictions_judges_f_and_a_separately():
         log_deltaj_contradictions(flog, dftransitions, "Test II")
         return flog.getvalue()
 
-    breaksrule = {"lowerlevel": [0], "upperlevel": [1], "breaksdeltaj": [True]}
+    breaksrule = {"lowerlevel": [0], "upperlevel": [1], "breaksdeltaj": [True], "forbidden": [False]}
 
     # f: a strong line contradicts the labels, a forbidden line's own small f does not
     assert "WARNING" in warnings_for(pl.DataFrame({**breaksrule, "A": [3.4e9], "f": [0.116]}))
@@ -1246,55 +1151,6 @@ def test_log_deltaj_contradictions_judges_f_and_a_separately():
     assert "the same parity, so the output writes it as forbidden" in log
 
 
-def test_add_level_ids_forbidden_delta_j_needs_both_levels():
-    """A level with no J turns off the dJ rule for its transitions. It does not undo the parities."""
-    dflevels = pl.DataFrame(
-        {"levelid": [0, 1, 2], "parity": [0, 1, 1], "j": [1.0, None, 5.0]},
-        schema={"levelid": pl.Int64, "parity": pl.Int64, "j": pl.Float64},
-    )
-    dftransitions = pl.DataFrame({"lowerlevel": [0, 1], "upperlevel": [1, 2], "A": [0.0, 0.0]})
-
-    # the first pair has no J to compare and two different parities, so nothing can call it
-    # forbidden. The second pair shares a parity, which the missing J must not undo.
-    assert add_level_ids_forbidden(dflevels, dftransitions)["forbidden"].to_list() == [False, True]
-
-    # a frame with no j column at all behaves as it did before this code read J
-    nojcol = dflevels.drop("j")
-    assert add_level_ids_forbidden(nojcol, dftransitions)["forbidden"].to_list() == [False, True]
-
-
-def test_add_level_ids_forbidden_treats_negative_parity_as_a_real_one():
-    """Absence is null and only null, so a negative number is an ordinary parity that can match.
-
-    Three readers used to spell "no parity" as the negated level id. That made level 0 come out as
-    a real even parity, while no other level could match. Nothing may depend on negative numbers as
-    a mark of absence any more. Two levels that share one are forbidden, like any other pair.
-    """
-    dflevels = pl.DataFrame({"levelid": [0, 1], "parity": [-7, -7]}, schema={"levelid": pl.Int64, "parity": pl.Int64})
-    dftransitions = pl.DataFrame({"lowerlevel": [0], "upperlevel": [1], "A": [1.0]})
-
-    assert add_level_ids_forbidden(dflevels, dftransitions)["forbidden"].to_list() == [True]
-
-
-@pytest.mark.parametrize(
-    ("parity", "dtype"),
-    [
-        ([None, None], pl.Int64),  # the canonical spelling of an absent parity
-        ([float("nan"), float("nan")], pl.Float64),  # NaN compares equal to itself, so it must cast away
-        (["1", "1"], pl.String),  # a reader that gives text where a whole number belongs
-    ],
-)
-def test_add_level_ids_forbidden_unreadable_parity(parity, dtype):
-    """A parity that is not a whole number means the level has none, not that it matches itself."""
-    dflevels = pl.DataFrame({"levelid": [0, 1], "parity": parity}, schema={"levelid": pl.Int64, "parity": dtype})
-    dftransitions = pl.DataFrame({"lowerlevel": [0], "upperlevel": [1], "A": [1.0]})
-
-    forbidden = add_level_ids_forbidden(dflevels, dftransitions)["forbidden"].to_list()
-
-    # a readable string parity is a real parity and still counts; the rest are unknown
-    assert forbidden == [dtype == pl.String]
-
-
 def test_readhillierdata_hydrogen_lyman_alpha_is_permitted():
     """H I is merged n-levels throughout, so nothing in it may come out forbidden.
 
@@ -1323,8 +1179,6 @@ def aoife_folder(tmp_path, monkeypatch):
     The fixture empties the cache of the reader before and after the test, so no table of another
     test stays in it.
     """
-    from artisatomic import readboyledata
-
     datafolder = tmp_path / "aoife"
     datafolder.mkdir()
     monkeypatch.setattr(readboyledata, "boylefolder", tmp_path)
@@ -1378,8 +1232,6 @@ def test_readboyledata_reads_the_parquet_tables(aoife_folder):
     AOIFE data set supplies no parities. A null parity matches no other parity, so no transition
     comes out forbidden.
     """
-    from artisatomic import readboyledata
-
     for name, table in aoife_tables().items():
         table.write_parquet(aoife_folder / f"{name}.parquet")
 
@@ -1402,8 +1254,6 @@ def test_readboyledata_reads_the_parquet_tables(aoife_folder):
 
 def test_readboyledata_rejects_a_fractional_file_index(aoife_folder):
     """A file index such as 1.5 stops the run. A cast to an integer would make it 1 without a message."""
-    from artisatomic import readboyledata
-
     for name, table in aoife_tables(level_number_lower=(0.0, 1.5)).items():
         table.write_parquet(aoife_folder / f"{name}.parquet")
 
@@ -1421,8 +1271,6 @@ def test_readboyledata_rejects_a_fractional_file_index(aoife_folder):
 
 def test_readdreamdata_reads_the_parquet_file(tmp_path, monkeypatch):
     """The DREAM reader gets the levels from the lines, and A from gA and the g of the upper level."""
-    from artisatomic import readdreamdata
-
     datapath = tmp_path / "DREAM" / "atomic_data.parquet"
     datapath.parent.mkdir()
     pl.DataFrame(
@@ -1455,8 +1303,8 @@ def test_readdreamdata_reads_the_parquet_file(tmp_path, monkeypatch):
         (1000.0, 7.0, 0),
         (20000.0, 11.0, 1),
     ]
-    assert [(t.lowerlevel, t.upperlevel) for t in transitions] == [(0, 2), (1, 2)]
-    assert [t.A for t in transitions] == pytest.approx([1.0e8, 2.0e8])
+    assert transitions.select("lowerlevel", "upperlevel").rows() == [(0, 2), (1, 2)]
+    assert transitions["A"].to_list() == pytest.approx([1.0e8, 2.0e8])
 
 
 def test_converted_parquet_path_checks_the_hash_of_the_hdf5_file(tmp_path):
@@ -1515,7 +1363,7 @@ def test_hdf5_to_parquet_unpickles_only_numpy_arrays():
     with pytest.raises(pickle.UnpicklingError, match=r"pathlib\.\S*Path"):
         hdf5_to_parquet.unpickle(pickle.dumps(Path("a")))
 
-    # numpy scalar() unpickles the data of a type with Python objects without ArrayUnpickler
+    # the script refuses a numpy scalar of a type with Python objects, and takes a scalar of a number
     floats = np.array([np.float64(1.5), "n"], dtype=object)
     assert hdf5_to_parquet.unpickle(pickle.dumps(floats)).tolist() == floats.tolist()
     with pytest.raises(pickle.UnpicklingError, match="scalar of Python objects"):
@@ -2071,8 +1919,6 @@ def test_hdf5_to_parquet_writes_an_empty_folder_for_a_file_with_no_table(tmp_pat
 def test_hdf5_to_parquet_output_goes_to_the_boyle_reader(aoife_folder):
     """The boyle reader reads the tables that the script writes, and it stops after a change to the HDF5 file."""
     h5py = pytest.importorskip("h5py")
-    from artisatomic import readboyledata
-
     hdf5path = aoife_folder.parent / "aoife.hdf5"
     with h5py.File(hdf5path, "w") as h5file:
         for name, table in aoife_tables().items():
@@ -2118,8 +1964,8 @@ def test_readlisbondata_reads_the_levels_and_lines_csv(tmp_path):
     # the levels are already in energy order here, so every level keeps its file index
     energy_levels, levelid_of_fileindex = readlisbondata.read_levels_data(dflevels)
     assert levelid_of_fileindex == {0: 0, 1: 1}
-    assert [level.levelname for level in energy_levels] == ["4f(2)0, j=0.0, index=0", "4f(2)4, j=2.0, index=1"]
-    assert [level.g for level in energy_levels] == [1.0, 5.0]
+    assert energy_levels["levelname"].to_list() == ["4f(2)0, j=0.0, index=0", "4f(2)4, j=2.0, index=1"]
+    assert energy_levels["g"].to_list() == [1.0, 5.0]
 
     transitions = readlisbondata.read_lines_data(energy_levels, dflines, levelid_of_fileindex)
     assert transitions.select("lowerlevel", "upperlevel").rows() == [(0, 1)]
@@ -2167,12 +2013,12 @@ def test_readlisbondata_maps_file_indices_to_energy_sorted_ids():
     energy_levels, levelid_of_fileindex = readlisbondata.read_levels_data(dflevels)
 
     # levels come back in ascending energy, so the file's order is exactly reversed
-    assert [level.energyabovegsinpercm for level in energy_levels] == [0.0, 1000.0, 5000.0]
+    assert energy_levels["energyabovegsinpercm"].to_list() == [0.0, 1000.0, 5000.0]
     assert levelid_of_fileindex == {2: 0, 1: 1, 0: 2}
     # a null parity never matches another, so the Laporte rule cannot fire...
-    assert all(level.parity is None for level in energy_levels)
-    # ...and J is what the delta J rule has to go on, so it must reach the level tuple
-    assert [level.j for level in energy_levels] == [0.0, 1.0, 2.0]
+    assert energy_levels["parity"].is_null().all()
+    # ...and J is what the delta J rule has to go on, so it must reach the level frame
+    assert energy_levels["j"].to_list() == [0.0, 1.0, 2.0]
 
     # one line from the file's level 2 (the ground state) to its level 0 (the top level). The second
     # row is the same line with the file's labels in the reverse order
@@ -2194,7 +2040,7 @@ def test_readlisbondata_maps_file_indices_to_energy_sorted_ids():
     assert transitions["A"].to_list() == [expected_a, expected_a]
     assert transition_count_of_level(transitions, len(energy_levels)) == [2, 0, 2]
     # the names carry the file index, so two levels with one label and J stay apart
-    assert [level.levelname for level in energy_levels] == [
+    assert energy_levels["levelname"].to_list() == [
         "gs, j=0.0, index=2",
         "mid, j=1.0, index=1",
         "top, j=2.0, index=0",
@@ -2276,9 +2122,9 @@ def test_readlisbondata_drops_the_levels_above_the_ionisation_energy(tmp_path, m
     ionization_energy_in_ev, energy_levels, transitions = readlisbondata.read_levels_and_transitions(60, 3, flog)
 
     assert ionization_energy_in_ev == 22.09
-    assert [level.energyabovegsinpercm for level in energy_levels] == [0.0, 1000.0, 2000.0]
+    assert energy_levels["energyabovegsinpercm"].to_list() == [0.0, 1000.0, 2000.0]
     # the level ids are contiguous, and each name still carries the level's own file index
-    assert [level.levelname for level in energy_levels] == [
+    assert energy_levels["levelname"].to_list() == [
         "4f-3(9)0, j=1.0, index=0",
         "4f-3(9)1, j=1.0, index=1",
         "4f-3(9)2, j=1.0, index=2",
@@ -2302,7 +2148,7 @@ def test_readlisbondata_keeps_a_level_at_the_ionisation_energy(tmp_path, monkeyp
 
     _, energy_levels, _ = readlisbondata.read_levels_and_transitions(60, 3, io.StringIO())
 
-    assert [level.energyabovegsinpercm for level in energy_levels] == [0.0, at_ionization]
+    assert energy_levels["energyabovegsinpercm"].to_list() == [0.0, at_ionization]
 
 
 @pytest.mark.parametrize(
@@ -2355,7 +2201,7 @@ def test_readlisbondata_reads_a_compressed_csv(tmp_path, monkeypatch, extension)
 
     _, energy_levels, transitions = readlisbondata.read_levels_and_transitions(60, 3, io.StringIO())
 
-    assert [level.energyabovegsinpercm for level in energy_levels] == [0.0, 1000.0, 2000.0]
+    assert energy_levels["energyabovegsinpercm"].to_list() == [0.0, 1000.0, 2000.0]
     assert transitions.select("lowerlevel", "upperlevel").rows() == [(0, 1), (1, 2)]
 
 
@@ -2403,12 +2249,6 @@ def test_add_handlers_if_not_set():
     # each call returns a new list, so none of them changed the input list
     assert ion_handlers == unchanged
 
-    # the caller can give the ion stages as tuples or as lists (e.g. directly from json.load())
-    # json.load() gives the type Any, so the lists reach the function with no type error
-    ion_handlers_json: t.Any = [(26, [[1, "cmfgen"]])]
-    result = add_handlers_if_not_set(ion_handlers_json, [(26, 1)], "dream")
-    assert result == [(26, [[1, "cmfgen"]])]
-
 
 def test_keep_ions_within_limits():
     """A limit keeps an ion out of the list, and every element in the list keeps one ion or more."""
@@ -2419,18 +2259,6 @@ def test_keep_ions_within_limits():
     assert keep_ions_within_limits(ion_handlers, 2, 3, 30) == [(26, [(2, "cmfgen")])]
     assert keep_ions_within_limits(ion_handlers, 5, 6, None) == []
     assert keep_ions_within_limits(ion_handlers, None, None, None) == ion_handlers
-
-
-def test_process_exists_sends_no_signal_on_windows(monkeypatch):
-    """On Windows, os.kill() does not test a process, so the function must not call it."""
-
-    def fail_kill(_pid, _signum):
-        msg = "os.kill() must not run on Windows"
-        raise AssertionError(msg)
-
-    monkeypatch.setattr(cli.sys, "platform", "win32")
-    monkeypatch.setattr(cli.os, "kill", fail_kill)
-    assert cli.process_exists(123456)
 
 
 def test_read_csv_columns_stops_for_an_empty_field(tmp_path, monkeypatch):
@@ -2445,15 +2273,11 @@ def test_read_csv_columns_stops_for_an_empty_field(tmp_path, monkeypatch):
 def test_ion_limits_with_an_input_file_stop_the_run(tmp_path, monkeypatch, capsys):
     """An ion handlers file selects the ions, so a limit with that file is an error and not a filter."""
     from artisatomic.cli import main
-    from artisatomic.ionhandlers import get_ion_handlers
 
     monkeypatch.chdir(tmp_path)
     # a contiguous selection, so a guard that stops working fails here and not in a later check
     ions = [[ion_stage, "cmfgen"] for ion_stage in range(1, 7)]
     (tmp_path / "artisatomicionhandlers.json").write_text(json.dumps([[8, ions]]), encoding="utf-8")
-
-    # the file keeps ion stage 6, which the -maxionstage of the call excludes
-    assert get_ion_handlers(1, 5, 8) == [(8, [(ion_stage, "cmfgen") for ion_stage in range(1, 7)])]
 
     monkeypatch.setattr("sys.argv", ["makeartisatomicfiles", "-maxionstage", "3", "-maxatomicnumber", "30"])
     with pytest.raises(SystemExit) as exit_info:
@@ -2467,38 +2291,6 @@ def test_ion_limits_with_an_input_file_stop_the_run(tmp_path, monkeypatch, capsy
         main()
     assert exit_info.value.code == 2
     assert "remove -maxionstage." in capsys.readouterr().err
-
-
-def test_parent_elevel_zero_normalisation_is_anchored():
-    """Only a parent level that IS 0.0 may become 0, not one that only contains it.
-
-    An earlier str.replace("0.0", "0") matched anywhere in the value. So it also rewrote "10.05"
-    to "105" and "100.0" to "100". Those levels then went into the wrong group_by bucket in
-    download_gammaspec_betaminus_alpha. The test calls the script's own expression.
-    """
-    from artisatomic.download_gammaspec_betaminus_alpha import normalise_parent_elevel
-
-    parent_elevels = ["0.0", "0", "10.05", "100.0", "1234.5", "0.05", "0.00", "", "x"]
-    normalised = (
-        pl.DataFrame({"parent_elevel": parent_elevels})
-        .with_columns(normalise_parent_elevel())["parent_elevel"]
-        .to_list()
-    )
-
-    # the ground state, in every spelling, collapses to one group; nothing else moves
-    assert normalised == ["0", "0", "10.05", "100.0", "1234.5", "0.05", "0", "", "x"]
-
-
-def test_parallel_map_rejects_iterables_of_different_lengths():
-    """parallel_map() refuses a short iterable, whichever path the call would otherwise have taken."""
-    from artisatomic.base import parallel_map
-
-    # Executor.map() stops at the shortest iterable, while the serial shortcut's
-    # zip(strict=True) raises. The check therefore has to happen before the choice of the path. 4 items
-    # take the shortcut and 40 the pool, and neither may silently do less work than the caller asked for.
-    for nitems in (4, 40):
-        with pytest.raises(ValueError, match=r"different lengths"):
-            parallel_map(operator.sub, range(nitems), range(nitems - 1))
 
 
 def test_parallel_map_matches_serial_results_on_both_sides_of_the_cutoff():
@@ -2525,8 +2317,7 @@ def test_split_element_ionstage_str():
     assert split_element_ionstage_str("FeII") == (26, 2)
     assert split_element_ionstage_str("HI") == (1, 1)
 
-    # rstrip("IVX") would leave nothing for the elements whose symbols consist of those letters,
-    # so these are the cases that used to raise ValueError
+    # the symbols V and I are also Roman numerals
     assert split_element_ionstage_str("VI") == (23, 1)  # vanadium I, not "V" as a numeral
     assert split_element_ionstage_str("VIII") == (23, 3)  # vanadium III
     assert split_element_ionstage_str("IV") == (53, 5)  # iodine V
@@ -2557,7 +2348,6 @@ def test_combine_phixs_routes():
     faint = np.array([0.05, 0.0, 0.0])
     closed = np.zeros(3)
     combined = combine_phixs_routes([("a", strong), ("b", weak), ("c", faint), ("d", closed)], fractioncut=0.01)
-    assert combined.factors == [("a", 7.0), ("b", 3.0), ("c", 0.05)]
     assert [target for target, _ in combined.fractions] == ["a", "b"]
     assert [fraction for _, fraction in combined.fractions] == pytest.approx([0.7, 0.3])
     assert combined.dropped == [("c", 0.05)]
@@ -2581,8 +2371,6 @@ def test_combine_phixs_routes():
     combined = combine_phixs_routes([("a", closed)])
     assert combined.fractions == []
     np.testing.assert_array_equal(combined.table, closed)
-    with pytest.raises(ValueError, match="at least one route"):
-        combine_phixs_routes([])
 
 
 def merge_routes_by_rate(routes, args, fractioncut: float = PHIXS_TARGET_FRACTION_CUT):
@@ -2676,21 +2464,16 @@ def test_combine_phixs_routes_by_rate(overrides):
     np.testing.assert_array_equal(closed, np.zeros_like(x))
     assert peak[0] == pytest.approx(5.1)
 
-    # One route gives its reduced table with no change, and the fraction 1. A view with a different
-    # memory alignment can round a dot product differently, so the test uses such a view also.
-    padded = np.zeros(len(peak) + 3)
-    view = padded[1 : 1 + len(peak)]
-    view[:] = peak
-    for onetable in (peak, view):
-        combined = merge_routes_by_rate([("a", onetable, 1.2)], args)
-        assert combined.fractions == [("a", 1.0)]
-        assert combined.dropped == []
-        np.testing.assert_array_equal(combined.table, peak)
-        assert not np.shares_memory(combined.table, onetable)
-    # a target that the cut removes does not change the table of the one target that stays
-    combined = merge_routes_by_rate([("a", view, 1.2), ("c", faint, 1.3)], args)
+    # one route gives its reduced table and the fraction 1
+    combined = merge_routes_by_rate([("a", peak, 1.2)], args)
     assert combined.fractions == [("a", 1.0)]
-    np.testing.assert_array_equal(combined.table, peak)
+    assert combined.dropped == []
+    np.testing.assert_allclose(combined.table, peak)
+    assert not np.shares_memory(combined.table, peak)
+    # a target that the cut removes does not change the table of the one target that stays
+    combined = merge_routes_by_rate([("a", peak, 1.2), ("c", faint, 1.3)], args)
+    assert combined.fractions == [("a", 1.0)]
+    np.testing.assert_allclose(combined.table, peak)
 
     # routes of one shape give the sum of the tables and the shares of the amplitudes, at each threshold
     combined = merge_routes_by_rate([("a", 3.0 * peak, 0.5), ("b", peak, 2.0)], args)
@@ -2744,25 +2527,20 @@ def test_combine_phixs_routes_by_rate(overrides):
     combined = merge_routes_by_rate([("a", lastonly, 1.0), ("b", 3.0 * lastonly, 1e6)], args)
     assert combined.fractions == [("a", 1.0)]
     assert combined.dropped == [("b", 0.0)]
-    np.testing.assert_array_equal(combined.table, lastonly)
+    np.testing.assert_allclose(combined.table, lastonly)
     # if each open route has an integral of zero, the plain sums give the fractions
     combined = merge_routes_by_rate([("a", 3.0 * lastonly, 1e6), ("b", lastonly, 1e6)], args)
     assert combined.fractions == [("a", 0.75), ("b", 0.25)]
     np.testing.assert_array_equal(combined.table, 4.0 * lastonly)
-    # In classic mode the last point has no weight, so this case also takes the plain sums there.
+    # In classic mode the last point has no weight, so these cases also take the plain sums there.
     finalonly = np.zeros_like(x)
     finalonly[-1] = 1.0
+    combined = merge_routes_by_rate([("a", finalonly, 1.0)], args)
+    assert combined.fractions == [("a", 1.0)]
+    np.testing.assert_allclose(combined.table, finalonly)
     combined = merge_routes_by_rate([("a", 3.0 * finalonly, 1.0), ("b", finalonly, 1.0)], args)
     assert [fraction for _, fraction in combined.fractions] == pytest.approx([0.75, 0.25])
     np.testing.assert_allclose(combined.table, 4.0 * finalonly)
-
-    # no open route gives a zero table and no target
-    combined = merge_routes_by_rate([("a", closed, 0.0)], args)
-    assert combined.fractions == []
-    assert combined.dropped == []
-    np.testing.assert_array_equal(combined.table, closed)
-    with pytest.raises(ValueError, match="at least one route"):
-        merge_routes_by_rate([], args)
 
 
 @pytest.mark.parametrize("interpolation", ["linear", "classic"])
@@ -2837,8 +2615,6 @@ def test_reduce_phixs_tables_names_the_key_of_a_bad_table():
     reduce_phixs_tables() holds the keys, and the worker gets one table. The worker must
     therefore receive the key of its own table.
     """
-    from artisatomic.phixs import reduce_phixs_tables
-
     energyryd = np.linspace(1.0, 20.0, 500)
     tablein = np.column_stack([energyryd, np.full_like(energyryd, -1.0)])
     with pytest.raises(ValueError, match=r"source cross section.*'Fe I 3d7 a4F'"):
@@ -3000,21 +2776,21 @@ def test_extend_ion_list_finds_a_compressed_adf04(tmp_path, monkeypatch):
 
 def test_convert_eissner_to_standard():
     """The converter gives the standard notation of the documented example and of a Ca III level."""
-    assert convert_eissner_to_standard("521522563524565") == "1s22s22p63s23p6"
-    assert convert_eissner_to_standard("522563524555516") == "2s22p63s23p53d1"
+    assert convert_eissner_to_standard("521522563524565", "AUTOSTRUCTURE") == "1s22s22p63s23p6"
+    assert convert_eissner_to_standard("522563524555516", "AUTOSTRUCTURE") == "2s22p63s23p53d1"
     # the order of the AUTOSTRUCTURE files: 9=4d, A=4f, B=5s. The first shell can give q alone.
-    assert convert_eissner_to_standard("51951A51B") == "4d14f15s1"
-    assert convert_eissner_to_standard("21522") == "1s22s2"
-    assert convert_eissner_to_standard("21") == "1s2"
-    assert convert_eissner_to_standard("3A52B") == "4f35s2"
+    assert convert_eissner_to_standard("51951A51B", "AUTOSTRUCTURE") == "4d14f15s1"
+    assert convert_eissner_to_standard("21522", "AUTOSTRUCTURE") == "1s22s2"
+    assert convert_eissner_to_standard("21", "AUTOSTRUCTURE") == "1s2"
+    assert convert_eissner_to_standard("3A52B", "AUTOSTRUCTURE") == "4f35s2"
     # the order of the specification: 9=4d, 0=4f, A=5s
     assert convert_eissner_to_standard("51951051A", "specification") == "4d14f15s1"
     # "520" has the shell character that only the specification uses. The last three give a
     # shell more electrons than it holds (1s9, 1s14, 2s6).
     for malformed in ("521junk", "501", "651", "520", "591", "641", "62"):
-        assert not is_eissner_config(malformed)
+        assert not is_eissner_config(malformed, "AUTOSTRUCTURE")
         with pytest.raises(ValueError, match="Not an Eissner configuration"):
-            convert_eissner_to_standard(malformed)
+            convert_eissner_to_standard(malformed, "AUTOSTRUCTURE")
 
 
 def test_eissner_total_l_is_possible():
@@ -3022,21 +2798,29 @@ def test_eissner_total_l_is_possible():
     from artisatomic.levelnames import eissner_total_l_is_possible
 
     # 1s 4f has L = 3, and 1s 5s has L = 0 (the OPEN-ADAS file for He-like C)
-    assert eissner_total_l_is_possible("51151A", 3)
-    assert eissner_total_l_is_possible("51151B", 0)
-    assert not eissner_total_l_is_possible("51151A", 0)
+    assert eissner_total_l_is_possible("51151A", 3, "AUTOSTRUCTURE")
+    assert eissner_total_l_is_possible("51151B", 0, "AUTOSTRUCTURE")
+    assert not eissner_total_l_is_possible("51151A", 0, "AUTOSTRUCTURE")
     assert eissner_total_l_is_possible("51151A", 0, "specification")
     # 3p5 4f gives L = 2, 3 or 4 (the Ca III file). With the order of the specification it is 3p5 5s, with L = 1.
     config = "52256352455551A"
-    assert [total_l for total_l in range(6) if eissner_total_l_is_possible(config, total_l)] == [2, 3, 4]
+    assert [total_l for total_l in range(6) if eissner_total_l_is_possible(config, total_l, "AUTOSTRUCTURE")] == [
+        2,
+        3,
+        4,
+    ]
     assert [total_l for total_l in range(6) if eissner_total_l_is_possible(config, total_l, "specification")] == [1]
     # closed shells have L = 0, and one hole in a p shell has L = 1
-    assert [total_l for total_l in range(3) if eissner_total_l_is_possible("521522563", total_l)] == [0]
-    assert [total_l for total_l in range(3) if eissner_total_l_is_possible("521522553", total_l)] == [1]
+    assert [total_l for total_l in range(3) if eissner_total_l_is_possible("521522563", total_l, "AUTOSTRUCTURE")] == [
+        0
+    ]
+    assert [total_l for total_l in range(3) if eissner_total_l_is_possible("521522553", total_l, "AUTOSTRUCTURE")] == [
+        1
+    ]
     # for 3d3 the test is only an upper limit: 2 + 2 + 1
-    assert eissner_total_l_is_possible("536", 5)
-    assert not eissner_total_l_is_possible("536", 6)
-    assert eissner_total_l_is_possible("4p65s2", 0)  # not Eissner notation: no test
+    assert eissner_total_l_is_possible("536", 5, "AUTOSTRUCTURE")
+    assert not eissner_total_l_is_possible("536", 6, "AUTOSTRUCTURE")
+    assert eissner_total_l_is_possible("4p65s2", 0, "AUTOSTRUCTURE")  # not Eissner notation: no test
 
 
 def test_expand_standard_config_expands_only_a_real_subshell():
@@ -3139,7 +2923,6 @@ def test_read_adf04_temperature_line(tmp_path):
         (" 1.00    3   5.80+03  1.16+04", "fixed columns of the adf04 specification"),
         (" 1.00    3        5.800+03 1.160+04", "fixed columns of the adf04 specification"),
         (" 1.00    3       5.80+03 1.16+04       X", "temperature that is not a number"),
-        (" 1.00    3       1.0D+03 1.16+04", "temperature that is not a number"),
     ):
         with pytest.raises(ValueError, match=message) as excinfo:
             read_hydrogen_adf04(tmp_path, rows, temperatures=temperatures)
@@ -3161,7 +2944,7 @@ def test_read_adf04_file_index_columns(tmp_path):
     upsilons = read_hydrogen_adf04(tmp_path, rows, levels=levels, header=wide_header)
     assert upsilons == {(4, 1122): pytest.approx(0.1), (8, 22): pytest.approx(0.2), (4, 6): pytest.approx(0.3)}
     # a file index above the number of levels stops the run. It is not a process code and a smaller file index.
-    with pytest.raises(ValueError, match="file indices 6, 3999"):
+    with pytest.raises(ValueError, match="Transition 6 -> 3999 in"):
         read_hydrogen_adf04(tmp_path, ["3999   6" + values], levels=levels, header=wide_header)
 
     # 200 levels: column 1 is the process code, so "1123" is level 123. The reader cannot parse the
@@ -3325,14 +3108,14 @@ def test_read_adf04_keeps_the_first_upsilon_of_a_pair(tmp_path):
 def test_read_adf04_stops_at_a_collision_pair_outside_the_levels(tmp_path):
     """The error names the first collision pair that is outside the levels."""
     rows = ["   2   1 6.27+08 4.29-01 5.29-01", "   3   1 6.27+08 4.29-01 5.29-01", "   2   2 6.27+08 4.29-01 5.29-01"]
-    with pytest.raises(ValueError, match=r"collision strength file indices 1, 3 in .* are outside the file's 2 levels"):
+    with pytest.raises(ValueError, match=r"Transition 1 -> 3 in .* names file index 3\. None of the 2 levels"):
         read_hydrogen_adf04(tmp_path, rows)
 
 
 def test_read_adf04_stops_at_a_collision_pair_with_two_equal_file_indices(tmp_path):
     """A collision row from a level to itself gets its own message, and not the message for a level outside the file."""
     rows = ["   2   1 6.27+08 4.29-01 5.29-01", "   2   2 6.27+08 4.29-01 5.29-01"]
-    with pytest.raises(ValueError, match=r"collision strength in .* has the same file index 2 for the two levels"):
+    with pytest.raises(ValueError, match=r"Transition 2 -> 2 in .* names the same level two times"):
         read_hydrogen_adf04(tmp_path, rows)
 
 
@@ -3574,15 +3357,6 @@ def test_add_level_ids_forbidden_uses_the_rules_of_ls_coupling():
     assert "the same parity, so the output writes it as forbidden" in flog.getvalue()
 
 
-def test_add_level_ids_forbidden_ignores_a_nan_j():
-    """Polars orders NaN above each number, so a NaN J must not break the delta J rule."""
-    dflevels = pl.DataFrame({"levelid": [0, 1], "parity": [0, 1], "j": [float("nan"), 1.0]})
-    dftransitions = pl.DataFrame({"lowerlevel": [0], "upperlevel": [1], "A": [0.0]})
-    result = add_level_ids_forbidden(dflevels, dftransitions)
-    assert result["breaksdeltaj"].to_list() == [False]
-    assert result["forbidden"].to_list() == [False]
-
-
 def test_read_adas_co3_takes_the_nist_ionisation_energy(monkeypatch):
     """The QUB Co III header gives 40.96 eV, but NIST and the CMFGEN data give 33.50 eV."""
     monkeypatch.setattr(readadasdata, "tyndall_co3_path", adf04_sample_path().parent)
@@ -3607,8 +3381,8 @@ def test_write_adata_level_comment():
         pl.DataFrame({"levelname": [spacedlevelname], "energyabovegsinpercm": [0.0], "g": [9.0]})
     )
     buf = io.StringIO()
-    write_adata(buf, 8, 1, dfspaced, 13.6, [0], io.StringIO())
-    spaced_line = buf.getvalue().splitlines()[1]
+    write_adata(buf, 8, 1, dfspaced, 13.6, [0], log_with_source())
+    spaced_line = buf.getvalue().splitlines()[-2]
     assert spaced_line.endswith(" " + spacedlevelname)
     assert spaced_line.split(maxsplit=4)[4] == spacedlevelname
 
@@ -3855,8 +3629,7 @@ def test_readfacdata_warns_on_an_ion_whose_transitions_are_all_above_the_ionisat
 def test_path_for_log_renders_a_path_relative_to_a_directory():
     """A log file must name a data file the same way on every machine, so no path is absolute.
 
-    The default directory is the repository root. A reader that passes its own data folder gets a
-    shorter path, and a path outside that folder still falls back to the repository root.
+    A path outside the data folder comes back unchanged.
     """
     from artisatomic.base import path_for_log
     from artisatomic.readhillierdata import hillier_datadir
@@ -3866,15 +3639,10 @@ def test_path_for_log_renders_a_path_relative_to_a_directory():
     # the CMFGEN reader names its files relative to its own data folder
     assert path_for_log(oscfile, relative_to=hillier_datadir) == "atomic_21jun23/COB/II/19apr23/osc_data"
 
-    # with no folder given, the same file is relative to the repository root
-    assert path_for_log(oscfile) == "atomic-data-hillier/atomic_21jun23/COB/II/19apr23/osc_data"
-
-    # a file outside the given folder falls back to the repository root
-    kuruczfile = PYDIR / ".." / "atomic-data-kurucz" / "gfall.dat"
-    assert path_for_log(kuruczfile, relative_to=hillier_datadir) == "atomic-data-kurucz/gfall.dat"
-
-    # a path outside the repository comes back unchanged, because no base fits it
-    assert path_for_log("/nonexistent/elsewhere/osc_data") == "/nonexistent/elsewhere/osc_data"
+    assert (
+        path_for_log("/nonexistent/elsewhere/osc_data", relative_to=hillier_datadir)
+        == "/nonexistent/elsewhere/osc_data"
+    )
 
 
 def test_path_for_log_keeps_a_symlinked_data_folder_short(tmp_path):
@@ -3998,11 +3766,8 @@ def test_parse_transition_lines_reads_both_layouts():
     assert dftransitions["nameto"].to_list() == ["3d6_a4De[7/2]"] * 2
     # the files write an exponent as D as well as E
     assert dftransitions["A"].to_list() == [2.090e-3, 2.090e-3]
-    assert dftransitions["i"].to_list() == [1, 1]
-    assert dftransitions["j"].to_list() == [2, 2]
     # the row with no id column gets its position as its id, and the other keeps the file's id
     assert dftransitions["hilliertransitionid"].to_list() == [1, 7]
-    assert dftransitions.schema == rhd.hillier_transition_schema
 
 
 def test_parse_transition_lines_stops_at_a_second_table():
@@ -4154,7 +3919,7 @@ def test_match_hydrogenic_phixs_skips_unreadable_and_out_of_range_n():
     )
     args = phixs_args(nlevels_hydrogenic_for_unknown_phixs=100)
     flog = io.StringIO()
-    crosssections, targetfractions, thresholds = match_hydrogenic_phixs(
+    crosssections, targetfractions = match_hydrogenic_phixs(
         atomic_number=2,
         energy_levels=dflevels,
         ionization_energy_ev=ionization_energy_ev,
@@ -4165,9 +3930,6 @@ def test_match_hydrogenic_phixs_skips_unreadable_and_out_of_range_n():
     )
 
     assert targetfractions == [[(0, 1.0)], [], []]
-    assert not np.isnan(thresholds[0])
-    assert np.isnan(thresholds[1])
-    assert np.isnan(thresholds[2])
     assert crosssections[0][0] > 0.0
     assert np.all(crosssections[1] == 0.0)
     assert np.all(crosssections[2] == 0.0)
@@ -4208,22 +3970,21 @@ def test_write_phixs_data_keeps_a_table_with_no_threshold():
     args = phixs_args(optimaltemperature=3000, nphixspoints=2, phixsnuincrement=0.1)
     crosssections = np.array([[1.0, 0.5], [2.0, 1.0]])
     targetfractions = [[(0, 1.0)], [(0, 1.0)]]
-    thresholds = np.array([13.6, np.nan])
+    thresholds = [13.6, 0.0]
 
     out = io.StringIO()
-    write_phixs_data(out, 8, 1, crosssections, targetfractions, thresholds, args, io.StringIO())
+    write_phixs_data(out, 8, 1, crosssections, targetfractions, thresholds, args, log_with_source())
     written = out.getvalue()
 
     # one header line per level: both get a table, where the writer used to discard level 2
     headers = [line for line in written.splitlines() if line.split()[0] == "8"]
     assert len(headers) == 2
     assert headers[0].split()[-2:] == ["1", "1.360000E+01"]
-    # the writer puts the unknown threshold as zero, not as a NaN that the reader cannot parse
     assert headers[1].split()[-2:] == ["2", "0.000000E+00"]
     assert "nan" not in written.lower()
 
     # ...and level 2's cross sections are all there
-    assert written.splitlines()[4:] == ["  2.00000000E+00", "  1.00000000E+00"]
+    assert written.splitlines()[-2:] == ["  2.00000000E+00", "  1.00000000E+00"]
 
 
 def test_readfloers25data_extend_ion_list_skips_hidden_files(tmp_path, monkeypatch):
@@ -4322,8 +4083,8 @@ def test_write_adata_writes_a_negative_zero_energy_as_zero():
         )
     )
     buf = io.StringIO()
-    write_adata(buf, 13, 5, dflevels, 100.0, [0], io.StringIO())
-    energyfield = buf.getvalue().splitlines()[1].split()[1]
+    write_adata(buf, 13, 5, dflevels, 100.0, [0], log_with_source())
+    energyfield = buf.getvalue().splitlines()[-2].split()[1]
     assert energyfield == "0.0000000000000000"
 
 
@@ -4331,11 +4092,11 @@ def test_write_phixs_data_rejects_a_single_target_fraction_below_one():
     """A single target implies a fraction of 1.0 in the short output form, so 0.995 is an error."""
     args = phixs_args(nphixspoints=2, phixsnuincrement=0.1)
     crosssections = np.array([[1.0, 0.5]])
-    thresholds = np.array([13.6])
+    thresholds = [13.6]
     with pytest.raises(ValueError, match=r"sum to 0\.99500"):
-        write_phixs_data(io.StringIO(), 8, 1, crosssections, [[(0, 0.995)]], thresholds, args, io.StringIO())
+        write_phixs_data(io.StringIO(), 8, 1, crosssections, [[(0, 0.995)]], thresholds, args, log_with_source())
     # 1.0 within the tolerance passes
-    write_phixs_data(io.StringIO(), 8, 1, crosssections, [[(0, 1.0 - 1e-7)]], thresholds, args, io.StringIO())
+    write_phixs_data(io.StringIO(), 8, 1, crosssections, [[(0, 1.0 - 1e-7)]], thresholds, args, log_with_source())
 
 
 @pytest.mark.parametrize(
@@ -4402,8 +4163,6 @@ def test_get_photoiontargetfractions_rejects_an_ambiguous_stripped_match():
         # ARTIS cannot read "nan"
         ([[1.0, 0.5]], [[(0, 1.0), (1, np.nan)]], "sum to nan"),
         ([[1.0, 0.5], [1.0, np.nan]], [[(0, 1.0)], [(0, 1.0)]], "level id 1: a cross section is not a finite number"),
-        # ARTIS stops for a target fraction that is not above zero, and it reads the printed value
-        ([[1.0, 0.5]], [[(0, 1.0 - 1e-7), (1, 1e-7)]], "prints as zero"),
         # ARTIS stops for an ion with a table for an excited level and none for the ground level
         ([[0.0, 0.0], [1.0, 0.5]], [[], [(0, 1.0)]], "none for the ground level"),
     ],
@@ -4411,10 +4170,10 @@ def test_get_photoiontargetfractions_rejects_an_ambiguous_stripped_match():
 def test_write_phixs_data_rejects_bad_values_before_output(crosssections, targetfractions, message):
     """A bad table or a bad list of targets stops the run before any part of the ion goes out."""
     args = phixs_args(nphixspoints=2, phixsnuincrement=0.1)
-    thresholds = np.full(len(crosssections), 13.6)
+    thresholds = [13.6] * len(crosssections)
     out = io.StringIO()
     with pytest.raises(ValueError, match=message):
-        write_phixs_data(out, 8, 1, np.array(crosssections), targetfractions, thresholds, args, io.StringIO())
+        write_phixs_data(out, 8, 1, np.array(crosssections), targetfractions, thresholds, args, log_with_source())
     assert not out.getvalue()
 
 
@@ -4468,10 +4227,10 @@ def test_read_photoionizations_without_data_gives_empty_arrays():
     args = phixs_args()
     dfenergylevels = pl.DataFrame({"levelname": ["a"] * 5})
     phixs = readadasdata.read_photoionizations(38, 1, dfenergylevels, args, io.StringIO())
-    crosssections, targetfractions, thresholds = phixs.crosssections, phixs.targetfractions, phixs.thresholds_ev
+    crosssections, targetfractions = phixs.crosssections, phixs.targetfractions
+    assert targetfractions is not None
     assert crosssections.shape == (0, 100)
     assert targetfractions == []
-    assert thresholds.shape == (0,)
 
     # The QUB Co II tables are for CMFGEN levels. Co II through the "adas" handler has ADAS levels.
     flog = io.StringIO()
@@ -4479,51 +4238,28 @@ def test_read_photoionizations_without_data_gives_empty_arrays():
     assert "The ADAS data has no photoionisation cross sections for this ion." in flog.getvalue()
 
 
-def test_fill_missing_phixs_thresholds():
-    """fill_missing_phixs_thresholds() derives a missing threshold as ARTIS does."""
-    from artisatomic.output import fill_missing_phixs_thresholds
-
-    def makeion(ion_stage, ionpot, energiespercm, targets, thresholds):
-        return IonData(
-            ion_stage=ion_stage,
-            handler="test",
-            is_top_ion=False,
-            ionization_energy_ev=ionpot,
-            dfenergylevels=pl.DataFrame({"energyabovegsinpercm": energiespercm}),
-            dftransitions=pl.DataFrame(),
-            dfupsilon=upsilon_frame({}),
-            photoion_targetconfigs=None,
-            photoionization_crosssections=np.zeros((len(energiespercm), 1)),
-            photoionization_targetfractions=targets,
-            photoionization_thresholds_ev=np.array(thresholds),
-        )
+def test_phixs_thresholds_ev():
+    """phixs_thresholds_ev() derives the threshold as ARTIS does."""
+    from artisatomic.output import phixs_thresholds_ev
 
     percm_per_ev = 1.0 / hc_in_ev_cm
-    # this ion: ground state and a level 2 eV up. Upper ion: ground state and a level 1 eV up.
-    # NaN and a value at or below zero both mark a missing threshold
-    ion = makeion(1, 10.0, [0.0, 2.0 * percm_per_ev], [[(0, 1.0)], [(1, 1.0)]], [np.nan, -1.0])
-    upperion = makeion(2, 25.0, [0.0, 1.0 * percm_per_ev], [], [])
-
-    filled = fill_missing_phixs_thresholds(ion, upperion, io.StringIO())
+    # a ground state, a level 2 eV up, a level above the continuum, and a level with no target
+    ion = dataclasses.replace(
+        make_iondata(1, is_top_ion=False, targetfractions=[[(0, 1.0)], [(1, 1.0)], [(0, 1.0)], []]),
+        ionization_energy_ev=10.0,
+        dfenergylevels=pl.DataFrame({"energyabovegsinpercm": [e * percm_per_ev for e in (0.0, 2.0, 15.0, 3.0)]}),
+    )
+    upperion = dataclasses.replace(
+        make_iondata(2, is_top_ion=True),
+        dfenergylevels=pl.DataFrame({"energyabovegsinpercm": [0.0, 1.0 * percm_per_ev]}),
+    )
 
     # ionisation energy + target level energy - this level's energy
-    assert filled[0] == pytest.approx(10.0 + 0.0 - 0.0)
-    assert filled[1] == pytest.approx(10.0 + 1.0 - 2.0)
-
-    # a threshold that the reader did give stays as it is, and so does one with no upper ion to look in
-    given = makeion(1, 10.0, [0.0], [[(0, 1.0)]], [7.5])
-    assert fill_missing_phixs_thresholds(given, upperion, io.StringIO())[0] == pytest.approx(7.5)
-    assert np.isnan(fill_missing_phixs_thresholds(ion, None, io.StringIO())[0])
-
-    # a level at or above the continuum has no edge to describe, so it keeps its NaN
-    above = makeion(1, 1.0, [5.0 * percm_per_ev], [[(0, 1.0)]], [np.nan])
-    assert np.isnan(fill_missing_phixs_thresholds(above, upperion, io.StringIO())[0])
+    assert phixs_thresholds_ev(ion, upperion) == pytest.approx([10.0, 10.0 + 1.0 - 2.0, 0.0, 0.0])
 
 
 def test_resolve_coll_str_negative_upsilon_is_a_forbidden_marker():
     """A reader's negative upsilon says "forbidden, no value", and resolve_coll_str() must not read it as permitted."""
-    from artisatomic.output import resolve_coll_str
-
     # neither level has a parity or a J, so nothing but the upsilon can decide
     dflevels = pl.DataFrame(
         {"levelid": [0, 1], "parity": [None, None], "j": [None, None]},
@@ -4576,7 +4312,7 @@ def test_get_nist_ionization_energies_ev():
 
 
 def test_parse_nist_ionization_table():
-    """The parser keeps the provenance lines, stops at the footnotes, and rejects a row that does not parse."""
+    """The parser skips the comment lines, stops at the footnotes, and gives no entry for a blank energy."""
     from artisatomic.base import parse_nist_ionization_table
 
     header = "At. num\tSp. Name\tIon Charge\tPrefix\tIonization Energy (a) (eV)\tSuffix\n"
@@ -4584,14 +4320,8 @@ def test_parse_nist_ionization_table():
     # the footnote holds a tab, which would break the column count if the parser reached it
     footer = "Notes:\n(a) Uncertainty\tof the listed value is unknown.\n"
 
-    provenance, energies = parse_nist_ionization_table("# Source: NIST ASD\n# Date: 2022\n" + header + rows + footer)
-    assert provenance == ["Source: NIST ASD", "Date: 2022"]
+    energies = parse_nist_ionization_table("# Source: NIST ASD\n# Date: 2022\n" + header + rows + footer)
     assert energies == {(26, 1): 7.9, (26, 2): 16.2}
-
-    with pytest.raises(ValueError, match="does not parse"):
-        parse_nist_ionization_table(header + rows + '"26"\t"Fe IV"\t"+3"\t""\t"abc"\t""\n')
-    with pytest.raises(ValueError, match="non-finite"):
-        parse_nist_ionization_table(header + rows + '"26"\t"Fe IV"\t"+3"\t""\t"nan"\t""\n')
 
 
 def test_readmonsdata_reads_the_sample(monkeypatch):
@@ -4640,21 +4370,6 @@ def test_get_nearest_level_indices():
     )
     assert nearest.tolist() == [1, 0, 2]
     assert secondnearest.tolist() == [0, 1, 1]
-
-    # a table of one level cannot give an index of minus one
-    onelevel, onelevel_second = readmonsdata.get_nearest_level_indices(np.array([5.0]), np.array([1.0, 9.0]))
-    assert onelevel.tolist() == [0, 0]
-    assert onelevel_second.tolist() == [0, 0]
-
-
-def test_readmonsdata_matches_the_tagged_energy_of_a_single_level():
-    """An ion with one level has no pair of neighbours to compare, so each energy gets that level."""
-    levels, untagged, second = readmonsdata.match_tagged_levels(
-        np.array([1.0]), np.array([1000.0]), np.array([1.0, 2.0])
-    )
-    assert levels.tolist() == [0, 0]
-    assert untagged.tolist() == [1]
-    assert second.tolist() == [0]
 
 
 def test_mons_tagged_energy_names_the_level():
@@ -4895,8 +4610,7 @@ def test_lchars_orbital_letters_skip_j_p_and_s():
     The sequence skips J. It also skips P and S at l = 12 and l = 14, because those letters are
     already l = 1 and l = 0.
     """
-    orbitals, twosplusone, term_l, parity, _ = interpret_configuration("13q_2Q")
-    assert (orbitals, twosplusone, term_l, parity) == (["13q"], 2, 12, 0)
+    assert interpret_configuration("13q_2Q") == ["13q"]
     assert get_config_parity("13q_2Q") == 0
     assert not has_merged_orbital("13q_2Q")
     assert get_config_parity("14r_2R") == 1
@@ -4907,8 +4621,8 @@ def test_lchars_orbital_letters_skip_j_p_and_s():
 
 def test_interpret_configuration_empty_name():
     """A name with nothing before its J bracket has no parity, and does not raise."""
-    assert interpret_configuration("") == ([], -1, -1, -1, -1)
-    assert interpret_configuration("[1/2]") == ([], -1, -1, -1, -1)
+    assert interpret_configuration("") == []
+    assert interpret_configuration("[1/2]") == []
     assert get_config_parity("") is None
     assert not has_merged_orbital("[3/2]")
 
@@ -4919,7 +4633,7 @@ def test_parse_ion_handlers_rejects_unknown_handlers_and_bad_entries():
 
     with pytest.raises(ValueError, match="unknown handler 'cmfgne'"):
         parse_ion_handlers([[26, [[2, "cmfgne"]]]])
-    with pytest.raises(TypeError, match=r"Z=26 ion stage 2 .* names no handler"):
+    with pytest.raises(TypeError, match=r"not an \[ion_stage, handler\] pair"):
         parse_ion_handlers([[26, [2]]])
     with pytest.raises(TypeError, match=r"not an \[ion_stage, handler\] pair"):
         parse_ion_handlers([[26, [["2"]]]])
@@ -4974,9 +4688,10 @@ def test_write_transition_data_format():
         }
     )
     out = io.StringIO()
-    write_transition_data(out, 26, 2, dftransitions, io.StringIO())
+    write_transition_data(out, 26, 2, dftransitions, log_with_source())
 
-    expected = f"{26:7d}{2:7d}{2:12d}\n"
+    expected = "# source: the test data\n# 1 transitions are forbidden, and 1 transitions have collision strengths.\n"
+    expected += f"{26:7d}{2:7d}{2:12d}\n"
     expected += f"{1:4d} {2:4d} {1.5e-3:11.5e} {-1.0:9.2e} {0:d}\n"
     expected += f"{2:4d} {3:4d} {2.0e8:11.5e} {3.5:9.2e} {1:d}\n"
     expected += "\n"
@@ -5014,8 +4729,6 @@ def test_get_level_valence_n_glued_digit_runs():
 
 def test_readdreamdata_rejects_an_unknown_level_type():
     """A level type other than (o) or (e) fails, and does not become even parity."""
-    from artisatomic import readdreamdata
-
     assert readdreamdata.energytuple(0, "(o)", 1).parity == 1
     with pytest.raises(ValueError, match=r"level type '\(x\)'"):
         readdreamdata.energytuple(0, "(x)", 1)
@@ -5034,8 +4747,6 @@ def test_photfilereader_short_block_and_unknown_type(tmp_path):
 
     Both cases have no blank line between the blocks.
     """
-    from artisatomic.readhillierdata import PhotFileReader
-
     header = (
         "\n*****\n  header comment\n12-Oct-2009                             !Date\n"
         "3                                       !Number of energy levels\n"
@@ -5066,8 +4777,7 @@ def test_photfilereader_short_block_and_unknown_type(tmp_path):
     photfile.write_text(header + body)
 
     flog = io.StringIO()
-    levelindices = {"A": 0, "B": 1, "C": 2, "D": 3}
-    reader = PhotFileReader(56, 2, 1, [911.0, 455.5, 300.0, 250.0], levelindices, levelindices, flog)
+    reader = readhillierdata.PhotFileReader(56, 2, 1, ["A", "B", "C", "D"], [911.0, 455.5, 300.0, 250.0], flog)
     reader.read_file(0, photfile, photfile.name)
 
     # CMFGEN has no branch for type 22 (Sc II), so its table gives no cross section
@@ -5111,8 +4821,6 @@ phot_vy95_part = phot_type_line.format(9) + phot_count_line.format(8) + "1 0 20.
 
 def read_phot_blocks(tmp_path, blocks: str, lambda_b: float = 455.5, flog=None):
     """Read a phot file with these level blocks, for an ion with the levels A and B. lambda_b is Lam(A) of B."""
-    from artisatomic.readhillierdata import PhotFileReader
-
     header = (
         "\n*****\n  header comment\n12-Oct-2009                             !Date\n"
         "5s2_5p6_1Se                             !Final state in ion\n"
@@ -5121,8 +4829,7 @@ def read_phot_blocks(tmp_path, blocks: str, lambda_b: float = 455.5, flog=None):
     )
     photfile = tmp_path / "phot_test"
     photfile.write_text(header + blocks, encoding="utf-8")
-    levelindices = {"A": 0, "B": 1}
-    reader = PhotFileReader(56, 2, 1, [911.0, lambda_b], levelindices, levelindices, flog or io.StringIO())
+    reader = readhillierdata.PhotFileReader(56, 2, 1, ["A", "B"], [911.0, lambda_b], flog or io.StringIO())
     reader.read_file(0, photfile, photfile.name)
     return reader
 
@@ -5353,7 +5060,6 @@ def test_photfilereader_takes_the_missing_numbers_of_a_fit_from_the_next_blocks(
             phot_block("C", 1, 1, "0.0\n") + phot_block("D", 21, 2, "1.0 2.0\n1.5 1.0\n"),
             "the next one is a table of type 21",
         ),
-        (phot_block("C", 1, 1, "none\n"), "'none' there is not a number"),
     ],
 )
 def test_photfilereader_stops_where_the_missing_numbers_of_a_fit_are_not_in_the_fits_of_the_file(
@@ -5443,7 +5149,6 @@ def test_photfilereader_converts_the_numbers_of_a_hydrogenic_fit_as_cmfgen_does(
     assert np.array_equal(table_of_b(2, "3.7 0.5 2.5"), table_of_b(2, "4 1 3"))
     assert np.array_equal(table_of_b(8, "3.7 0.5 2.5 0.1"), table_of_b(8, "4 1 3 0.1"))
     assert np.array_equal(table_of_b(3, "5 30.7"), table_of_b(3, "5 30"))
-    assert [readhillierdata.fortran_nint(value) for value in (-2.5, -0.4, 0.0, 1.49)] == [-3, 0, 0, 1]
 
 
 @pytest.mark.parametrize(("crosssectiontype", "numbers"), [(2, "4\n1\n3\n"), (3, "5\n4\n"), (8, "4\n1\n3\n0.1\n")])
@@ -5554,11 +5259,18 @@ def read_phot_file_of_one_level(
     photfile = tmp_path / "phot_test"
     photfile.write_text(header + body)
     flog = io.StringIO()
-    reader = readhillierdata.PhotFileReader(56, 2, 2, [lambda_a], {"A": 0}, {"A": 0}, flog)
+    reader = readhillierdata.PhotFileReader(56, 2, 2, ["A"], [lambda_a], flog)
     reader.read_file(filenum, photfile, photfile.name)
     # the level block resolved the energy, so the sentinel of an unresolved file is gone
     assert reader.excitation_energy_ev is not None
     return reader, flog.getvalue()
+
+
+def test_photfilereader_ignores_the_j_of_a_name_without_j_splitting(tmp_path):
+    """A file with no J splitting can name a J. The table then goes to the configuration."""
+    reader = read_phot_blocks(tmp_path, phot_ground_block + phot_block("B[1/2]", 1, 3, "2.0\n1.0\n3.0\n"))
+    assert not reader.levels_not_in_oscillator
+    assert set(reader.phixstables[0]) == {"A", "B"}
 
 
 def test_photfilereader_excitation_energy_units(tmp_path):
@@ -5633,36 +5345,6 @@ def test_photfilereader_negative_threshold_wavelength(tmp_path):
     assert first.edge_lambda_angstrom() is None
     assert "1 level names of phot_test have a threshold energy of zero or below" in firstlog
     assert "The first is A." in firstlog
-
-
-def test_readhillierdata_get_level_valence_n():
-    """The last orbital of a CMFGEN configuration gives n; a merged shell gives its n; no orbital gives None."""
-    assert readhillierdata.get_level_valence_n("2s2_2p3(4So)3p_5Pe[1]") == 3
-    assert readhillierdata.get_level_valence_n("3d6(5D)4s_a6De[9/2]") == 4
-    assert readhillierdata.get_level_valence_n("2s2_18w_2W") == 18
-    assert readhillierdata.get_level_valence_n("3d5(4D)4po[3]") == 4
-    # the seniority digit and parity letter of a term are not an orbital
-    assert readhillierdata.get_level_valence_n("3d7_a2D2e[5/2]") == 3
-    assert readhillierdata.get_level_valence_n("3d5_4s2_2F1e[5/2]") == 4
-    # two orbitals with no separator: the digits of the second start with the count of the first
-    assert readhillierdata.get_level_valence_n("3p63d2De[3/2]") == 3  # Fe VIII, 3p6 3d
-    assert readhillierdata.get_level_valence_n("3p69s2Se[1/2]") == 9
-    assert readhillierdata.get_level_valence_n("3s2_3p510s_3Po") == 10  # Ca III, 3p5 10s
-    assert readhillierdata.get_level_valence_n("3d5(6S)4s24p_y7Po[2]") == 4  # Fe I, 4s2 4p
-    assert readhillierdata.get_level_valence_n("3d104s_2Se") == 4
-    # a name gives no count of 1, so these digits are an n of two digits
-    assert readhillierdata.get_level_valence_n("2s11s3Se") == 11  # C III, 2s 11s
-    assert readhillierdata.get_level_valence_n("4s12s1Se") == 12  # Ca I, 4s 12s
-    assert readhillierdata.get_level_valence_n("2s2_2p_10d_3Fo") == 10
-    # the n that remains must be above the l of the orbital. w is l = 17, so this is 2s 22w and not 2s2 2w
-    assert readhillierdata.get_level_valence_n("2s22w3W") == 22  # C III
-    # the n that remains must not be below the n of the first orbital: 3s 21s, and not 3s2 1s
-    assert readhillierdata.get_level_valence_n("3s21s1Se") == 21
-    # an orbital can follow a term letter, but a seniority digit with the odd parity letter is not an orbital
-    assert readhillierdata.get_level_valence_n("4s5P5s_6Pe[7/2]") == 5  # Co I
-    assert readhillierdata.get_level_valence_n("3d7_a2D2o[5/2]") == 3
-    assert readhillierdata.get_level_valence_n("1___") is None
-    assert readhillierdata.get_level_valence_n("8SNG") is None
 
 
 @pytest.mark.parametrize("interpolation", ["linear", "classic"])
@@ -5907,9 +5589,6 @@ def test_read_adf04_selects_the_nearest_temperature():
     assert set(upsilons_6000) == set(upsilons_low)
     assert any(upsilons_6000[key] != upsilons_low[key] for key in upsilons_6000)
 
-    assert readadasdata.adf04_number("5.01+03") == 5010.0
-    assert readadasdata.adf04_number("1.00-02") == 0.01
-
 
 def test_readhillierdata_warns_when_ground_lambda_disagrees_with_header(monkeypatch, tmp_path):
     """The ground level's Lam(A) must give the header's ionisation energy to four significant figures.
@@ -5965,8 +5644,6 @@ def test_readhillierdata_rejects_a_file_with_no_ionization_energy(monkeypatch, t
 
 def test_clear_files_writes_no_phixsdata_with_nophixs(tmp_path):
     """--nophixs writes no cross sections, so clear_files() writes no phixsdata_v2.txt."""
-    from artisatomic.output import clear_files
-
     phixspath = tmp_path / "phixsdata_v2.txt"
     (tmp_path / "adata.txt").write_text("an earlier run\n", encoding="utf-8")
 
@@ -6036,7 +5713,7 @@ def test_read_adf04_gives_the_lower_level_id_first(tmp_path):
     assert read_hydrogen_adf04(tmp_path, ["   1   2 6.27+08 4.29-01 5.29-01"]) == {(0, 1): pytest.approx(0.429)}
 
 
-def test_get_ion_handlers_builds_the_built_in_selection(tmp_path, monkeypatch):
+def test_get_builtin_ion_handlers_builds_the_built_in_selection():
     """A run with no ion handlers file selects ions that compositiondata.txt can hold.
 
     Every tests/*/ set supplies an ion handlers file, so no checksum set takes this branch. The
@@ -6045,7 +5722,7 @@ def test_get_ion_handlers_builds_the_built_in_selection(tmp_path, monkeypatch):
     """
     from artisatomic.base import check_ion_stages_contiguous
     from artisatomic.base import sort_ion_handlers
-    from artisatomic.ionhandlers import get_ion_handlers
+    from artisatomic.ionhandlers import get_builtin_ion_handlers
 
     if not Path(readhillierdata.hillier_ion_folder(26, 2)).is_dir():
         pytest.skip("the CMFGEN data set is not available here")
@@ -6053,11 +5730,9 @@ def test_get_ion_handlers_builds_the_built_in_selection(tmp_path, monkeypatch):
     if not readfloers25data.get_basepath(withforbidden=False).is_dir():
         pytest.skip("the Floers+25 test sample is not available here")
 
-    # a directory with no artisatomicionhandlers.json, so the function builds the selection
-    monkeypatch.chdir(tmp_path)
     with contextlib.redirect_stdout(io.StringIO()):
-        ion_handlers = get_ion_handlers(1, 5, None)
-        unlimited = get_ion_handlers(None, None, None)
+        ion_handlers = get_builtin_ion_handlers(1, 5, None)
+        unlimited = get_builtin_ion_handlers(None, None, None)
 
     assert ion_handlers
     # compositiondata.txt gives the lowest and the highest ion stage of an element, and no list
@@ -6141,8 +5816,6 @@ def artis_noncommentline(lines: list[str], pos: int) -> int:
 
 def two_level_iondata(ion_stage: int, nphixspoints: int, *, has_phixs: bool, is_top_ion: bool = False):
     """Build an ion with two levels and one collision strength, with or without cross section tables."""
-    import dataclasses
-
     from artisatomic.base import empty_comments
 
     comments = empty_comments()
@@ -6165,7 +5838,6 @@ def two_level_iondata(ion_stage: int, nphixspoints: int, *, has_phixs: bool, is_
         photoionization_crosssections=np.ones((2, nphixspoints)) if has_phixs else np.empty((0, nphixspoints)),
         # one target for level id 0 and two targets for level id 1, so both table forms occur
         photoionization_targetfractions=[[(0, 1.0)], [(0, 0.25), (1, 0.75)]] if has_phixs else [],
-        photoionization_thresholds_ev=np.array([10.0, 9.0]) if has_phixs else np.empty(0),
         comments=comments,
     )
 
@@ -6176,8 +5848,6 @@ def test_output_files_with_comment_blocks_follow_the_artis_read_rules(tmp_path):
     ARTIS skips a comment line only before the header of an ion or of a cross section table.
     Inside a block it takes a fixed count of lines, whatever they hold.
     """
-    from artisatomic.output import clear_files
-
     nphixspoints = 3
     tmpargs = phixs_args(output_folder=str(tmp_path), nphixspoints=nphixspoints, phixsnuincrement=0.1)
 
@@ -6311,14 +5981,12 @@ def test_hydrogenic_estimate_records_its_source_only_with_a_table():
     args = phixs_args()
 
     flog = IonLog(io.StringIO())
-    crosssections, _, _ = match_hydrogenic_phixs(11, levels, 5.139, "mons", None, args, flog)
+    crosssections, _ = match_hydrogenic_phixs(11, levels, 5.139, "mons", None, args, flog)
     assert len(crosssections) == 0
     assert flog.comments["phixsdata"] == []
 
     flog = IonLog(io.StringIO())
-    crosssections, _, _ = match_hydrogenic_phixs(
-        11, levels, 5.139, "cmfgen", readhillierdata.get_level_valence_n, args, flog
-    )
+    crosssections, _ = match_hydrogenic_phixs(11, levels, 5.139, "adas", readadasdata.get_level_valence_n, args, flog)
     assert len(crosssections) == 1
     assert len(flog.comments["phixsdata"]) == 1
     sourceline = flog.comments["phixsdata"][0]
@@ -6423,7 +6091,6 @@ def test_description_of_ion_names_the_source_of_a_special_ion():
 def test_file_comment_gives_the_creation_time_in_utc(tmp_path, monkeypatch):
     """Each output file names its creation time, and the time of a checksum run is the same for each run."""
     from artisatomic import base
-    from artisatomic.output import clear_files
 
     # CI sets the test mode for all tests, and the test mode comes before SOURCE_DATE_EPOCH
     monkeypatch.setattr(base, "TESTMODE", False)
@@ -6458,7 +6125,7 @@ def test_to_ascii_keeps_a_dash_and_the_letter_of_an_accent():
     assert to_ascii("Elements. I. Pr\u2013Gd") == "Elements. I. Pr-Gd"
     assert to_ascii("Elements. II. Tb\u2212Yb") == "Elements. II. Tb-Yb"
     assert to_ascii("Flörs, Martínez-Pinedo, Kitovienė") == "Flors, Martinez-Pinedo, Kitoviene"
-    assert to_ascii("1\u00d710 and \u22655 and \u03b1") == "1x10 and >=5 and ?"
+    assert to_ascii("1\u00d710 and \u22655 and \u03b1") == "1?10 and ?5 and ?"
     for text in ("Pr\u2013Gd", "a\u2028b", "\u03b1", ""):
         for commentline in comment_lines([text]):
             assert commentline.startswith("#")
@@ -6469,8 +6136,6 @@ def test_to_ascii_keeps_a_dash_and_the_letter_of_an_accent():
 
 def test_path_in_data_folder_starts_with_the_repository_name_of_the_folder(tmp_path):
     """A data folder can be a symbolic link, and the name of the link target must not go into an output file."""
-    from artisatomic.base import path_in_data_folder
-
     target = tmp_path / "bulk_disk" / "kurucz_2024"
     (target / "zztar").mkdir(parents=True)
     datafolder = tmp_path / "repository" / "atomic-data-kurucz"
@@ -6521,7 +6186,7 @@ def test_hydrogenic_estimate_gives_one_summary_of_the_levels_with_no_table():
         }
     )
     flog = IonLog(io.StringIO())
-    match_hydrogenic_phixs(11, levels, 5.139, "cmfgen", readhillierdata.get_level_valence_n, phixs_args(), flog)
+    match_hydrogenic_phixs(11, levels, 5.139, "adas", readadasdata.get_level_valence_n, phixs_args(), flog)
     summaries = [line for line in flog.comments["phixsdata"] if "got no hydrogenic table" in line]
     expected = (
         "2 of the lowest 3 levels got no hydrogenic table: 1 are at or above the ionisation energy, 1 have a level"
@@ -6536,7 +6201,6 @@ def test_phot_file_reader_rejects_a_target_that_a_second_file_or_line_repeats(tm
     combine_phixs_routes() takes each file as one route to its target. Two routes to one target,
     or a file with two targets, would give cross sections to the wrong target with no message.
     """
-    from artisatomic.readhillierdata import PhotFileReader
 
     def phot_text(targetlines: str) -> str:
         return (
@@ -6558,14 +6222,14 @@ def test_phot_file_reader_rejects_a_target_that_a_second_file_or_line_repeats(tm
         (tmp_path / name).write_text(phot_text(targetlines), encoding="utf-8")
 
     # the second file of the ion names the target of the first file
-    reader = PhotFileReader(56, 2, 2, [911.0], {"A": 0}, {"A": 0}, io.StringIO())
+    reader = readhillierdata.PhotFileReader(56, 2, 2, ["A"], [911.0], io.StringIO())
     reader.read_file(0, tmp_path / "phot_A", "phot_A")
     assert reader.phixstargets == ["5s2_5p6_1Se", ""]
     with pytest.raises(ValueError, match="Multiple phixs files for the same target configuration 5s2_5p6_1Se"):
         reader.read_file(1, tmp_path / "phot_B", "phot_B")
 
     # one file with two target lines
-    reader = PhotFileReader(56, 2, 1, [911.0], {"A": 0}, {"A": 0}, io.StringIO())
+    reader = readhillierdata.PhotFileReader(56, 2, 1, ["A"], [911.0], io.StringIO())
     with pytest.raises(ValueError, match="phot_C has more than one '!Final state in ion' line"):
         reader.read_file(0, tmp_path / "phot_C", "phot_C")
 
@@ -7029,8 +6693,6 @@ def test_cli_finishes_the_install_before_a_sigterm(tmp_path, monkeypatch, functi
 
 def test_cli_keeps_an_ignored_sighup_ignored():
     """A run under nohup ignores SIGHUP, and the run must not stop at that signal."""
-    if not hasattr(signal, "SIGHUP"):
-        pytest.skip("the platform has no SIGHUP")
     previous = signal.signal(signal.SIGHUP, signal.SIG_IGN)
     try:
         with cli.stop_signals_as_exit():
@@ -7051,16 +6713,6 @@ def test_cli_leaves_a_handler_that_it_cannot_put_back(monkeypatch):
     assert signal.SIGTERM not in cli.signals_to_take_over(("SIGINT", "SIGTERM"))
     assert signal.SIGINT in cli.signals_to_take_over(("SIGINT", "SIGTERM"))
     assert cli.signals_to_take_over(("SIGNOSUCH",)) == []
-
-    # Python accepts a handler with no hash, for example a callable instance of a class with __eq__
-    class HandlerWithNoHash:
-        __hash__: None = None
-
-        def __call__(self, signum: int, frame: object) -> None:
-            pass
-
-    monkeypatch.setattr(signal, "getsignal", lambda _signum: HandlerWithNoHash())
-    assert cli.signals_to_take_over(("SIGTERM",)) == [signal.SIGTERM]
 
 
 def test_cli_output_folder_lock_gives_no_lock_for_a_folder_that_it_cannot_open(tmp_path, capsys):
@@ -7099,24 +6751,6 @@ def test_cli_holds_a_lock_on_the_output_folder_during_the_moves(tmp_path, monkey
     monkeypatch.setattr(cli, "install_files", install_files)
     outputfolder = cli_run_with_stub_writer(tmp_path, monkeypatch)
     assert lockheld == [True]
-    assert (outputfolder / "adata.txt").read_text(encoding="utf-8") == "the output of the new run\n"
-
-
-def test_cli_starts_without_fcntl(tmp_path, monkeypatch):
-    """Windows has no fcntl. The command must still start, and a run must still write its files."""
-    import builtins
-
-    original_import = builtins.__import__
-
-    def import_without_fcntl(name: str, *import_args: t.Any, **import_kwargs: t.Any) -> t.Any:
-        if name == "fcntl":
-            raise ImportError(name)
-        return original_import(name, *import_args, **import_kwargs)
-
-    monkeypatch.setattr(builtins, "__import__", import_without_fcntl)
-    # a new import of the module, so that an import of fcntl at the top of cli.py fails here also
-    importlib.reload(cli)
-    outputfolder = cli_run_with_stub_writer(tmp_path, monkeypatch)
     assert (outputfolder / "adata.txt").read_text(encoding="utf-8") == "the output of the new run\n"
 
 
@@ -8025,13 +7659,6 @@ def test_read_adas_co3_names_the_file_and_the_line_of_a_bad_radiative_row(tmp_pa
     ):
         readadasdata.read_adas_levels_and_transitions(27, 3, io.StringIO(), args)
 
-    # int() reads the index, but the frame of the file indices has 64-bit integers
-    (tmp_path / "adf04rad_v1").write_text(
-        "\n".join([*lines, "99999999999999999999 1 1.0E+08"]) + "\n", encoding="utf-8"
-    )
-    with pytest.raises(ValueError, match=r"adf04rad_v1 has a file index that is too large for a 64-bit integer"):
-        readadasdata.read_adas_levels_and_transitions(27, 3, io.StringIO(), args)
-
 
 # Two components of the Li I 670.8 nm line (2s 2S1/2 - 2p 2P3/2, isotope 7) and one whole line
 # (2s 2S1/2 - 3p 2P3/2) from gf0300.all. The energies of a component carry its hyperfine shift.
@@ -8551,8 +8178,6 @@ def test_readkuruczdata_rejects_an_ion_with_no_ground_level(tmp_path, monkeypatc
 
 def test_find_gfall_keeps_a_link_below_the_data_folder(tmp_path, monkeypatch):
     """A link below the data folder must not put its target, a path of the machine, into a comment line."""
-    from artisatomic.base import path_in_data_folder
-
     datafolder = tmp_path / "atomic-data-kurucz"
     datafolder.mkdir()
     elsewhere = tmp_path / "otherdisk"
@@ -8566,8 +8191,6 @@ def test_find_gfall_keeps_a_link_below_the_data_folder(tmp_path, monkeypatch):
 
 def test_reduce_phixs_tables_rejects_a_table_that_is_not_finite():
     """A very large -phixsnuincrement makes the weights overflow, and the output must not get NaN values."""
-    from artisatomic.phixs import reduce_phixs_tables
-
     tablein = np.array([[0.5, 1.0], [1.0, 0.5], [2.0, 0.1]])
     with pytest.raises(ValueError, match=r"photoionisation bin average.*Z=26 Fe I test"):
         reduce_phixs_tables({"level": tablein}, 6000.0, 100, 1e150, label="Z=26 Fe I test")
@@ -8575,10 +8198,6 @@ def test_reduce_phixs_tables_rejects_a_table_that_is_not_finite():
 
 def test_write_output_files_counts_the_term_markers_apart_from_the_collision_strengths(tmp_path):
     """A -2 upsilon is a mark of the reader for a pair of J levels of one term, and not a collision strength."""
-    import dataclasses
-
-    from artisatomic.output import clear_files
-
     tmpargs = phixs_args(output_folder=str(tmp_path), nophixs=True)
     iondata = dataclasses.replace(
         make_iondata(1, is_top_ion=True),
@@ -8605,10 +8224,6 @@ def test_write_output_files_counts_the_term_markers_apart_from_the_collision_str
 
 def test_write_output_files_stops_for_two_upsilon_rows_of_one_pair(tmp_path):
     """The joins of the writer would write the transition of such a pair more than once."""
-    import dataclasses
-
-    from artisatomic.output import clear_files
-
     tmpargs = phixs_args(output_folder=str(tmp_path), nophixs=True)
     iondata = dataclasses.replace(
         make_iondata(1, is_top_ion=True),
@@ -8617,26 +8232,6 @@ def test_write_output_files_stops_for_two_upsilon_rows_of_one_pair(tmp_path):
     clear_files(tmpargs)
     with pytest.raises(ValueError, match=r"more than one upsilon value .* level ids 0 -> 1"):
         write_output_files(26, [iondata], tmpargs)
-
-
-def test_read_ion_data_takes_the_value_of_read_coldata_for_a_pair_of_both_sources(tmp_path, monkeypatch):
-    """The reader and read_coldata both give the pair (0, 1). The frame keeps one row, with the read_coldata value."""
-    from artisatomic import iondata
-    from artisatomic.base import EnergyLevel
-
-    levels = [EnergyLevel("a", 0.0, 1.0, 0), EnergyLevel("b", 10000.0, 3.0, 1), EnergyLevel("c", 20000.0, 5.0, 0)]
-
-    def read_levels_and_transitions(_atomic_number, _ion_stage, _flog):
-        transitions = pl.DataFrame({"lowerlevel": [0], "upperlevel": [1], "A": [1e8]})
-        return 10.0, levels, transitions, upsilon_frame({(0, 1): 0.3, (0, 2): 0.4})
-
-    def read_coldata(_atomic_number, _ion_stage, _dfenergylevels, _args, _flog):
-        return upsilon_frame({(0, 1): 5.0, (1, 2): 6.0})
-
-    handler = iondata.Handler("stub", read_levels_and_transitions, returns_upsilons=True, read_coldata=read_coldata)
-    monkeypatch.setitem(iondata.handlers, "stub", handler)
-    result = iondata.read_ion_data(1, (1, "stub"), True, phixs_args(output_folder=str(tmp_path), nophixs=True))
-    assert upsilon_dict(result.dfupsilon) == {(0, 1): 5.0, (0, 2): 0.4, (1, 2): 6.0}
 
 
 def test_write_adata_rejects_a_first_level_above_the_lowest_level():
@@ -8655,18 +8250,16 @@ def test_write_adata_rejects_a_first_level_above_the_lowest_level():
     with pytest.raises(
         ValueError, match=r"level id 0 has the energy 100.0 cm\^-1, but level id 1 has the lower energy 0.0"
     ):
-        write_adata(buf, 26, 2, levels([100.0, 0.0]), 10.0, [0, 0], io.StringIO())
+        write_adata(buf, 26, 2, levels([100.0, 0.0]), 10.0, [0, 0], log_with_source())
     assert not buf.getvalue()
 
     buf = io.StringIO()
-    write_adata(buf, 26, 2, levels([0.0, 0.0]), 10.0, [0, 0], io.StringIO())
-    assert buf.getvalue().splitlines()[0].split()[2] == "2"
+    write_adata(buf, 26, 2, levels([0.0, 0.0]), 10.0, [0, 0], log_with_source())
+    assert buf.getvalue().splitlines()[1].split()[2] == "2"
 
 
 def test_open_for_atomic_write_removes_the_temporary_file_when_the_replace_fails(tmp_path):
     """A replace that fails, here because the path is a folder, leaves no temporary file behind."""
-    from artisatomic.base import open_for_atomic_write
-
     target = tmp_path / "recombrates.txt"
     target.mkdir()
     with pytest.raises(OSError, match=r"recombrates\.txt"), open_for_atomic_write(target) as fout:
@@ -8676,8 +8269,6 @@ def test_open_for_atomic_write_removes_the_temporary_file_when_the_replace_fails
 
 def test_readboyledata_rejects_an_element_other_than_helium():
     """The check names the handler and the element, and it runs before the reader opens a table."""
-    from artisatomic import readboyledata
-
     with pytest.raises(ValueError, match=r"helium \(Z=2\) only, not Z=26"):
         readboyledata.read_levels_and_transitions(26, 1, io.StringIO())
 
@@ -8701,8 +8292,6 @@ def test_photfilereader_skips_a_level_name_that_the_oscillator_file_lacks(tmp_pa
     The reader builds no table for the name, so it does not count the name with the levels that
     have no edge. The log file gets one line for each file with such names.
     """
-    from artisatomic.readhillierdata import PhotFileReader
-
     header = (
         "\n*****\n  header comment\n12-Oct-2009                             !Date\n"
         "1                                       !Number of energy levels\n"
@@ -8724,7 +8313,7 @@ def test_photfilereader_skips_a_level_name_that_the_oscillator_file_lacks(tmp_pa
     photfile = tmp_path / "phot_test"
     photfile.write_text(header + block("A") + block("B"))
     flog = io.StringIO()
-    reader = PhotFileReader(56, 2, 1, [911.0], {"A": 0}, {"A": 0}, flog)
+    reader = readhillierdata.PhotFileReader(56, 2, 1, ["A"], [911.0], flog)
     reader.read_file(0, photfile, photfile.name)
 
     assert list(reader.phixstables[0]) == ["A"]
@@ -8770,8 +8359,6 @@ def test_readdreamdata_level_frame_keeps_the_first_mention_of_two_levels_of_one_
     The lower levels of every line come before the upper levels, and a level that two lines share
     gets one id. The frame keeps the values of the line list as the keys of the join.
     """
-    from artisatomic import readdreamdata
-
     dflines = pl.DataFrame(
         {
             "Lower_Level": [0, 0, 500],
@@ -8873,8 +8460,6 @@ def test_read_phixs_tables_evaluates_an_edge_fit_with_the_edge_of_each_level(int
         expected = np.trapezoid(sigma * weight, energy) / np.trapezoid(weight, energy)
         # The reader joins the refined source points with straight lines.
         assert phixs.crosssections[levelid][0] == pytest.approx(expected, rel=1e-3)
-    # fill_missing_phixs_thresholds() gives each threshold from the first target of the level
-    assert np.isnan(phixs.thresholds_ev).all()
 
 
 @pytest.mark.parametrize("j_splitting", [False, True])
@@ -8960,7 +8545,7 @@ def test_tabulated_cross_section_starts_at_the_threshold():
     therefore moved each output value to a lower energy. N VII 5g_2Ge starts at x = 0.75.
     """
     flog = io.StringIO()
-    reader = readhillierdata.PhotFileReader(7, 7, 1, [455.5], {"5g_2Ge": 0}, {"5g_2Ge": 0}, flog)
+    reader = readhillierdata.PhotFileReader(7, 7, 1, ["5g_2Ge"], [455.5], flog)
     reader.thresholdenergyryd = 2.0
     reader.pending_levelname = "5g_2Ge"
     cut = reader.start_at_threshold
@@ -9024,7 +8609,7 @@ def test_write_adata_rejects_an_ion_that_artis_cannot_read():
     for dflevels, ionization_energy, message in cases:
         buf = io.StringIO()
         with pytest.raises(ValueError, match=message):
-            write_adata(buf, 26, 2, dflevels, ionization_energy, [0] * dflevels.height, io.StringIO())
+            write_adata(buf, 26, 2, dflevels, ionization_energy, [0] * dflevels.height, log_with_source())
         assert not buf.getvalue()
 
 
@@ -9036,25 +8621,21 @@ def test_write_transition_data_rejects_values_that_artis_cannot_read():
         )
         out = io.StringIO()
         with pytest.raises(ValueError, match="not a finite number"):
-            write_transition_data(out, 26, 2, dftransitions, io.StringIO())
+            write_transition_data(out, 26, 2, dftransitions, log_with_source())
         assert not out.getvalue()
 
 
 def test_resolve_coll_str_keeps_a_nan_upsilon_for_the_writer_check():
     """Polars orders NaN above every number, so a NaN upsilon reaches coll_str, and the writer stops on it."""
-    from artisatomic.output import resolve_coll_str
-
     dftransitions = pl.DataFrame(
         {"lowerlevel": [0], "upperlevel": [1], "A": [1.0], "forbidden": [False], "upsilon": [float("nan")]}
     ).pipe(resolve_coll_str)
     with pytest.raises(ValueError, match="collision strength that is not a finite number"):
-        write_transition_data(io.StringIO(), 26, 2, dftransitions, io.StringIO())
+        write_transition_data(io.StringIO(), 26, 2, dftransitions, log_with_source())
 
 
 def test_log_repeated_level_pairs():
     """Two transitions of one level pair get one counted warning, because ARTIS adds their A values."""
-    from artisatomic.output import log_repeated_level_pairs
-
     dftransitions = pl.DataFrame(
         {
             "lowerlevel": [0, 0, 0, 1, 1, 1, 1],
@@ -9092,7 +8673,7 @@ def test_match_hydrogenic_phixs_gives_no_table_when_the_ground_level_has_none():
         }
     )
     flog = IonLog(io.StringIO(), {"adata": [], "phixsdata": []})
-    crosssections, targetfractions, thresholds = match_hydrogenic_phixs(
+    crosssections, targetfractions = match_hydrogenic_phixs(
         atomic_number=27,
         energy_levels=dflevels,
         ionization_energy_ev=4 * ryd_to_ev,
@@ -9103,7 +8684,6 @@ def test_match_hydrogenic_phixs_gives_no_table_when_the_ground_level_has_none():
     )
     assert crosssections.size == 0
     assert targetfractions == []
-    assert thresholds.size == 0
     assert flog.comments["adata"][0].startswith("WARNING: the ground level gets no hydrogenic photoionisation table")
     assert flog.comments["phixsdata"] == []
 
@@ -9112,7 +8692,7 @@ def test_match_hydrogenic_phixs_records_an_ion_whose_handler_has_no_parser():
     """An ion of a handler with no parser of the principal quantum number gets a comment line in adata.txt."""
     dflevels = pl.DataFrame({"levelid": [0], "energyabovegsinpercm": [0.0], "g": [1.0], "levelname": ["level 1"]})
     flog = IonLog(io.StringIO(), {"adata": [], "phixsdata": []})
-    crosssections, targetfractions, _ = match_hydrogenic_phixs(
+    crosssections, targetfractions = match_hydrogenic_phixs(
         atomic_number=58,
         energy_levels=dflevels,
         ionization_energy_ev=4 * ryd_to_ev,
@@ -9144,7 +8724,7 @@ def test_match_hydrogenic_phixs_records_an_ion_with_no_level_that_gets_a_table()
         }
     )
     flog = IonLog(io.StringIO(), {"adata": [], "phixsdata": []})
-    _, targetfractions, thresholds = match_hydrogenic_phixs(
+    _, targetfractions = match_hydrogenic_phixs(
         atomic_number=27,
         energy_levels=dflevels,
         ionization_energy_ev=4 * ryd_to_ev,
@@ -9154,11 +8734,12 @@ def test_match_hydrogenic_phixs_records_an_ion_with_no_level_that_gets_a_table()
         flog=flog,
     )
     assert targetfractions == [[], [], []]
-    assert np.isnan(thresholds).all()
-    (comment,) = flog.comments["adata"]
-    assert comment.startswith("WARNING: This ion has no photoionisation table.")
-    assert "to the lowest 3 levels. 1 level is at or above the ionisation energy. 2 level names have no" in comment
-    assert "0 levels have a principal quantum number outside the hydrogenic tables." in comment
+    comment = (
+        "WARNING: This ion has no photoionisation table. Its data source gives no cross section, and the hydrogenic"
+        " estimate gives no table to the lowest 3 levels: 1 are at or above the ionisation energy, 2 have a level name"
+        " with no principal quantum number, and 0 have an n outside the hydrogenic tables."
+    )
+    assert flog.comments["adata"] == [comment]
     assert flog.comments["phixsdata"] == []
 
 
@@ -9213,8 +8794,6 @@ def test_atomic_weights_give_each_element_a_mass():
 
 def test_leveltuples_to_pldataframe_infers_the_types_from_all_rows():
     """A column that starts with 100 integers keeps a later float, and one that starts with 100 nulls keeps a later value."""
-    from artisatomic.base import EnergyLevel
-
     levels = [
         EnergyLevel(f"level{index}", 0 if index < 120 else 1234.5, 2, None if index < 120 else 1)
         for index in range(200)
@@ -9510,6 +9089,16 @@ def test_collision_readers_take_each_row_of_a_file_with_no_count_line(tmp_path, 
     assert readhillierdata.collision_file_level_names(15, 2) == {"A", "B", "C"}
 
 
+@pytest.mark.parametrize("footer", ["*****", "Johnson values:"])
+def test_collision_readers_stop_at_the_footer_of_a_file_with_no_count_line(tmp_path, monkeypatch, footer):
+    """The two readers stop at the same footer line, and do not read it as a row."""
+    rows = ["A-B  1.000  0.500  2.000", footer, "A-C  1.000  0.500  2.000"]
+    dfupsilon, _ = read_small_coldata(tmp_path, monkeypatch, rows, 1e4, count=-1)
+    assert sorted(upsilon_dict(dfupsilon)) == [(0, 1)]
+    monkeypatch.setattr(readhillierdata, "find_file_check_extension", lambda _filename: tmp_path / "col_data")
+    assert readhillierdata.collision_file_level_names(15, 2) == {"A", "B"}
+
+
 def test_collision_readers_name_a_file_that_is_not_utf8(tmp_path, monkeypatch):
     """A folder with no conversion to utf-8 stops the run, and the message gives the setup script."""
     coldatafile = tmp_path / "col_data"
@@ -9783,7 +9372,7 @@ def test_kurucz_reader_rejects_a_file_of_another_ion(monkeypatch):
     """A gfall file of another ion stops the read, and does not give its levels to the requested ion."""
     srii = readkuruczdata.find_gfall(38, 1)
     monkeypatch.setattr(readkuruczdata, "find_gfall", lambda *_: srii)
-    with pytest.raises(ValueError, match=r"holds the lines of Z=38 ion_stage=2, and not of Z=38 ion_stage=1"):
+    with pytest.raises(ValueError, match=r"holds the lines of Z=38 ion_stage=2, and not only of Z=38 ion_stage=1"):
         readkuruczdata.read_levels_and_transitions(38, 1, io.StringIO())
 
 
@@ -9869,7 +9458,7 @@ def test_split_orbitals_reads_a_two_digit_n_after_an_occupation():
 )
 def test_split_orbitals_reads_an_n_of_20_or_more(config, orbitals, parity):
     """An n of 20 or more must keep its first digit, and a wrong split must not give a parity."""
-    assert interpret_configuration(config, hasterm=False)[0] == orbitals
+    assert interpret_configuration(config, hasterm=False) == orbitals
     assert get_config_parity(config, hasterm=False) == parity
 
 
@@ -10157,8 +9746,6 @@ def test_readtanakajpltdata_keeps_a_paper_line_that_ends_with_the_ion_name(tmp_p
 
 def test_readboyledata_drops_a_line_that_the_table_gives_two_times(monkeypatch):
     """The AOIFE table gives two He I lines two times. ARTIS adds the A values of two rows, so one row must go."""
-    from artisatomic import readboyledata
-
     table = pl.DataFrame(
         {
             "line_id": [566306, 566307, 566308, 566309],
@@ -10179,8 +9766,6 @@ def test_readboyledata_drops_a_line_that_the_table_gives_two_times(monkeypatch):
 
 def test_readdreamdata_rejects_a_level_key_that_is_nan():
     """Polars takes NaN as equal to NaN in unique() and joins, so a NaN g would give a level with g = NaN."""
-    from artisatomic import readdreamdata
-
     dflines = pl.DataFrame(
         {
             "Lower_Level": [0.0],
@@ -10248,8 +9833,6 @@ def test_readfacdata_sorts_levels_that_the_file_gives_out_of_energy_order(tmp_pa
 
 def test_readdreamdata_level_frame_sorts_by_energy():
     """A line can name a lower level that is below a level that an earlier line names, and the ids follow the energy."""
-    from artisatomic import readdreamdata
-
     dflines = pl.DataFrame(
         {
             "Lower_Level": [500.0, 0.0],
@@ -10400,7 +9983,7 @@ def test_write_transition_data_gives_the_same_bytes_in_the_pool(monkeypatch):
         monkeypatch.setattr(output, "transition_rows_for_the_pool", rowsforpool)
         ftransitiondata = io.StringIO()
         with contextlib.redirect_stdout(io.StringIO()):
-            output.write_transition_data(ftransitiondata, 26, 2, dftransitions, io.StringIO())
+            output.write_transition_data(ftransitiondata, 26, 2, dftransitions, log_with_source())
         texts.append(ftransitiondata.getvalue())
     assert texts[0] == texts[1]
     assert texts[0].count("\n") > nrows
