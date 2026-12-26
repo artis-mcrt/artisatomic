@@ -2,6 +2,7 @@
 
 import contextlib
 import io
+import itertools
 import math
 import os
 import re
@@ -9,6 +10,7 @@ import typing as t
 from collections import defaultdict
 from collections.abc import Callable
 from collections.abc import Iterable
+from collections.abc import Sequence
 from functools import cache
 from functools import lru_cache
 from functools import reduce
@@ -22,6 +24,7 @@ import polars as pl
 from artisatomic.base import add_handlers_if_not_set
 from artisatomic.base import count_text
 from artisatomic.base import elsymbols
+from artisatomic.base import empty_transitions_schema
 from artisatomic.base import find_file_check_extension
 from artisatomic.base import fortran_float
 from artisatomic.base import get_nist_ionization_energies_ev
@@ -57,9 +60,8 @@ from artisatomic.levelnames import lchars
 hillier_rowformat_noheader = "levelname g energyabovegsinpercm freqtentothe15hz lambdaangstrom hillierlevelid"
 
 
-# The files disagree on which columns they carry. The frame keeps only these columns, so every
-# ion gets the same frame. Neither parity nor J is in the file. The reader takes both from the
-# level name, and both decide whether a transition is forbidden.
+# The columns of the files vary, so the frame keeps only these. The files give no parity and no J. The
+# reader takes both from the level name.
 class HillierEnergyLevel(t.NamedTuple):
     """One energy level read from a CMFGEN oscillator file."""
 
@@ -72,19 +74,6 @@ class HillierEnergyLevel(t.NamedTuple):
     j: float | None  # None where the name carries no J, as a term-resolved level does not
 
 
-class HillierTransition(t.NamedTuple):
-    """One bound-bound transition read from a CMFGEN oscillator file, keyed by level name."""
-
-    namefrom: str
-    nameto: str
-    f: float
-    A: float
-    i: int
-    j: int
-    hilliertransitionid: int
-
-
-# every polars column is nullable, so an optional field needs no separate dtype
 _pl_dtype_of = {
     str: pl.String,
     float: pl.Float64,
@@ -93,15 +82,9 @@ _pl_dtype_of = {
     float | None: pl.Float64,
 }
 
-# derived from the NamedTuples so the row classes stay the single source of the frame layouts
 hillier_level_schema = pl.Schema(
     {name: _pl_dtype_of[fieldtype] for name, fieldtype in HillierEnergyLevel.__annotations__.items()}
 )
-hillier_transition_schema = pl.Schema(
-    {name: _pl_dtype_of[fieldtype] for name, fieldtype in HillierTransition.__annotations__.items()}
-)
-
-# every schema column except the two that come from the level name is a column of the table
 hillier_required_filecolumns = tuple(colname for colname in hillier_level_schema if colname not in {"parity", "j"})
 
 
@@ -241,7 +224,6 @@ class VY95PhixsFitRow(t.NamedTuple):
 
 
 # keys are (n, l), values are energy in Rydberg or cross_section in Megabarns.
-# The values are arrays, because the reader calls get_hydrogenic_nl_phixstable() once per level per ion.
 hyd_phixs_energygrid_ryd: dict[tuple[int, int], np.ndarray] = {}
 hyd_phixs: dict[tuple[int, int], np.ndarray] = {}
 
@@ -297,29 +279,15 @@ def hillier_ion_folder(atomic_number, ion_stage):
 def get_level_parity(config: str) -> int:
     """Parity of a Hillier level name: 0 even, 1 odd, -1 no definite parity.
 
-    A trailing 'e' or 'o' in the name is the parity, and almost every name has one. It is the only
-    thing that reads the intermediate-coupling names correctly. In '3d5(4D)4po[3]' the term
-    letter belongs to the parent term '(4D)' and not to the level. Some names have a wrong
-    suffix, for example four 6h and 7h levels of Ar I. log_deltaj_contradictions() reports the
-    strong lines that such a name makes forbidden.
+    A trailing 'e' or 'o' in the name is the parity. In '3d5(4D)4po[3]' the term letter belongs to
+    the parent term '(4D)' and not to the level. Some names have a wrong suffix, for example four
+    6h and 7h levels of Ar I.
 
-    Names with no suffix fall back to the sum of l over the occupied orbitals. That leaves the
-    levels that merge sub-levels of both parities and so have no parity to read:
-
-    - CMFGEN's merged high-l levels ('2s2_13w_2W');
-    - its merged n-levels ('1___', '13___', g = 2n^2);
-    - He I's merged singlets and triplets ('8SNG', '8TRP').
-
-    Those are -1. read_levels_and_transitions_from_file() stores them as null, and
-    add_level_ids_forbidden() never counts a null as a parity match.
+    A name with no suffix takes the sum of l over the occupied orbitals. The levels that merge
+    sub-levels of both parities ('2s2_13w_2W', '1___', '8SNG') have no parity.
     """
     config = config.split("[", maxsplit=1)[0]
-    if not config:
-        return -1
-
-    # A w or z merge marker spans both parities, whatever the suffix says. The test l >= n of
-    # has_merged_orbital() comes after the suffix: it also finds names that state their parity
-    # ('59947oo[11/2]' of Co I, the 5i and 6i levels of P VI).
+    # has_merged_orbital() comes after the suffix, because it also finds names that state their parity
     if has_merge_marker_letter(config):
         return -1
 
@@ -416,11 +384,6 @@ def fortran_float_expr(text: pl.Expr) -> pl.Expr:
     return text.str.replace_all("D", "E", literal=True).cast(pl.Float64, strict=False)
 
 
-def fortran_nint(value: float) -> int:
-    """Round to the nearest integer as the Fortran function NINT, which rounds a half away from zero."""
-    return int(math.copysign(math.floor(abs(value) + 0.5), value))
-
-
 def parse_transition_lines(dflines: pl.LazyFrame, filename: Path, flog) -> pl.DataFrame:
     """Read the oscillator strengths table of a CMFGEN file into a transition frame.
 
@@ -438,14 +401,9 @@ def parse_transition_lines(dflines: pl.LazyFrame, filename: Path, flog) -> pl.Da
     # the parser reads only the first table, so a spelling mistake in a title must not hide the second one
     from_second_title = pl.col("line").str.contains(r"^\s*Osci(l|ll)ator strengths").fill_null(False).cum_max()
 
-    # the expression doubles a line with no dash, because the parts of the empty middle join either side of it
-    linewithspaces = (
-        pl.when(pl.col("line").str.contains("-", literal=True))
-        # the second pattern can only match at the last dash, and costs much less than the
-        # equivalent greedy "^(.*)-" does
-        .then(pl.col("line").str.replace("-", " ", literal=True).str.replace(r"-([^-]*)$", " ${1}"))
-        .otherwise(pl.col("line") + "  " + pl.col("line"))
-    )
+    # the second pattern can only match at the last dash, and costs much less than the
+    # equivalent greedy "^(.*)-" does
+    linewithspaces = pl.col("line").str.replace("-", " ", literal=True).str.replace(r"-([^-]*)$", " ${1}")
 
     def part(index: int) -> pl.Expr:
         return pl.col("parts").list.get(index, null_on_oob=True)
@@ -473,8 +431,6 @@ def parse_transition_lines(dflines: pl.LazyFrame, filename: Path, flog) -> pl.Da
             nameto=part(1),
             f=pl.col("f"),
             A=pl.col("A"),
-            i=part(5).str.strip_chars_end("-").cast(pl.Int64),
-            j=part(6).cast(pl.Int64),
             # the when() masks the id column before the cast, not after. The other layout can hold
             # a bar there, and polars evaluates both arms of a when(). Only the 8-part layout
             # supplies the id. In the wide layout token 7 holds the id in some files and a bar in
@@ -503,7 +459,7 @@ def parse_transition_lines(dflines: pl.LazyFrame, filename: Path, flog) -> pl.Da
             f" The first is id {first_id:d} at entry {first_entry:d}.",
         )
 
-    return dftransitions.cast(hillier_transition_schema)
+    return dftransitions
 
 
 def read_levels_and_transitions(atomic_number: int, ion_stage: int, flog) -> tuple[float, pl.DataFrame, pl.DataFrame]:
@@ -573,7 +529,7 @@ def read_levels_and_transitions_from_file(
                 schema=hillier_level_schema,
                 orient="row",
             ),
-            pl.DataFrame(schema=hillier_transition_schema),
+            pl.DataFrame(schema=empty_transitions_schema),
         )
 
     if (atomic_number, ion_stage) not in ions_data or atomic_number not in atomic_number_to_hillier_code:
@@ -602,7 +558,6 @@ def read_levels_and_transitions_from_file(
     expected_energy_levels = -1
     expected_transitions = -1
     row_format_energy_level = None
-    format_date = "NOT_SPECIFIED"
     # threads=0 decompresses in this process. The default starts a process that writes into a
     # pipe. That process reports a broken pipe when the reader stops at the end of the level table.
     with xopen_check_extension(filename, threads=0) as fhillierosc:
@@ -638,19 +593,12 @@ def read_levels_and_transitions_from_file(
                 # column of the level table has four significant figures only.
                 hillier_ionization_energy_ev = fortran_float(row[0]) * hc_in_ev_cm
                 log_and_print(flog, f"The file header gives an ionisation energy of {row[0]} cm^-1.")
-            elif len(row) == 3 and row[1] == "!Format" and row[2] == "date":
-                format_date = row[0]
-                print(f"Format date: {format_date}")
 
             if expected_energy_levels >= 0 and not row:
                 break
             prev_line = line.strip()
 
         if not row_format_energy_level:
-            # the files that predate the header also predate the format date line
-            if format_date != "NOT_SPECIFIED":
-                msg = f"{filename} gives a format date of {format_date} but carries no column header"
-                raise ValueError(msg)
             row_format_energy_level = hillier_rowformat_noheader
             print("The file has no column header. The reader assumes these columns:")
             print(f"  {row_format_energy_level}")
@@ -708,15 +656,6 @@ def read_levels_and_transitions_from_file(
                     # cannot match it against another level's absent parity.
                     parity = None
                     levels_without_parity.append(levelname)
-                    if isjjcoupled:
-                        # a JJ coupling state names its parity with its last letter, so one with
-                        # no parity is a name that the reader could not read
-                        log_detail(
-                            flog,
-                            ("adata",),
-                            "JJ coupling state with no parity",
-                            f"WARNING: could not read the parity from the JJ coupling state '{levelname}'.",
-                        )
 
                 levelrows.append(
                     HillierEnergyLevel(
@@ -825,16 +764,12 @@ def compare_ionization_energy_with_nist(
     another ion, the function returns the header value and writes a warning when the two values
     differ by more than ionization_energy_warning_fraction.
     """
-    nist_ev = get_nist_ionization_energies_ev().get((atomic_number, ion_stage))
-    if nist_ev is None:
-        return ionization_energy_ev, levelrows
+    nist_ev = get_nist_ionization_energies_ev()[atomic_number, ion_stage]
 
     if (atomic_number, ion_stage) in ions_with_nist_ionization_energy:
         shift_ev = ionization_energy_ev - nist_ev
 
         def moved_lambda(lambdaangstrom: float) -> float:
-            if lambdaangstrom == 0.0:
-                return 0.0
             edge_ev = hc_in_ev_angstrom / lambdaangstrom - shift_ev
             return 0.0 if edge_ev == 0.0 else hc_in_ev_angstrom / edge_ev
 
@@ -947,10 +882,6 @@ def get_upperion_levels_for_targets(
 
     The energies are in cm^-1 above the ground state, and the names carry no [J] suffix.
     Returns None where CMFGEN has no oscillator file for the ion.
-
-    excitation_energy_ev_of_target() calls this for the ion above, one time for each phot file.
-    The cache keeps one read of each oscillator file. The read goes to its own log buffer,
-    because these lines belong to the upper ion and not to the ion under conversion.
     """
     ionfiles = ions_data.get((atomic_number, ion_stage))
     if ionfiles is None or not ionfiles.levelstransitionsfilename:
@@ -972,39 +903,26 @@ def excitation_energy_ev_of_target(atomic_number: int, ion_stage: int, targetlev
     """Excitation energy of a photoionisation target, from the levels of the ion above, in eV.
 
     atomic_number and ion_stage name the ion that the phot file belongs to, so the levels come
-    from ion_stage + 1. Returns None where that ion has no CMFGEN oscillator file, where no
-    level of it matches the name, or where the matched levels have no statistical weight. The
-    caller then falls back to the file header.
+    from ion_stage + 1. Returns None where that ion has no CMFGEN oscillator file, or where no
+    level of it matches the name. The caller then falls back to the file header.
 
     This is more reliable than the header value. SIL/II/19apr23/phot_data_B writes 6.51014 for
-    the target 3s_3p_3Po. That value is the g-weighted mean of the ionisation frequency of that
-    term in SIL/III/19apr23/osc_data. The excitation energy of the term is 52984.4 cm^-1, which
-    is 6.5692 eV.
-
-    The name matching is the one of get_photoiontargetfractions(). A '/' in the name separates
-    two spellings of the same target, and a level name that matches either one counts. A name
-    that matches nothing goes through a second comparison with the separators removed.
+    the target 3s_3p_3Po, which is the ionisation frequency of that term. The excitation energy of
+    the term is 52984.4 cm^-1, which is 6.5692 eV.
 
     The target is a term, and the level list is J-split, so several levels match one name. The
-    result is their g-weighted mean energy. get_photoiontargetfractions() shares a target
-    fraction over such levels by g, so the mean by g is the energy of the same distribution.
+    result is their g-weighted mean energy, because get_photoiontargetfractions() shares a target
+    fraction over such levels by g.
     """
     upperion = get_upperion_levels_for_targets(atomic_number, ion_stage + 1)
     if upperion is None:
         return None
     namesnoj, strippednames, gvalues, energiespercm = upperion
 
-    targetnames = targetlevelname.split("/")
-    matches = [index for index, name in enumerate(namesnoj) if name in targetnames]
-    if not matches:
-        targetnames_stripped = [strip_name_separators(part) for part in targetnames]
-        matches = [index for index, name in enumerate(strippednames) if name in targetnames_stripped]
+    matches, _ = matching_level_ids(targetlevelname, namesnoj, strippednames)
     if not matches:
         return None
-
     gsum = sum(gvalues[index] for index in matches)
-    if gsum <= 0.0:
-        return None
     return sum(gvalues[index] * energiespercm[index] for index in matches) / gsum * hc_in_ev_cm
 
 
@@ -1034,14 +952,12 @@ class PhotFileReader:
         atomic_number: int,
         ion_stage: int,
         photfilecount: int,
+        levelnames: list[str],
         lambdaangstroms: list[float],
-        firstlevelindex_of_levelname: dict[str, int],
-        firstlevelindex_of_levelnamenoJ: dict[str, int],
         flog,
-        levelnames: list[str] | None = None,
         fit_grid_end: float = 0.0,
     ) -> None:
-        """Set up the reader for one ion. The level lookups come from read_phixs_tables().
+        """Set up the reader for one ion.
 
         fit_grid_end is the largest multiple of the threshold energy that the output grid needs
         (fit_energy_grid()).
@@ -1049,33 +965,26 @@ class PhotFileReader:
         self.fit_grid_end = fit_grid_end
         self.atomic_number = atomic_number
         self.ion_stage = ion_stage
-        # charge of the ion that remains, i.e. CMFGEN's ZION (= ZXzV from the oscillator file,
-        # which equals the ion stage for every ion here)
-        self.zion = ion_stage
         self.lambdaangstroms = lambdaangstroms
-        self.firstlevelindex_of_levelname = firstlevelindex_of_levelname
-        self.firstlevelindex_of_levelnamenoJ = firstlevelindex_of_levelnamenoJ
         self.flog = flog
 
         self.phixstables: list[dict[str, np.ndarray]] = [{} for _ in range(photfilecount)]
         # Without J splitting, a fit of an edge-dependent type gets one table for each level of its
         # name. Each table has the edge of its level (see store_fit()). The key is the name and the level id.
         self.leveltables: list[dict[tuple[str, int], np.ndarray]] = [{} for _ in range(photfilecount)]
-        # every level id of each name without its [J], for store_fit()
+        # every level id of each name, with and without its [J]
+        self.levelindices_of_levelname: dict[str, list[int]] = {}
         self.levelindices_of_levelnamenoJ: dict[str, list[int]] = {}
-        self.levelnames = levelnames or []
+        self.levelnames = levelnames
         # the edge [Ry] of each table in phixstables, for shared_table_at_level_edge()
         self.shared_edge_ryd: list[dict[str, float]] = [{} for _ in range(photfilecount)]
-        for levelindex, levelname in enumerate(self.levelnames):
+        for levelindex, levelname in enumerate(levelnames):
+            self.levelindices_of_levelname.setdefault(levelname, []).append(levelindex)
             self.levelindices_of_levelnamenoJ.setdefault(levelname.split("[")[0], []).append(levelindex)
         self.phixstargets: list[str] = ["" for _ in range(photfilecount)]
         self.j_splitting_on = False
-        # the level matching after the files uses one mode for the whole ion. Every phot file of
-        # the ion must therefore declare the same J-splitting mode. None means no file declared
-        # one yet.
+        # Every phot file of the ion must declare the same J-splitting mode. None means no file declared one yet.
         self.j_splitting_seen: bool | None = None
-        # sets, not lists: the log reports only the distinct level count per type. A list needed
-        # a linear scan per record to remove duplicates, which is quadratic in the level count.
         self.phixs_type_levels: defaultdict[int, set[str]] = defaultdict(set)
         self.unknown_phixs_types: list[int] = []
 
@@ -1086,19 +995,12 @@ class PhotFileReader:
         self.f1 = np.empty(0)
 
     def _reset_file_state(self) -> None:
-        """Clear the state of one phot file and of the block inside it.
-
-        __init__ and read_file() both call this. One list of these fields prevents a new field
-        that reaches only one of the two, which leaks the state of one file into the next.
-        """
+        """Clear the state of one phot file and of the block inside it."""
         self.filenum = 0
         self.photfilename = ""
         self.lowerlevelindex = -1
         self.lowerlevelname = ""
         self.targetlevelname = ""
-        self.numpointsexpected = 0
-        # store_table() replaces numpointsexpected by the point count of the table. This field keeps
-        # the count that the "!Number of cross-section points" line declares.
         self.declared_numpoints = 0
         self.crosssectiontype = -1
         # whether the current level already has a "!Type of cross-section" line
@@ -1125,9 +1027,7 @@ class PhotFileReader:
         self.excitation_energy_ev: float | None = None
         # the header value of the current file, in eV, which is the fallback of the resolver
         self.excitation_header_ev = 0.0
-        # the level names of the current file whose edge is zero or below, in file order. The
-        # counters below hold the rows of the current file that repeat an energy. read_file()
-        # logs one line for each of the two.
+        # the level names of the current file whose edge is zero or below, in file order
         self.levels_without_edge: dict[str, None] = {}
         # the level names of the current file that the oscillator file does not have, in file order
         self.levels_not_in_oscillator: dict[str, None] = {}
@@ -1215,10 +1115,7 @@ class PhotFileReader:
         lambda_angstrom = self.lambdaangstroms[self.lowerlevelindex if levelindex is None else levelindex]
         edge_ev = 0.0 if lambda_angstrom == 0.0 else hc_in_ev_angstrom / lambda_angstrom + excitation_energy_ev
         if edge_ev <= 0.0:
-            if levelindex is None or levelindex >= len(self.levelnames):
-                self.levels_without_edge[self.lowerlevelname] = None
-            else:
-                self.levels_without_edge[self.levelnames[levelindex]] = None
+            self.levels_without_edge[self.lowerlevelname if levelindex is None else self.levelnames[levelindex]] = None
             return None
         return hc_in_ev_angstrom / edge_ev
 
@@ -1292,8 +1189,6 @@ class PhotFileReader:
                 f" {duplicate_levelname}.",
             )
 
-        # a file with no "!Cross-section unit" line never leaves the header state. The reader
-        # then skipped every level block with a warning, and the file gave no cross sections.
         if not self.in_header:
             msg = f"{photfilename} has no '!Cross-section unit' line, so the reader read none of its cross sections"
             raise ValueError(msg)
@@ -1319,9 +1214,7 @@ class PhotFileReader:
             if "[" in self.targetlevelname:
                 msg = f"target level {self.targetlevelname} contains a bracket (is J-split?)"
                 raise ValueError(msg)
-            # phixstargets is a list with the target name of each phot file of the ion, in file
-            # order. Each file has one target. A second target line in one file would give the
-            # tables before that line to the wrong target.
+            # a second target line in one file would take the tables before that line
             if self.phixstargets[self.filenum]:
                 msg = f"{self.photfilename} has more than one '!Final state in ion' line"
                 raise ValueError(msg)
@@ -1333,7 +1226,7 @@ class PhotFileReader:
         if len(row) >= 2 and " ".join(row[-3:]) == "!Split J levels":
             if row[0].lower() in {"true", "false"}:
                 new_j_splitting_on = row[0].lower() == "true"
-                if self.j_splitting_seen is not None and new_j_splitting_on != self.j_splitting_seen:
+                if self.j_splitting_seen not in {None, new_j_splitting_on}:
                     msg = "The ion's phot files disagree about J-splitting"
                     raise ValueError(msg)
                 self.j_splitting_seen = new_j_splitting_on
@@ -1361,27 +1254,18 @@ class PhotFileReader:
             # a file can start the next block with no blank line
             self.finish_fit_block()
             self.lowerlevelname = row[0]
-            # with J splitting the name (with any [J] suffix) maps to exactly one level.
-            # Without it, strip the suffix so that the table covers the configuration.
-            if not self.j_splitting_on and "[" in self.lowerlevelname:
-                self.lowerlevelname = self.lowerlevelname.split("[")[0]
             self.fitcoefficients = []
-            self.numpointsexpected = 0
             self.declared_numpoints = 0
             self.crosssectiontype = -1
             self.level_has_type = False
             self.level_has_count = False
             self.level_has_rows = False
             self.ignoring_rest_of_level = False
-            # take the first level that matches (without J splitting, several can differ by
-            # J). A name with no level that matches gets the index -1, and edge_lambda_angstrom()
-            # then gives no edge, so the reader builds no table for it. The phot files can cover
-            # levels that the oscillator file does not. The levelindices_of_matchname mapping in
-            # read_phixs_tables() would find no level for such a table. This is therefore not an
-            # error, and read_file() logs one line for each file.
+            # Without J splitting, more than one level can match, and the first one counts. The index -1 of
+            # a name with no level gives no table.
             self.lowerlevelindex = (
-                self.firstlevelindex_of_levelname if self.j_splitting_on else self.firstlevelindex_of_levelnamenoJ
-            ).get(self.lowerlevelname, -1)
+                self.levelindices_of_levelname if self.j_splitting_on else self.levelindices_of_levelnamenoJ
+            ).get(self.lowerlevelname, [-1])[0]
             if self.lowerlevelindex < 0:
                 self.levels_not_in_oscillator[self.lowerlevelname] = None
             if not self.targetlevelname:
@@ -1389,10 +1273,7 @@ class PhotFileReader:
                 raise ValueError(msg)
 
         if len(row) >= 2 and " ".join(row[1:]).startswith("!Excitation energy of final state"):
-            # Only the fallback of resolve_excitation_energy() reads this value. CMFGEN discards
-            # it for the first file of an ion, and prefers the levels of the ion above for a
-            # later file. The value is not reliable: SIL/II/19apr23/phot_data_B writes 6.51014,
-            # which is the ionisation frequency of the target and not its excitation energy.
+            # only the fallback of resolve_excitation_energy() reads this value
             self.excitation_header_ev = excitation_energy_ev_of_header_value(row[0])
 
         if len(row) >= 2 and " ".join(row[-3:]) == "!Screened nuclear charge":
@@ -1416,8 +1297,7 @@ class PhotFileReader:
                 return
             # a new block of points starts, so the reader stores a block that no blank line ended as it is
             self.finish_tabulated_block(validate=False)
-            self.numpointsexpected = int(row[0])
-            self.declared_numpoints = self.numpointsexpected
+            self.declared_numpoints = int(row[0])
             self.level_has_count = True
 
         if len(row) >= 2 and " ".join(row[1:]) == "!Cross-section unit":
@@ -1437,8 +1317,7 @@ class PhotFileReader:
             self.level_has_count = False
             self.crosssectiontype = int(row[0])
             self.phixs_type_levels[self.crosssectiontype].add(self.lowerlevelname)
-            # dropped here, once, and not on the next "!Configuration name" line: two blocks can
-            # follow each other with no blank line between them
+            # two blocks can follow each other with no blank line between them
             if not self.type_is_known():
                 self.note_unknown_type()
 
@@ -1534,7 +1413,6 @@ class PhotFileReader:
         if self.crosssectiontype not in self.unknown_phixs_types:
             self.unknown_phixs_types.append(self.crosssectiontype)
         self.fitcoefficients = []
-        self.numpointsexpected = 0
 
     def finish_tabulated_block(self, validate: bool) -> None:
         """Store the points of the tabulated block that ends here.
@@ -1676,7 +1554,7 @@ class PhotFileReader:
         if self.crosssectiontype in {20, 21}:
             self.take_tabulated_rows(seg_ncols, seg_f0, self.f1[start:end])
         elif self.crosssectiontype == 9:
-            if self.numpointsexpected > 0:
+            if self.declared_numpoints > 0:
                 if self.declared_numpoints % 8 != 0:
                     # the same check as rdphot_gen_v2.f, lines 665-669
                     msg = (
@@ -1689,7 +1567,7 @@ class PhotFileReader:
                     self.take_vy95_row(self.lines[rowindex].split())
         elif not self.type_is_known():
             self.note_unknown_type()
-        elif self.numpointsexpected > 0:
+        elif self.declared_numpoints > 0:
             # The fit types take one float on each row. A short block takes more numbers from the
             # lines after its last number (see evaluate_fit()).
             for rowoffset in np.flatnonzero((seg_ncols == 1) & ~np.isnan(seg_f0)).tolist():
@@ -1708,7 +1586,7 @@ class PhotFileReader:
         x = seg_f0[ispoint]
         if not self.pending_energyryd:
             self.pending_levelname = self.lowerlevelname
-            self.pending_numpoints = self.numpointsexpected
+            self.pending_numpoints = self.declared_numpoints
             lambda_angstrom = self.edge_lambda_angstrom()
             if lambda_angstrom is None:
                 return
@@ -1724,22 +1602,11 @@ class PhotFileReader:
                     " Ry.",
                 )
         energyryd = x * self.thresholdenergyryd
-        # the order test includes the last point of the block read so far
-        allenergy = (
-            energyryd if not self.pending_energyryd else np.concatenate(([self.pending_energyryd[-1][-1]], energyryd))
-        )
-        steps = np.diff(allenergy)
-        decreasing = np.flatnonzero(steps < 0)
-        if len(decreasing) > 0:
-            msg = (
-                f"the first column of the photoionisation table for {self.lowerlevelname} decreases"
-                f" from energy {allenergy[decreasing[0]]} to {allenergy[decreasing[0] + 1]}"
-            )
-            raise ValueError(msg)
+        steps = np.diff(energyryd)
         duplicates = np.flatnonzero(steps == 0)
         if len(duplicates) > 0:
             if self.duplicate_energy_first is None:
-                self.duplicate_energy_first = (self.lowerlevelname, float(allenergy[duplicates[0]]))
+                self.duplicate_energy_first = (self.lowerlevelname, float(energyryd[duplicates[0]]))
             self.duplicate_energy_rows += len(duplicates)
         self.pending_energyryd.append(energyryd)
         self.pending_sigma.append(seg_f1[ispoint])
@@ -1763,18 +1630,12 @@ class PhotFileReader:
         sub_phot_gen.f). Without J splitting, one name covers the J levels of a term, and their
         edges differ. The function then evaluates such a fit for each level of the name.
         """
-        if not self._fit_needs_level_edges():
-            lambda_angstrom = self.edge_lambda_angstrom()
-            if lambda_angstrom is not None:
-                self.store_table(make_table(lambda_angstrom), lambda_angstrom)
-            return
-        for levelindex in self.levelindices_of_levelnamenoJ.get(self.lowerlevelname, [self.lowerlevelindex]):
-            lambda_angstrom = self.edge_lambda_angstrom(levelindex)
-            if lambda_angstrom is None:
-                continue
+        for levelindex, lambda_angstrom in self._levels_with_edge():
             table = make_table(lambda_angstrom)
-            self.leveltables[self.filenum][self.lowerlevelname, levelindex] = table
-            self.numpointsexpected = len(table)
+            if self._fit_needs_level_edges():
+                self.leveltables[self.filenum][self.lowerlevelname, levelindex] = table
+            else:
+                self.store_table(table, lambda_angstrom)
 
     def _fit_needs_level_edges(self) -> bool:
         """Whether the fit of the current block needs a table for each level of its name (see store_fit())."""
@@ -1782,20 +1643,23 @@ class PhotFileReader:
             not self.j_splitting_on and self.crosssectiontype in edge_dependent_fit_types and self.lowerlevelindex >= 0
         )
 
-    def _level_has_edge(self) -> bool:
-        """Whether store_fit() can make a table, because a level of the current name has an edge above zero."""
+    def _levels_with_edge(self) -> list[tuple[int, float]]:
+        """Give each level that needs a table of the current fit, with its edge wavelength.
+
+        One table is enough for a name whose fit does not need the edge of each level. The function
+        then gives the first level only. edge_lambda_angstrom() records each level with no edge.
+        """
         if not self._fit_needs_level_edges():
-            return self.edge_lambda_angstrom() is not None
-        levelindices = self.levelindices_of_levelnamenoJ.get(self.lowerlevelname, [self.lowerlevelindex])
-        # no short circuit, because edge_lambda_angstrom() records each level with no edge
-        edges = [self.edge_lambda_angstrom(levelindex) for levelindex in levelindices]
-        return any(edge is not None for edge in edges)
+            edge = self.edge_lambda_angstrom()
+            return [] if edge is None else [(self.lowerlevelindex, edge)]
+        levelindices = self.levelindices_of_levelnamenoJ.get(self.lowerlevelname, [])
+        edges = [(levelindex, self.edge_lambda_angstrom(levelindex)) for levelindex in levelindices]
+        return [(levelindex, edge) for levelindex, edge in edges if edge is not None]
 
     def store_table(self, table: np.ndarray, lambda_angstrom: float) -> None:
-        """Keep the evaluated table of the current level, and record its point count and its edge."""
+        """Keep the evaluated table of the current level, and record its edge."""
         self.phixstables[self.filenum][self.lowerlevelname] = table
         self.shared_edge_ryd[self.filenum][self.lowerlevelname] = hc_in_ev_angstrom / lambda_angstrom / ryd_to_ev
-        self.numpointsexpected = len(table)
 
     def shared_table_at_level_edge(self, filenum: int, levelname: str, levelindex: int) -> np.ndarray | None:
         """Give the table of a name in one file, moved to the edge of one level of that name.
@@ -1806,7 +1670,7 @@ class PhotFileReader:
         with no edge.
         """
         table = self.phixstables[filenum][levelname]
-        firstlevelindex = self.firstlevelindex_of_levelnamenoJ[levelname]
+        firstlevelindex = self.levelindices_of_levelnamenoJ[levelname][0]
         edge_ryd = self.shared_edge_ryd[filenum].get(levelname)
         if levelindex == firstlevelindex or edge_ryd is None:
             return table
@@ -1883,7 +1747,7 @@ class PhotFileReader:
                 " does.",
             )
         elif len(numbers) < count:
-            if (crosssectiontype in {1, 7} and numbers[0] == 0.0) or not self._level_has_edge():
+            if (crosssectiontype in {1, 7} and numbers[0] == 0.0) or not self._levels_with_edge():
                 return
             othernumbers = self._numbers_of_next_blocks(next_row, count - len(numbers), declaration)
             log_detail(
@@ -1925,23 +1789,13 @@ class PhotFileReader:
                 raise ValueError(msg)
             return line
 
-        def convert[T](numbertype: Callable[[str], T], field: str) -> T:
-            try:
-                return numbertype(field)
-            except ValueError:
-                msg = (
-                    f"{declaration} CMFGEN takes the other numbers from the next blocks, but '{field}' there is not a"
-                    " number."
-                )
-                raise ValueError(msg) from None
-
         numbers: list[float] = []
         while len(numbers) < count:
             while "Configuration name" not in next_line():
                 pass
             while "Type of cross-section" not in (typeline := next_line()):
                 pass
-            blocktype = convert(int, typeline.split()[0])
+            blocktype = int(typeline.split()[0])
             if blocktype >= 20:
                 msg = (
                     f"{declaration} CMFGEN takes the other numbers from the next blocks, but the next one is a table"
@@ -1951,11 +1805,11 @@ class PhotFileReader:
             # a Fortran list-directed read skips blank lines, and it ignores the rest of the line after its numbers
             while not (countfields := next_line().split()):
                 pass
-            blockcount = convert(int, countfields[0])
+            blockcount = int(countfields[0])
             blocknumbers: list[float] = []
             while len(blocknumbers) < blockcount:
                 fields = next_line().split()[: blockcount - len(blocknumbers)]
-                blocknumbers.extend(convert(fortran_float, field) for field in fields)
+                blocknumbers.extend(fortran_float(field) for field in fields)
             numbers.extend(blocknumbers)
         return numbers[:count]
 
@@ -1976,7 +1830,7 @@ class PhotFileReader:
 
         if crosssectiontype in {2, 8}:
             # n, l_start and l_end are integers. The fourth number of type 8 is a float.
-            n, l_start, l_end = (fortran_nint(value) for value in numbers[:3])
+            n, l_start, l_end = (round(value) for value in numbers[:3])
             if n > max_hyd_l_n:
                 log_detail(
                     flog,
@@ -1991,7 +1845,7 @@ class PhotFileReader:
                     "l_end above n - 1",
                     f"WARNING: l_end = {l_end} is greater than n - 1 = {n - 1}, so the reader skips the table.",
                 )
-            elif l_end < l_start and self._level_has_edge():
+            elif l_end < l_start and self._levels_with_edge():
                 # The loop of SUB_PHOT_GEN over l is then empty. SUL/III gives 3p3_3d_1So the l values 2 and 0,
                 # but that level has no edge, so store_fit() below gives it no table.
                 log_detail(
@@ -2005,7 +1859,7 @@ class PhotFileReader:
                 self.store_fit(lambda lambda_angstrom: get_hydrogenic_nl_phixstable(lambda_angstrom, n, l_start, l_end))
             else:
                 nu_o = numbers[3]
-                zion = self.zion
+                zion = self.ion_stage
                 self.store_fit(
                     lambda lambda_angstrom: get_hydrogenic_nl_phixstable(
                         lambda_angstrom, n, l_start, l_end, nu_o=nu_o, zion=zion
@@ -2027,8 +1881,7 @@ class PhotFileReader:
             )
 
         def scaled_table(lambda_angstrom: float) -> np.ndarray:
-            get_table = get_kramers_phixstable if n > max_hyd_gaunt_n else get_hydrogenic_n_phixstable
-            phixstable = get_table(lambda_angstrom, n)
+            phixstable = get_hydrogenic_n_phixstable(lambda_angstrom, n)
             # scale the cross sections but not the energy grid
             phixstable[:, 1] *= scale
             return phixstable
@@ -2040,8 +1893,9 @@ def read_phixs_tables(atomic_number, ion_stage, dfenergy_levels: pl.DataFrame, a
     """Read one ion's CMFGEN photoionisation cross sections, downsampled onto the output grid.
 
     Returns the cross sections, and the target configurations with their fractions per level, both
-    indexed by zero-based level id. A level with no data keeps None in the target list. get_photoiontargetfractions() relies on the None to tell such a level apart
-    from a level whose targets all came out zero. The files give fit coefficients and not
+    indexed by zero-based level id. A level with no data keeps None in the target list.
+    get_photoiontargetfractions() relies on the None to tell such a level apart from a level whose
+    targets all came out zero. The files give fit coefficients and not
     tabulated cross sections for most levels. See phixs_type_labels for the fit types and the
     get_*_phixstable() functions that evaluate them.
     """
@@ -2055,15 +1909,10 @@ def read_phixs_tables(atomic_number, ion_stage, dfenergy_levels: pl.DataFrame, a
 
     photfilenames = ions_data[atomic_number, ion_stage].photfilenames
     # CMFGEN numbers the routes by the file suffix A, B, C (rdphot_gen_v2.f line 150), and the
-    # reader takes the first file of the list as route 1. Not an assert: an entry out of order
-    # gives every level of two files a wrong edge, and the list is written by hand.
+    # reader takes the first file of the list as route 1
     if list(photfilenames) != sorted(photfilenames, key=str.casefold):
         msg = f"The photoionisation files of Z={atomic_number} ion_stage {ion_stage} are not in route order: {photfilenames}"
         raise ValueError(msg)
-    if not photfilenames:
-        # an empty array and not zeros: read_ion_data() then applies the hydrogenic estimate
-        log_comment(flog, ("phixsdata",), "CMFGEN has no photoionisation file for this ion.")
-        return PhixsData(np.empty((0, args.nphixspoints)), targetconfigs=[None] * levelcount)
     log_source(flog, ("phixsdata",), "the cross sections", description)
 
     # the type 2, 3 and 8 fits interpolate the hydrogenic tables
@@ -2073,19 +1922,9 @@ def read_phixs_tables(atomic_number, ion_stage, dfenergy_levels: pl.DataFrame, a
     levelnames: list[str] = dfenergy_levels["levelname"].to_list()
     lambdaangstroms: list[float] = dfenergy_levels["lambdaangstrom"].to_list()
 
-    # first level index of each name, with and without the [J] suffix. The reader matches tables to
-    # levels by name, and a rescan of the level list per table would be O(levels x tables).
-    firstlevelindex_of_levelname: dict[str, int] = {}
-    firstlevelindex_of_levelnamenoJ: dict[str, int] = {}
-    for levelindex, levelname in enumerate(levelnames):
-        firstlevelindex_of_levelname.setdefault(levelname, levelindex)
-        firstlevelindex_of_levelnamenoJ.setdefault(levelname.split("[")[0], levelindex)
-
     # zero rows stay for the levels that get no table. Their target entry stays None, which marks
     # them as levels with no photoionisation data.
     photoionization_crosssections = np.zeros((levelcount, args.nphixspoints))
-    # None means "no photoionisation data for this level". get_photoiontargetfractions() relies
-    # on that, so do not initialise this to empty lists.
     photoionization_targetconfig_fractions: list[list[tuple[str, float]] | None] = [None] * levelcount
 
     # The last point that the downsample reads. In classic mode, the last value is the average up
@@ -2097,16 +1936,11 @@ def read_phixs_tables(atomic_number, ion_stage, dfenergy_levels: pl.DataFrame, a
         atomic_number,
         ion_stage,
         len(photfilenames),
+        levelnames,
         lambdaangstroms,
-        firstlevelindex_of_levelname,
-        firstlevelindex_of_levelnamenoJ,
         flog,
-        levelnames=levelnames,
         fit_grid_end=fit_grid_end,
     )
-    # the sum of the reduced tables of the routes of each level, and the fraction of each target
-    reduced_phixs_dict: dict[str, np.ndarray] = {}
-    phixs_targetconfigfractions_of_levelname: dict[str, list[tuple[str, float]]] = {}
     num_levelnames_with_zero_crosssection = 0
 
     for filenum, photfilename in enumerate(photfilenames):
@@ -2142,9 +1976,6 @@ def read_phixs_tables(atomic_number, ion_stage, dfenergy_levels: pl.DataFrame, a
             for (lowerlevelname, levelindex), table in reader.leveltables[filenum].items()
         }
         for lowerlevelname, tablein in reader.phixstables[filenum].items():
-            if len(tablein) == 0 or tablein[0][0] == 0.0:
-                # such a table has no threshold, and its route is closed
-                continue
             if lowerlevelname not in names_by_level:
                 tables[lowerlevelname] = tablein
                 continue
@@ -2166,14 +1997,19 @@ def read_phixs_tables(atomic_number, ion_stage, dfenergy_levels: pl.DataFrame, a
             else:
                 routes_of_edge[key].append((filenum, reduced_phixstable))
 
-    def combine_routes(
-        label: str, routes: list[tuple[int, np.ndarray]]
-    ) -> tuple[np.ndarray, list[tuple[str, float]]] | None:
-        """Combine the routes of one level or one name, and log them. Give None for a table that is zero everywhere."""
+    # with no J splitting, a table is for every level that shares the configuration
+    levelindices_of_matchname: defaultdict[str, list[int]] = defaultdict(list)
+    for levelindex, levelname in enumerate(levelnames):
+        levelindices_of_matchname[levelname if reader.j_splitting_on else levelname.split("[")[0]].append(levelindex)
+
+    def assign_combined_routes(label: str, routes: list[tuple[int, np.ndarray]], levelindices: list[int]) -> None:
+        """Combine the routes of one level or one name, log them, and give the result to the levels."""
+        nonlocal num_levelnames_with_zero_crosssection
         combined = combine_phixs_routes([(reader.phixstargets[filenum], reduced) for filenum, reduced in routes])
         if not combined.fractions:
             log_and_print(flog, f"WARNING: every cross section point of {label} is zero, so its levels get no table.")
-            return None
+            num_levelnames_with_zero_crosssection += 1
+            return
         factors = [(reader.phixstargets[filenum], float(reduced.sum())) for filenum, reduced in routes if reduced.any()]
         if len(factors) > 1:
             factortext = ", ".join(f"{target}: {factor:.4e} Mb" for target, factor in factors)
@@ -2194,7 +2030,11 @@ def read_phixs_tables(atomic_number, ion_stage, dfenergy_levels: pl.DataFrame, a
                     f"The output drops the target {target} of {label}. Its sum is at most"
                     f" {PHIXS_TARGET_FRACTION_CUT:.0%} of the total. Another target has a larger sum.",
                 )
-        return combined.table, combined.fractions
+        # The threshold stays NaN. phixs_thresholds_ev() in output.py gives the edge to the first target
+        # from the ionisation energy and the level energies.
+        for levelindex in levelindices:
+            photoionization_crosssections[levelindex] = combined.table
+            photoionization_targetconfig_fractions[levelindex] = combined.fractions
 
     # Every ion with more than one photoionisation file has one file per final state of the upper
     # ion. A level is usually present in all of them, so a second table for a level is the normal
@@ -2202,26 +2042,14 @@ def read_phixs_tables(atomic_number, ion_stage, dfenergy_levels: pl.DataFrame, a
     # gives no output table, whatever its raw table holds. A type 8 fit does that when its offset
     # edge nu_edge + nu_o lies above the grid that reduce_phixs_tables() samples.
     for lowerlevelname, routes in routes_of_levelname.items():
-        result = combine_routes(lowerlevelname, routes)
-        if result is None:
-            num_levelnames_with_zero_crosssection += 1
-            continue
-        reduced_phixs_dict[lowerlevelname], phixs_targetconfigfractions_of_levelname[lowerlevelname] = result
+        assign_combined_routes(lowerlevelname, routes, levelindices_of_matchname[lowerlevelname])
 
-    reduced_phixs_of_levelid: dict[int, tuple[np.ndarray, list[tuple[str, float]]]] = {}
     for lowerlevelname in sorted(names_by_level):
         for levelindex in reader.levelindices_of_levelnamenoJ[lowerlevelname]:
             routes = routes_of_edge.get((lowerlevelname, lambdaangstroms[levelindex]))
-            if routes is None:
-                continue
-            result = combine_routes(levelnames[levelindex], routes)
-            if result is None:
-                num_levelnames_with_zero_crosssection += 1
-            else:
-                reduced_phixs_of_levelid[levelindex] = result
+            if routes is not None:
+                assign_combined_routes(levelnames[levelindex], routes, [levelindex])
 
-    # one summary for the ion, not one per photoionisation file. The counts below accumulate
-    # over every file, so a log inside that loop repeated them with partial totals.
     for crosssectiontype in sorted(reader.phixs_type_levels.keys()):
         # .get(): the branch below fires for exactly the types that this parser does not handle.
         # Those are the types least likely to have a label, so an index lookup would fail in the
@@ -2250,12 +2078,6 @@ def read_phixs_tables(atomic_number, ion_stage, dfenergy_levels: pl.DataFrame, a
             " energy grid. The levels of those tables get no photoionisation.",
         )
 
-    # map the non-J-split cross sections onto J-split levels. A table matches every level that
-    # shares the configuration, so index the level list by match name once and do not rescan it.
-    levelindices_of_matchname: defaultdict[str, list[int]] = defaultdict(list)
-    for levelindex, levelname in enumerate(levelnames):
-        levelindices_of_matchname[levelname if reader.j_splitting_on else levelname.split("[")[0]].append(levelindex)
-
     # CMFGEN stops for a level of its model atom with no block (rdphot_gen_v2.f, lines 732-737)
     names_in_files = set().union(*reader.phixs_type_levels.values())
     levelnames_with_no_block = [
@@ -2272,25 +2094,6 @@ def read_phixs_tables(atomic_number, ion_stage, dfenergy_levels: pl.DataFrame, a
             f"WARNING: {count_text(count, 'level')} {'has' if count == 1 else 'have'} no block in a photoionisation"
             f" file, so {'it gets' if count == 1 else 'they get'} no table. The first is {levelnames_with_no_block[0]}.",
         )
-
-    for lowerlevelname_a, phixstable in reduced_phixs_dict.items():
-        for levelindex in levelindices_of_matchname[lowerlevelname_a]:
-            photoionization_crosssections[levelindex] = phixstable
-            # .get() and not __getitem__, because the dict is a defaultdict: __getitem__ would
-            # add an entry for a name that the loop above did not reach. Every name of
-            # reduced_phixs_dict has an entry, so the value is a list here. None stays the mark
-            # of a level with no photoionisation data at all.
-            photoionization_targetconfig_fractions[levelindex] = phixs_targetconfigfractions_of_levelname.get(
-                lowerlevelname_a
-            )
-            # The threshold stays NaN. fill_missing_phixs_thresholds() in output.py gives the edge to
-            # the first target from the ionisation energy and the level energies, as the file comment
-            # says. Lam(A) gave the edge to the ground level of the upper ion, and for a level above
-            # the limit its distance above the limit.
-
-    for levelindex, (phixstable, fractions) in reduced_phixs_of_levelid.items():
-        photoionization_crosssections[levelindex] = phixstable
-        photoionization_targetconfig_fractions[levelindex] = fractions
 
     # The zero-filled array is not empty, so read_ion_data() gives no hydrogenic estimate. The
     # phixsdata comments above go nowhere, because phixsdata_v2.txt gets no block for this ion.
@@ -2317,10 +2120,10 @@ def read_phixs_tables(atomic_number, ion_stage, dfenergy_levels: pl.DataFrame, a
     )
 
 
-def get_seaton_phixstable(lambda_angstrom, sigmat, beta, s, nu_o=None, *, grid_end: float = 0.0):
+def get_seaton_phixstable(lambda_angstrom, sigmat, beta, s, nu_o=0.0, *, grid_end: float = 0.0):
     """Evaluate a Seaton formula fit (CMFGEN cross section type 1, or type 7 with nu_o).
 
-    Returns (energy in Rydberg, cross section in Megabarns) pairs. With nu_o the edge has an
+    Returns (energy in Rydberg, cross section in Megabarns) pairs. With nu_o above zero, the edge has an
     offset, so the cross section is zero below the offset edge. The table then has two rows at
     that edge, which give the step from zero to sigmat.
     """
@@ -2328,55 +2131,41 @@ def get_seaton_phixstable(lambda_angstrom, sigmat, beta, s, nu_o=None, *, grid_e
 
     energy_div_threshold = fit_energy_grid(grid_end)
 
-    if nu_o is None:
-        threshold_div_energy = energy_div_threshold**-1
-        crosssection = sigmat * (beta + (1 - beta) * threshold_div_energy) * (threshold_div_energy**s)
-    else:
-        # type 7
-        # CMFGEN adds the offset to the ionisation edge and not to the frequency (sub_phot_gen.f,
-        # bug fix of 7 Oct 2015)
+    # CMFGEN adds the offset to the ionisation edge and not to the frequency (sub_phot_gen.f,
+    # bug fix of 7 Oct 2015)
+    threshold_energy_ev = hc_in_ev_angstrom / lambda_angstrom
+    offset_threshold_div_energy = (energy_div_threshold**-1) * (
+        1 + (nu_o * 1e15 * h_in_ev_seconds) / threshold_energy_ev
+    )
 
-        threshold_energy_ev = hc_in_ev_angstrom / lambda_angstrom
-        offset_threshold_div_energy = (energy_div_threshold**-1) * (
-            1 + (nu_o * 1e15 * h_in_ev_seconds) / threshold_energy_ev
-        )
+    # CMFGEN gives the fit at the offset edge itself (IF(RU .LE. 1.0D0))
+    crosssection = np.where(
+        offset_threshold_div_energy <= 1.0,
+        sigmat * (beta + (1 - beta) * offset_threshold_div_energy) * offset_threshold_div_energy**s,
+        0.0,
+    )
 
-        # the cross section is zero below the offset edge, and CMFGEN gives the fit at the edge
-        # itself (IF(RU .LE. 1.0D0)). np.where evaluates both arms, which is safe here: the ratio
-        # is positive everywhere, so the arm that np.where discards raises no domain error.
-        crosssection = np.where(
-            offset_threshold_div_energy <= 1.0,
-            sigmat * (beta + (1 - beta) * offset_threshold_div_energy) * offset_threshold_div_energy**s,
-            0.0,
-        )
-
-        # The offset edge falls between two points of the grid. Two rows at the edge give the step
-        # of CMFGEN (zero below, sigmat at the edge). Without them the downsample joins the zero
-        # point and the first open point with a ramp.
-        phixstable = np.column_stack([energy_div_threshold * thresholdenergyryd, crosssection])
-        # the count of the grid points below the edge. The ratio decreases along the grid.
-        firstopen = int(np.count_nonzero(offset_threshold_div_energy > 1.0))
-        if 0 < firstopen < len(phixstable):
-            # the limits keep the energy column in order if the rounding puts the edge past a grid point
-            edge_ryd = float(
-                np.clip(
-                    (threshold_energy_ev + nu_o * 1e15 * h_in_ev_seconds) / ryd_to_ev,
-                    phixstable[firstopen - 1, 0],
-                    phixstable[firstopen, 0],
-                )
+    # Two rows at the edge give the step of CMFGEN (zero below, sigmat at the edge). Without them, the
+    # downsample joins the zero point and the first open point with a ramp.
+    phixstable = np.column_stack([energy_div_threshold * thresholdenergyryd, crosssection])
+    # the count of the grid points below the edge. The ratio decreases along the grid.
+    firstopen = int(np.count_nonzero(offset_threshold_div_energy > 1.0))
+    if 0 < firstopen < len(phixstable):
+        # the limits keep the energy column in order if the rounding puts the edge past a grid point
+        edge_ryd = float(
+            np.clip(
+                (threshold_energy_ev + nu_o * 1e15 * h_in_ev_seconds) / ryd_to_ev,
+                phixstable[firstopen - 1, 0],
+                phixstable[firstopen, 0],
             )
-            return np.insert(phixstable, firstopen, [[edge_ryd, 0.0], [edge_ryd, sigmat]], axis=0)
-        return phixstable
+        )
+        return np.insert(phixstable, firstopen, [[edge_ryd, 0.0], [edge_ryd, sigmat]], axis=0)
+    return phixstable
 
-    return np.column_stack([energy_div_threshold * thresholdenergyryd, crosssection])
 
-
-# Each interval of the U grid of a CMFGEN hydrogenic table becomes this count of intervals of equal
-# ratio. The points of the CMFGEN tables are 10% apart. The downsample joins the points of a table
-# with straight lines, and CMFGEN interpolates in log10(U) (sub_phot_gen.f). In the middle of a
-# table interval, such a line is 1.4% above a cross section near nu^-3. With 10 intervals for each
-# table interval, the line is 1.4e-4 above it. A steeper table has a larger difference. The
-# largest is 1.2%, far above the threshold of (n, l) = (30, 29), where the table falls as nu^-32.
+# The points of the CMFGEN hydrogenic tables are 10% apart, and the downsample joins them with straight
+# lines. With 10 intervals of equal ratio for each table interval, the error of such a line decreases
+# from 1.4% to 1.4e-4 for a cross section near nu^-3.
 hydrogenic_subintervals_per_interval = 10
 
 
@@ -2387,7 +2176,6 @@ def interpolate_on_refined_grid(table_values: np.ndarray, *, log_values: bool) -
     log_values, the function interpolates log10 of the values, and the table points keep their exact values.
     """
     table_point_count = len(table_values)
-    # the table index of each point of the refined grid. A point between two table points has a fraction
     table_indices = np.linspace(
         0.0, table_point_count - 1, (table_point_count - 1) * hydrogenic_subintervals_per_interval + 1
     )
@@ -2411,9 +2199,6 @@ def get_hydrogenic_sigma_summed_over_l(n: int, l_start: int, l_end: int) -> np.n
 
     CMFGEN interpolates log10(sigma(n, l)) of each l linearly in log10(U), and then adds the l
     values (sub_phot_gen.f). The function does the same for the points between two table points.
-
-    Depends only on the quantum numbers, not on the level, so cache it: the callers below run
-    once per level per ion.
     """
     sigma_of_each_l = []
     for l in range(l_start, l_end + 1):
@@ -2439,9 +2224,6 @@ def get_hydrogenic_nl_phixstable(lambda_angstrom, n, l_start, l_end, nu_o=None, 
 
     See SUB_PHOT_GEN in CMFGEN's newsubs/sub_phot_gen.f.
     """
-    if l_start < 0 or l_end > n - 1:
-        msg = f"The l range {l_start} to {l_end} of a hydrogenic cross section is not in 0 to {n - 1} for n = {n}"
-        raise ValueError(msg)
     energygrid = hyd_phixs_energygrid_ryd[n, l_start]
 
     thresholdenergyev = hc_in_ev_angstrom / lambda_angstrom
@@ -2455,10 +2237,8 @@ def get_hydrogenic_nl_phixstable(lambda_angstrom, n, l_start, l_end, nu_o=None, 
 
     l_degeneracy = (l_end - l_start + 1) * (l_end + l_start + 1)  # == sum of (2l + 1) from l_start to l_end
 
-    # the position and the two rows of the step at the offset edge of type 8
     steprows: tuple[int, list[list[float]]] | None = None
     if nu_o is None:
-        # type 2: the output energies are the points of the refined U grid
         # 1 / thresholdenergyryd / n**2 is CMFGEN's (NEF / (n * ZION))**2
         scale_factor = 1 / thresholdenergyryd / (n**2) / l_degeneracy
         arr_sigma = arr_sigma_summed_over_l * scale_factor
@@ -2472,10 +2252,8 @@ def get_hydrogenic_nl_phixstable(lambda_angstrom, n, l_start, l_end, nu_o=None, 
         # energy / (E_o + E_threshold), i.e. U measured from the offset edge and not from the true edge
         u_offset = thresholdenergyev * u_refined / (e_o_ev + thresholdenergyev)
 
-        # CMFGEN interpolates log10(cross section) of each l linearly in log10(U), and then adds the
-        # l values. The points of the refined grid hold those sums. Between two such points, the code
-        # interpolates log10 of the sum, which differs from the CMFGEN value by less than 1e-5.
-        # u_offset <= u_refined for e_o_ev >= 0, so the interpolation never extrapolates past the table end.
+        # The interpolation of log10 of the sum differs from the CMFGEN value by less than 1e-5.
+        # u_offset <= u_refined, so np.interp() never clamps at the end of the table.
         with np.errstate(divide="ignore"):
             log_sigma = np.log10(arr_sigma_summed_over_l)
         arr_sigma = 10 ** np.interp(np.log10(u_offset), np.log10(u_refined), log_sigma) * scale_factor
@@ -2483,9 +2261,8 @@ def get_hydrogenic_nl_phixstable(lambda_angstrom, n, l_start, l_end, nu_o=None, 
         # the cross section is zero below the offset edge
         arr_sigma[u_offset < 1.0] = 0.0
 
-        # The offset edge falls between two points of the U grid. Two rows at the edge give the step
-        # of CMFGEN (zero below, the value at U = 1 above). Without them the downsample joins the
-        # zero point and the full point with a ramp over one step.
+        # Two rows at the offset edge give the step of CMFGEN: zero below, the value at U = 1 above.
+        # Without them, the downsample joins the zero point and the first open point with a ramp.
         firstopen = int(np.searchsorted(u_offset, 1.0, side="left"))
         if 0 < firstopen < len(u_offset):
             edge_ryd = (e_o_ev + thresholdenergyev) / ryd_to_ev
@@ -2514,11 +2291,9 @@ def get_hydrogenic_n_phixstable(lambda_angstrom, n):
     file only.
     """
     read_hyd_phixsdata()
-    if n < 1 or n > max_hyd_gaunt_n:
-        # a bare KeyError on the module dict would name neither the table nor its range
-        msg = f"The hydrogenic tables cover n = 1 to {max_hyd_gaunt_n}, not n = {n}"
-        raise ValueError(msg)
-    energygrid = np.asarray(hyd_gaunt_energygrid_ryd[n])
+    # CMFGEN uses a Gaunt factor of 1 (Kramers) for n above the end of the Gaunt tables (sub_phot_gen.f).
+    # The grid is then the ratio grid of the largest n of the tables.
+    energygrid = np.asarray(hyd_gaunt_energygrid_ryd[min(n, max_hyd_gaunt_n)])
 
     thresholdenergyev = hc_in_ev_angstrom / lambda_angstrom
     thresholdenergyryd = thresholdenergyev / ryd_to_ev
@@ -2528,25 +2303,12 @@ def get_hydrogenic_n_phixstable(lambda_angstrom, n):
     # CMFGEN interpolates the Gaunt factor linearly in log10(U), and the factor U^-3 is exact
     # (sub_phot_gen.f). The points between two table points get the same values.
     energydivthreshold = refined_u_grid(energygrid / energygrid[0])
-    gauntfactor = interpolate_on_refined_grid(np.asarray(hyd_gaunt_factor[n]), log_values=False)
+    gauntfactor = (
+        interpolate_on_refined_grid(np.asarray(hyd_gaunt_factor[n]), log_values=False) if n <= max_hyd_gaunt_n else 1.0
+    )
 
     crosssection = scale_factor * gauntfactor / energydivthreshold**3
 
-    return np.column_stack([energydivthreshold * thresholdenergyryd, crosssection])
-
-
-def get_kramers_phixstable(lambda_angstrom, n):
-    """Evaluate the Kramers cross section of a whole shell with a Gaunt factor of 1.
-
-    CMFGEN does this for a type 3 table with n above 30 (sub_phot_gen.f), where the Gaunt tables
-    end. The energy grid is the ratio grid of the largest n of the tables. Returns (energy in
-    Rydberg, cross section in Megabarns) pairs.
-    """
-    read_hyd_phixsdata()
-    energygrid = np.asarray(hyd_gaunt_energygrid_ryd[max_hyd_gaunt_n])
-    thresholdenergyryd = hc_in_ev_angstrom / lambda_angstrom / ryd_to_ev
-    energydivthreshold = refined_u_grid(energygrid / energygrid[0])
-    crosssection = 7.91 / thresholdenergyryd / n / energydivthreshold**3
     return np.column_stack([energydivthreshold * thresholdenergyryd, crosssection])
 
 
@@ -2707,8 +2469,7 @@ def split_coldata_row(row: list[str]) -> tuple[str, str, list[str]]:
     return namefrom, nameto, row[firstvalue:]
 
 
-tens_digit_regex = re.compile(r"[1-9]")
-value_below_ten_regex = re.compile(r"[0-9]\.[0-9]+")
+split_tens_digit_regex = re.compile(r"(?<!\S)([1-9]) (?=[0-9]\.[0-9]+(?!\S))")
 
 
 def join_split_tens_digits(values: list[str]) -> list[str]:
@@ -2719,20 +2480,7 @@ def join_split_tens_digits(values: list[str]) -> list[str]:
     point, before a token of the form d.ddd is the tens digit of that token. The join is a
     join of text, so the digits of the file do not change. Each other token stays as it is.
     """
-    joined: list[str] = []
-    index = 0
-    while index < len(values):
-        if (
-            index + 1 < len(values)
-            and tens_digit_regex.fullmatch(values[index])
-            and value_below_ten_regex.fullmatch(values[index + 1])
-        ):
-            joined.append(values[index] + values[index + 1])
-            index += 2
-        else:
-            joined.append(values[index])
-            index += 1
-    return joined
+    return split_tens_digit_regex.sub(r"\1", " ".join(values)).split()
 
 
 def coldata_filename(atomic_number: int, ion_stage: int) -> Path | None:
@@ -2767,10 +2515,6 @@ def collision_file_level_names(atomic_number: int, ion_stage: int) -> set[str]:
                 break
             if len(row) >= 2 and " ".join(row[1:]).startswith("!Number of transitions"):
                 number_expected_transitions = int(row[0])
-            if inside_table and re.match(r"^\*{5,}+", line.strip()):
-                break
-            if line.startswith(("dln_OMEGA_dlnT = T/OMEGA* dOMEGAdt for HE2", "Johnson values")):
-                break
             if line.lstrip().startswith(r"Transition\T"):
                 inside_table = True
                 continue
@@ -2859,9 +2603,6 @@ def read_coldata(atomic_number, ion_stage, dfenergy_levels: pl.DataFrame, args, 
     # the lines that name a term with more than one J level, so that the reader shares their value over the levels
     termnamed_lines = 0
     number_expected_transitions = -1
-    # the within-term pair loops below insert all of a name's pairs at its first mention, so
-    # later mentions of the name can skip both loops
-    names_expanded: set[str] = set()
     with xopen_check_extension(filename) as fcoldata:
         header_row: list[str] = []
         temperature_index = -1
@@ -2983,15 +2724,6 @@ def read_coldata(atomic_number, ion_stage, dfenergy_levels: pl.DataFrame, args, 
                 if splittensdigits and len(upsilonvalues) > num_expected_t_values:
                     joinedvalues = join_split_tens_digits(upsilonvalues)
                     if len(joinedvalues) != len(upsilonvalues):
-                        # not an assert: this validates an input file. A join that does not give the
-                        # count of the header shows that the tokens are not a tens digit and its number.
-                        if len(joinedvalues) != num_expected_t_values:
-                            msg = (
-                                f"The collision data file gives {len(upsilonvalues):d} tokens for {namefrom} ->"
-                                f" {nameto}. With each tens digit joined to its number, the row has"
-                                f" {len(joinedvalues):d} values, but the header declares {num_expected_t_values:d}."
-                            )
-                            raise ValueError(msg)
                         firstjoin = next(
                             index
                             for index, (value, token) in enumerate(zip(joinedvalues, upsilonvalues, strict=False))
@@ -3074,12 +2806,8 @@ def read_coldata(atomic_number, ion_stage, dfenergy_levels: pl.DataFrame, args, 
                 # add forbidden collisions between states within lower and upper terms if
                 # the upper and lower levels have no J specified
                 for name in (namefrom, nameto):
-                    if name not in names_expanded:
-                        for id1 in level_ids_of_level_name[name]:
-                            for id2 in level_ids_of_level_name[name]:
-                                if id1 < id2 and (id1, id2) not in upsilondict:
-                                    upsilondict[id1, id2] = -2.0
-                        names_expanded.add(name)
+                    for idpair in itertools.combinations(level_ids_of_level_name[name], 2):
+                        upsilondict.setdefault(idpair, -2.0)
 
                 # The reader shares a term-resolved collision strength over the J levels of both
                 # terms in proportion to their statistical weights:
@@ -3202,9 +2930,24 @@ def strip_name_separators(levelname: str) -> str:
     names '2s2p3Po' where O V has '2s_2p_3Po'. The underscore and the parentheses carry no other
     meaning in these names. A comparison with them removed still matches the shells and the term
     exactly. Over the whole CMFGEN corpus, no two level names of one ion become the same string.
-    get_photoiontargetfractions() rejects a name part that matches more than one level name.
     """
     return levelname.replace("_", "").replace("(", "").replace(")", "")
+
+
+def matching_level_ids(
+    targetname: str, namesnoj: Sequence[str], strippednames: Sequence[str]
+) -> tuple[list[int], bool]:
+    """Give the ids of the levels that match a target name, and whether they match only with no separators.
+
+    A '/' in the name separates two spellings of the target, e.g. '3d7_4Fe/3d7_a4Fe'.
+    """
+    parts = targetname.split("/")
+    levelids = [levelid for levelid, name in enumerate(namesnoj) if name in parts]
+    if levelids:
+        return levelids, False
+    strippedparts = [strip_name_separators(part) for part in parts]
+    levelids = [levelid for levelid, name in enumerate(strippednames) if name in strippedparts]
+    return levelids, bool(levelids)
 
 
 def get_photoiontargetfractions(
@@ -3222,9 +2965,6 @@ def get_photoiontargetfractions(
     name that matches no level, the comparison runs again with the separators removed. If that
     also fails, the target becomes the upper ion's ground state. A level with no cross section
     data (None) keeps an empty target list, and write_phixs_data() skips it.
-
-    In the second comparison, each part of the name must come to one level name of the upper ion.
-    A part that matches more than one name is ambiguous, and this function raises a ValueError.
     """
     targetlist: list[list[tuple[int, float]]] = [[] for _ in range(dfenergy_levels.height)]
     targetlist_of_targetconfig: dict[str, list[tuple[int, float]]] = {}
@@ -3247,52 +2987,31 @@ def get_photoiontargetfractions(
 
         for targetconfig, targetconfig_fraction in targetconfig_fractions:
             if targetconfig not in targetlist_of_targetconfig:
-                # sometimes the target has a slash, e.g. '3d7_4Fe/3d7_a4Fe'.
-                # Split on the slash and match all parts.
-                targetconfiglist = targetconfig.split("/")
-                upperionlevelids = [
-                    upperlevelid
-                    for upperlevelid, upperlevelnamenoj in enumerate(uppernamenoj_of_levelid)
-                    if upperlevelnamenoj in targetconfiglist
-                ]
-                if not upperionlevelids:
-                    # The two files do not always separate the parts of a name the same way.
-                    # Compare again with the separators removed before the ground state fallback.
-                    targetconfiglist_stripped = [strip_name_separators(part) for part in targetconfiglist]
-                    upperionlevelids = [
-                        upperlevelid
-                        for upperlevelid, strippedname in enumerate(strippednames_of_levelid)
-                        if strippedname in targetconfiglist_stripped
-                    ]
-                    if upperionlevelids:
-                        # The share by statistical weight is correct over the J levels of one
-                        # name, and over the names of a slash list. A part that matches two names
-                        # would split its fraction between two different levels. No ion of the
-                        # corpus has such a part, and this check keeps that true. Not an assert:
-                        # it guards written output and must survive -O.
-                        names_of_strippedname: defaultdict[str, set[str]] = defaultdict(set)
-                        for levelid in upperionlevelids:
-                            names_of_strippedname[strippednames_of_levelid[levelid]].add(
-                                uppernamenoj_of_levelid[levelid]
+                upperionlevelids, onlystripped = matching_level_ids(
+                    targetconfig, uppernamenoj_of_levelid, strippednames_of_levelid
+                )
+                if onlystripped:
+                    # A part that matches two names would split its fraction between two
+                    # different levels. No ion of the CMFGEN data has such a part.
+                    names_of_strippedname: defaultdict[str, set[str]] = defaultdict(set)
+                    for levelid in upperionlevelids:
+                        names_of_strippedname[strippednames_of_levelid[levelid]].add(uppernamenoj_of_levelid[levelid])
+                    for strippedpart, partnames in names_of_strippedname.items():
+                        if len(partnames) > 1:
+                            msg = (
+                                f"Photoionisation target part '{strippedpart}' of '{targetconfig}' matched"
+                                f" more than one level name of the upper ion: {sorted(partnames)}."
+                                " The match ignores the name separators. The part is ambiguous, so"
+                                " artisatomic cannot share the fraction."
                             )
-                        for strippedpart, partnames in names_of_strippedname.items():
-                            if len(partnames) > 1:
-                                msg = (
-                                    f"Photoionisation target part '{strippedpart}' of '{targetconfig}' matched"
-                                    f" more than one level name of the upper ion: {sorted(partnames)}."
-                                    " The match ignores the name separators. The part is ambiguous, so"
-                                    " artisatomic cannot share the fraction."
-                                )
-                                raise ValueError(msg)
-                        matchednames = sorted(
-                            {name for partnames in names_of_strippedname.values() for name in partnames}
-                        )
-                        # one time for each target name, so the comment block gets the line also
-                        separatorsmessage = (
-                            f"Photoionisation target '{targetconfig}' matched {matchednames} of the upper ion"
-                            " with the name separators removed"
-                        )
-                        log_comment(flog, ("phixsdata",), separatorsmessage)
+                            raise ValueError(msg)
+                    matchednames = sorted({name for partnames in names_of_strippedname.values() for name in partnames})
+                    # one time for each target name, so the comment block gets the line also
+                    separatorsmessage = (
+                        f"Photoionisation target '{targetconfig}' matched {matchednames} of the upper ion"
+                        " with the name separators removed"
+                    )
+                    log_comment(flog, ("phixsdata",), separatorsmessage)
                 if not upperionlevelids:
                     # This choice sets the upper_level of each table of this target. The loop comes
                     # here one time for each target name, so the comment block gets the line also.
@@ -3314,8 +3033,7 @@ def get_photoiontargetfractions(
             for upperlevelid, statweight_fraction in targetlist_of_targetconfig[targetconfig]:
                 fraction_of_upperlevelid[upperlevelid] += targetconfig_fraction * statweight_fraction
 
-        # the upper ion's ground state where no target matched at all
-        targetlist[lowerlevelid] = list(fraction_of_upperlevelid.items()) or [(0, 1.0)]
+        targetlist[lowerlevelid] = list(fraction_of_upperlevelid.items())
 
     return targetlist
 
@@ -3356,16 +3074,11 @@ def read_hyd_table_file(
             values: list[float] = []
             for valueline in fhyd:
                 values += [float(x) for x in valueline.split()]
-                if len(values) == num_points:
+                if len(values) >= num_points:
                     break
-                if len(values) > num_points:
-                    msg = f"too many data points for {key}: the table declares {num_points} but has {len(values)}"
-                    raise ValueError(msg)
 
             if len(values) != num_points:
-                msg = (
-                    f"{filename} ends inside the table {key}: the table declares {num_points} values, not {len(values)}"
-                )
+                msg = f"The table {key} of {filename} declares {num_points} values, not {len(values)}"
                 raise ValueError(msg)
 
             tables.append((tuple(key), values))

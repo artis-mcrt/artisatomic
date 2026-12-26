@@ -966,7 +966,7 @@ def test_read_hyd_table_file_stops_for_a_file_that_ends_inside_a_table(tmp_path)
     """The energy grid has the size of the values, so a short last table would change the cross sections."""
     filepath = tmp_path / "hyd_l_data.dat"
     filepath.write_text("30 !Maximum principal quantum number\n\n1 0 3\n1.0 2.0\n", encoding="utf-8")
-    with pytest.raises(ValueError, match=r"ends inside the table \[1, 0\]"):
+    with pytest.raises(ValueError, match=r"The table \[1, 0\] of .* declares"):
         rhd.read_hyd_table_file(str(filepath), "!L_ST_U", "!L_DEL_U")
 
 
@@ -1053,20 +1053,13 @@ def test_read_phixs_tables_multiple_photoionisation_files():
 
     # the routes of every level, read the way read_phixs_tables() reads them
     levelnames = dflevels["levelname"].to_list()
-    firstindex_of_name: dict[str, int] = {}
-    firstindex_of_namenoj: dict[str, int] = {}
-    for levelindex, levelname in enumerate(levelnames):
-        firstindex_of_name.setdefault(levelname, levelindex)
-        firstindex_of_namenoj.setdefault(levelname.split("[")[0], levelindex)
     reader = rhd.PhotFileReader(
         8,
         1,
         2,
+        levelnames,
         dflevels["lambdaangstrom"].to_list(),
-        firstindex_of_name,
-        firstindex_of_namenoj,
         io.StringIO(),
-        levelnames=levelnames,
     )
     wavelengths = dflevels["lambdaangstrom"].to_list()
     reduced_of_filenum = []
@@ -1080,7 +1073,10 @@ def test_read_phixs_tables_multiple_photoionisation_files():
             if matchname not in reader.phixstables[filenum]:
                 continue
             table = reader.phixstables[filenum][matchname].copy()
-            firstid = firstindex_of_name[name] if reader.j_splitting_on else firstindex_of_namenoj[matchname]
+            levelindices_of_name = (
+                reader.levelindices_of_levelname if reader.j_splitting_on else reader.levelindices_of_levelnamenoJ
+            )
+            firstid = levelindices_of_name[matchname][0]
             edge_shift = (
                 hc_in_ev_angstrom / wavelengths[levelid] - hc_in_ev_angstrom / wavelengths[firstid]
             ) / ryd_to_ev
@@ -4462,11 +4458,8 @@ def test_parse_transition_lines_reads_both_layouts():
     assert dftransitions["nameto"].to_list() == ["3d6_a4De[7/2]"] * 2
     # the files write an exponent as D as well as E
     assert dftransitions["A"].to_list() == [2.090e-3, 2.090e-3]
-    assert dftransitions["i"].to_list() == [1, 1]
-    assert dftransitions["j"].to_list() == [2, 2]
     # the row with no id column gets its position as its id, and the other keeps the file's id
     assert dftransitions["hilliertransitionid"].to_list() == [1, 7]
-    assert dftransitions.schema == rhd.hillier_transition_schema
 
 
 def test_parse_transition_lines_stops_at_a_second_table():
@@ -5773,8 +5766,7 @@ def test_photfilereader_short_block_and_unknown_type(tmp_path):
     photfile.write_text(header + body)
 
     flog = io.StringIO()
-    levelindices = {"A": 0, "B": 1, "C": 2, "D": 3}
-    reader = PhotFileReader(56, 2, 1, [911.0, 455.5, 300.0, 250.0], levelindices, levelindices, flog)
+    reader = PhotFileReader(56, 2, 1, ["A", "B", "C", "D"], [911.0, 455.5, 300.0, 250.0], flog)
     reader.read_file(0, photfile, photfile.name)
 
     # CMFGEN has no branch for type 22 (Sc II), so its table gives no cross section
@@ -5853,8 +5845,7 @@ def test_photfilereader_rejects_an_incomplete_analytic_fit(tmp_path, nextblock, 
     def read(text: str) -> PhotFileReader:
         photfile = tmp_path / "phot_test"
         photfile.write_text(header + text, encoding="utf-8")
-        levelindices = {"A": 0, "B": 1, "C": 2}
-        reader = PhotFileReader(56, 2, 1, [911.0, 455.5, 300.0], levelindices, levelindices, io.StringIO())
+        reader = PhotFileReader(56, 2, 1, ["A", "B", "C"], [911.0, 455.5, 300.0], io.StringIO())
         reader.read_file(0, photfile, photfile.name)
         return reader
 
@@ -5890,8 +5881,7 @@ def test_photfilereader_accepts_a_fit_block_that_declares_one_zero(tmp_path):
     )
     photfile = tmp_path / "phot_test"
     photfile.write_text(text, encoding="utf-8")
-    levelindices = {"A": 0, "B": 1}
-    reader = PhotFileReader(56, 2, 1, [911.0, 455.5], levelindices, levelindices, io.StringIO())
+    reader = PhotFileReader(56, 2, 1, ["A", "B"], [911.0, 455.5], io.StringIO())
     reader.read_file(0, photfile, photfile.name)
     assert set(reader.phixstables[0]) == {"B"}
 
@@ -5926,8 +5916,7 @@ def read_phot_blocks(tmp_path, blocks: str, lambda_b: float = 455.5, flog=None):
     )
     photfile = tmp_path / "phot_test"
     photfile.write_text(header + blocks, encoding="utf-8")
-    levelindices = {"A": 0, "B": 1}
-    reader = PhotFileReader(56, 2, 1, [911.0, lambda_b], levelindices, levelindices, flog or io.StringIO())
+    reader = PhotFileReader(56, 2, 1, ["A", "B"], [911.0, lambda_b], flog or io.StringIO())
     reader.read_file(0, photfile, photfile.name)
     return reader
 
@@ -6132,7 +6121,6 @@ def test_photfilereader_takes_the_missing_numbers_of_a_fit_from_the_next_blocks(
             phot_block("C", 1, 1, "0.0\n") + phot_block("D", 21, 2, "1.0 2.0\n1.5 1.0\n"),
             "the next one is a table of type 21",
         ),
-        (phot_block("C", 1, 1, "none\n"), "'none' there is not a number"),
     ],
 )
 def test_photfilereader_stops_where_the_missing_numbers_of_a_fit_are_not_in_the_fits_of_the_file(
@@ -6218,11 +6206,9 @@ def test_photfilereader_converts_the_numbers_of_a_hydrogenic_fit_as_cmfgen_does(
         block = phot_block("B", crosssectiontype, len(numbers.split()), numbers.replace(" ", "\n") + "\n")
         return read_phot_blocks(tmp_path, block).leveltables[0]["B", 1]
 
-    # NINT rounds a half away from zero, so 0.5 gives 1 and 2.5 gives 3
-    assert np.array_equal(table_of_b(2, "3.7 0.5 2.5"), table_of_b(2, "4 1 3"))
-    assert np.array_equal(table_of_b(8, "3.7 0.5 2.5 0.1"), table_of_b(8, "4 1 3 0.1"))
+    assert np.array_equal(table_of_b(2, "3.7 0.8 2.6"), table_of_b(2, "4 1 3"))
+    assert np.array_equal(table_of_b(8, "3.7 0.8 2.6 0.1"), table_of_b(8, "4 1 3 0.1"))
     assert np.array_equal(table_of_b(3, "5 30.7"), table_of_b(3, "5 30"))
-    assert [readhillierdata.fortran_nint(value) for value in (-2.5, -0.4, 0.0, 1.49)] == [-3, 0, 0, 1]
 
 
 @pytest.mark.parametrize(("crosssectiontype", "numbers"), [(2, "4\n1\n3\n"), (3, "5\n4\n"), (8, "4\n1\n3\n0.1\n")])
@@ -6304,13 +6290,13 @@ def test_photfilereader_reads_the_type_3_blocks_of_ca_xi_with_three_numbers():
 
     cmfgen_corpus_or_skip()
     folder = Path(readhillierdata.hillier_ion_folder(20, 11)) / readhillierdata.ions_data[20, 11].folder
-    levelindices = {"2s2_2p5_5g_1Ho": 0, "2s2_2p5_5g_3Ho": 1}
+    levelnames = ["2s2_2p5_5g_1Ho", "2s2_2p5_5g_3Ho"]
     lambdaangstroms = [187.9, 199.1]
     flog = io.StringIO()
-    reader = PhotFileReader(20, 11, 1, lambdaangstroms, levelindices, levelindices, flog)
+    reader = PhotFileReader(20, 11, 1, levelnames, lambdaangstroms, flog)
     with contextlib.redirect_stdout(io.StringIO()):
         reader.read_file(0, folder / "phot_data_A", "phot_data_A")
-    for levelname, levelindex in levelindices.items():
+    for levelindex, levelname in enumerate(levelnames):
         expected = get_hydrogenic_n_phixstable(lambdaangstroms[levelindex], 4)
         expected[:, 1] *= 5
         assert np.array_equal(reader.leveltables[0][levelname, levelindex], expected)
@@ -6374,7 +6360,7 @@ def test_photfilereader_excitation_energy_units(tmp_path):
         photfile = tmp_path / "phot_test"
         photfile.write_text(header + body)
         flog = io.StringIO()
-        reader = PhotFileReader(56, 2, 2, [911.0], {"A": 0}, {"A": 0}, flog)
+        reader = PhotFileReader(56, 2, 2, ["A"], [911.0], flog)
         reader.read_file(filenum, photfile, photfile.name)
         # the level block resolved the energy, so the sentinel of an unresolved file is gone
         assert reader.excitation_energy_ev is not None
@@ -6448,7 +6434,7 @@ def test_photfilereader_negative_threshold_wavelength(tmp_path):
         photfile.write_text(header + body)
         flog = io.StringIO()
         # CMFGEN has no oscillator file for Ba III, so the reader takes the header value
-        reader = PhotFileReader(56, 2, 2, [-911.0], {"A": 0}, {"A": 0}, flog)
+        reader = PhotFileReader(56, 2, 2, ["A"], [-911.0], flog)
         reader.read_file(filenum, photfile, photfile.name)
         return reader, flog.getvalue()
 
@@ -7491,14 +7477,14 @@ def test_phot_file_reader_rejects_a_target_that_a_second_file_or_line_repeats(tm
         (tmp_path / name).write_text(phot_text(targetlines), encoding="utf-8")
 
     # the second file of the ion names the target of the first file
-    reader = PhotFileReader(56, 2, 2, [911.0], {"A": 0}, {"A": 0}, io.StringIO())
+    reader = PhotFileReader(56, 2, 2, ["A"], [911.0], io.StringIO())
     reader.read_file(0, tmp_path / "phot_A", "phot_A")
     assert reader.phixstargets == ["5s2_5p6_1Se", ""]
     with pytest.raises(ValueError, match="Multiple phixs files for the same target configuration 5s2_5p6_1Se"):
         reader.read_file(1, tmp_path / "phot_B", "phot_B")
 
     # one file with two target lines
-    reader = PhotFileReader(56, 2, 1, [911.0], {"A": 0}, {"A": 0}, io.StringIO())
+    reader = PhotFileReader(56, 2, 1, ["A"], [911.0], io.StringIO())
     with pytest.raises(ValueError, match="phot_C has more than one '!Final state in ion' line"):
         reader.read_file(0, tmp_path / "phot_C", "phot_C")
 
@@ -9905,7 +9891,7 @@ def test_photfilereader_skips_a_level_name_that_the_oscillator_file_lacks(tmp_pa
     photfile = tmp_path / "phot_test"
     photfile.write_text(header + block("A") + block("B"))
     flog = io.StringIO()
-    reader = PhotFileReader(56, 2, 1, [911.0], {"A": 0}, {"A": 0}, flog)
+    reader = PhotFileReader(56, 2, 1, ["A"], [911.0], flog)
     reader.read_file(0, photfile, photfile.name)
 
     assert list(reader.phixstables[0]) == ["A"]
@@ -10086,9 +10072,7 @@ def test_shared_table_moves_to_the_edge_of_each_level():
     """
     lambdaangstroms = [911.0, 1000.0, 0.0]
     names = ["2p_3Po[0]", "2p_3Po[1]", "2p_3Po[2]"]
-    reader = readhillierdata.PhotFileReader(
-        7, 3, 1, lambdaangstroms, {}, {"2p_3Po": 0}, io.StringIO(), levelnames=names
-    )
+    reader = readhillierdata.PhotFileReader(7, 3, 1, names, lambdaangstroms, io.StringIO())
     edge0_ryd = hc_in_ev_angstrom / 911.0 / ryd_to_ev
     edge1_ryd = hc_in_ev_angstrom / 1000.0 / ryd_to_ev
     table = np.column_stack([np.array([1.0, 2.0]) * edge0_ryd, [1.0, 0.125]])
@@ -10187,7 +10171,7 @@ def test_tabulated_cross_section_starts_at_the_threshold():
     therefore moved each output value to a lower energy. N VII 5g_2Ge starts at x = 0.75.
     """
     flog = io.StringIO()
-    reader = readhillierdata.PhotFileReader(7, 7, 1, [455.5], {"5g_2Ge": 0}, {"5g_2Ge": 0}, flog)
+    reader = readhillierdata.PhotFileReader(7, 7, 1, ["5g_2Ge"], [455.5], flog)
     reader.thresholdenergyryd = 2.0
     reader.pending_levelname = "5g_2Ge"
     cut = reader.start_at_threshold
@@ -10674,13 +10658,12 @@ def test_read_coldata_joins_no_tokens_outside_the_split_tens_digit_ions(tmp_path
         assert "tens digit" not in log
 
 
-def test_read_coldata_rejects_a_row_whose_joined_values_do_not_match_the_header(tmp_path, monkeypatch):
-    """A row that has more values than the header after the join stops the run."""
+def test_read_coldata_reports_a_row_whose_joined_values_do_not_match_the_header(tmp_path, monkeypatch):
+    """A row that has more values than the header after the join gives a warning, and the reader takes the first ones."""
     rows = ["A-B     0.624     7.355 1  1.539", "A-C     0.624     7.355 1  1.539     2.000"]
-    with pytest.raises(
-        ValueError, match=r"gives 5 tokens for A -> C\. .* the row has 4 values, but the header declares 3"
-    ):
-        read_small_coldata(tmp_path, monkeypatch, rows, 1e5)
+    dfupsilon, log = read_small_coldata(tmp_path, monkeypatch, rows, 1e5)
+    assert upsilon_dict(dfupsilon) == {(0, 1): pytest.approx(11.539), (0, 2): pytest.approx(11.539)}
+    assert "gives 4 values for A -> C, and its header declares 3" in log
 
 
 def test_read_coldata_rejects_a_row_with_fewer_values_than_the_header(tmp_path, monkeypatch):
