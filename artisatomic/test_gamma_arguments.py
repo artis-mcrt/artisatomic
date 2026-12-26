@@ -95,8 +95,9 @@ def nudat_response(rows: list[str], *, complete: bool = True) -> str:
 
 
 def run_with_responses(monkeypatch, tmp_path: Path, sc44_response: str) -> Path:
-    """Run the command with a stand-in for the network, and give the path of the Sc-44 spectrum.
+    """Prepare a run with a stand-in for the network, and give the path of the Sc-44 spectrum of an earlier run.
 
+    The function does not run the command. The caller must call gamma.main().
     The decay tables hold only Sc-44, which is also the nuclide with hard-coded decay data in ARTIS.
     """
     (tmp_path / "betaminusdecays.txt").write_text("44 21 1.0 0.5 0.3 0.2 100.0\n", encoding="utf-8")

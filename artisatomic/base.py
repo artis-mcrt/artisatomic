@@ -811,7 +811,7 @@ def check_no_nulls(table: pl.DataFrame, sourcename: str) -> pl.DataFrame:
 def check_row_count(
     table: pl.DataFrame, headerlines: Iterable[str], key: str, separator: str, sourcename: str
 ) -> pl.DataFrame:
-    """Stop the run if the table has fewer rows than the header of the file declares.
+    """Stop the run if the count of rows in the table differs from the count that the header of the file declares.
 
     FAC writes "NLEV = N" in a level file and "NTRANS = N" in a transition file. The Lisbon files
     write "Number Levels: N" and "Number Transitions: N". A copy of a shared-drive file can stop
@@ -826,7 +826,8 @@ def check_row_count(
         raise ValueError(msg)
 
     if table.height != rowcounts[0]:
-        msg = f"{sourcename} declares {key} = {rowcounts[0]} but holds {table.height} rows. The file is incomplete."
+        cause = "is incomplete" if table.height < rowcounts[0] else "has too many rows"
+        msg = f"{sourcename} declares {key} = {rowcounts[0]} but holds {table.height} rows. The file {cause}."
         raise ValueError(msg)
 
     return table

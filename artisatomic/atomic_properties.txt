@@ -9,7 +9,7 @@ name symbol number row col mass density vdw_radius covalent_radius artificial re
 Hydrogen H 1 1 1 1.00794 0.763 1.09 0.31 False 1 1 1
 Helium He 2 1 18 4.002602 0.19 1.4 0.28 False 0.85 1 1
 Lithium Li 3 2 1 6.941 0.534 2.2 1.28 False 0.8 0.5 1
-Beryllium Be 4 2 2 9.012 1.85 1.9 0.96 False 0.76 1 0
+Beryllium Be 4 2 2 9.012182 1.85 1.9 0.96 False 0.76 1 0
 Boron B 5 2 13 10.811 2.535 1.8 0.84 False 1 0.71 0.71
 Carbon C 6 2 14 12.0107 3.52 1.75 0.73 False 0.5 0.5 0.5
 Nitrogen N 7 2 15 14.0067 1.14 1.61 0.71 False 0.05 0.05 1

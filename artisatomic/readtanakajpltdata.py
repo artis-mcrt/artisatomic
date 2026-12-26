@@ -577,6 +577,9 @@ def get_level_valence_n(levelname: str) -> int | None:
     token can glue two orbitals ("3d10_4s4p4"), so the last underscore-separated token is not
     always one orbital. The LS term is no guide: the lanthanide files write the closed 5s(2).5p(6)
     shells after the open 4f shell.
+
+    Th III writes the closed 6s2 6p6 shells of the core after the open 5f shell ("5d10_5f2_6s2_6p6").
+    A closed s shell alone stays the valence shell, as in "4f7_6s2" of Gd II.
     """
     if "{" in levelname:
         # a two-digit n has one leading space ("6p+ 4 10s+ 1"), so read every shell by pattern
@@ -590,5 +593,6 @@ def get_level_valence_n(levelname: str) -> int | None:
 
     # the configuration column can glue two orbitals ("4p5s" is 4p 5s), so the last
     # n-letter pair is the valence orbital, not the last underscore-separated token
-    shells = re.findall(r"(\d+)[a-z]", configuration[0])
+    before_core = re.fullmatch(r"(.*\d(?:d\d?|f(?:\d|1[0-3])?))_(\d+)s2_\2p6", configuration[0])
+    shells = re.findall(r"(\d+)[a-z]", before_core[1] if before_core else configuration[0])
     return int(shells[-1]) if shells else None

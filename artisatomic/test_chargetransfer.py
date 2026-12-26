@@ -267,13 +267,20 @@ def test_set_autoreverse_flags_rejects_a_duplicate_reaction():
         makechargetransferfile.set_autoreverse_flags([entry, entry])
 
 
-def test_read_source_reads_the_compressed_file(tmp_path):
-    """read_source finds the zstd compressed form of a source file, and names the setup script otherwise."""
+def test_read_source_reads_the_compressed_file(tmp_path, monkeypatch):
+    """read_source finds the zstd compressed form of a source file.
+
+    An absent file of the default folder gives the setup script, which does not write to a folder of the user.
+    """
     with xopen(tmp_path / "table.dat.zst", "wt", encoding="utf-8") as f:
         f.write("1 2 3\n")
 
     assert makechargetransferfile.read_source("table.dat", tmp_path) == "1 2 3\n"
 
+    with pytest.raises(FileNotFoundError, match=r"The folder of -sourcedir must hold each source file\."):
+        makechargetransferfile.read_source("absent.dat", tmp_path)
+
+    monkeypatch.setattr(makechargetransferfile, "defaultsourcedir", tmp_path)
     with pytest.raises(FileNotFoundError, match=r"setup_chargetransfer_data\.sh"):
         makechargetransferfile.read_source("absent.dat", tmp_path)
 
