@@ -2844,6 +2844,28 @@ def test_combine_phixs_routes_by_rate(overrides):
         assert combined.fractions == [("A", 1.0)]
         assert combined.dropped == [("B", pytest.approx(0.014778, abs=1e-6)), ("C", pytest.approx(0.0, abs=1e-12))]
 
+    # A route with a cross section only at points with a weight of zero has a recombination integral
+    # of zero. It goes, although its table is the larger one. The weight underflows for a threshold of 1e6 Ryd.
+    lastonly = np.zeros_like(x)
+    lastonly[-2] = 1.0
+    combined = merge_routes_by_rate([("a", lastonly, 1.0), ("b", 3.0 * lastonly, 1e6)], args)
+    assert combined.fractions == [("a", 1.0)]
+    assert combined.dropped == [("b", 0.0)]
+    np.testing.assert_allclose(combined.table, lastonly)
+    # if each open route has an integral of zero, the plain sums give the fractions
+    combined = merge_routes_by_rate([("a", 3.0 * lastonly, 1e6), ("b", lastonly, 1e6)], args)
+    assert combined.fractions == [("a", 0.75), ("b", 0.25)]
+    np.testing.assert_array_equal(combined.table, 4.0 * lastonly)
+    # In classic mode the last point has no weight, so these cases also take the plain sums there.
+    finalonly = np.zeros_like(x)
+    finalonly[-1] = 1.0
+    combined = merge_routes_by_rate([("a", finalonly, 1.0)], args)
+    assert combined.fractions == [("a", 1.0)]
+    np.testing.assert_allclose(combined.table, finalonly)
+    combined = merge_routes_by_rate([("a", 3.0 * finalonly, 1.0), ("b", finalonly, 1.0)], args)
+    assert [fraction for _, fraction in combined.fractions] == pytest.approx([0.75, 0.25])
+    np.testing.assert_allclose(combined.table, 4.0 * finalonly)
+
 
 def test_reduce_phixs_tables_worker():
     """The downsample of a cross section table keeps the recombination rate at the optimisation temperature."""

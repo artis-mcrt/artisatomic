@@ -292,6 +292,11 @@ def combine_phixs_routes_by_rate[TargetType](
     A route with a table of zeros is closed. The cut removes each target whose fraction is
     fractioncut or less, but never a target with the largest fraction. It repeats, because the
     fractions change when a target goes.
+
+    An open route has a recombination integral of zero if it has a cross section only at points
+    with a weight of zero. Such a target gets the fraction 0, and the cut removes it. If each open
+    route has an integral of zero, the plain sums of the reduced tables take the place of the
+    integrals.
     """
     openroutes = [(target, reduced, threshold_ryd) for target, reduced, threshold_ryd in routes if reduced.any()]
     xgrid = output_xgrid(len(routes[0][1]), phixsnuincrement)
@@ -300,13 +305,19 @@ def combine_phixs_routes_by_rate[TargetType](
         for _, _, threshold_ryd in openroutes
     ]
     integrals = [float(weight @ reduced) for weight, (_, reduced, _) in zip(weights, openroutes, strict=True)]
+    if not any(integrals):
+        weights = [np.ones_like(reduced) for _, reduced, _ in openroutes]
+        integrals = [float(reduced.sum()) for _, reduced, _ in openroutes]
 
     kept = list(range(len(openroutes)))
     dropped: dict[int, float] = {}
     while True:
         # a new array: the caller hands out the reduced tables, so this function must not mutate them
         shape = np.sum([openroutes[index][1] for index in kept], axis=0)
-        fractions = [integrals[index] / float(weights[index] @ shape) for index in kept]
+        # a positive integral of a route gives a positive integral of the sum
+        fractions = [
+            integrals[index] / float(weights[index] @ shape) if integrals[index] > 0.0 else 0.0 for index in kept
+        ]
         scale = sum(fractions)
         fractions = [fraction / scale for fraction in fractions]
         largest = max(fractions)
