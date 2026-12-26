@@ -2,6 +2,7 @@
 
 import json
 import os
+from importlib.metadata import PackageNotFoundError
 from pathlib import Path
 
 import pytest
@@ -174,6 +175,22 @@ def test_version_option_prints_the_version(monkeypatch, capsys):
         run_main(monkeypatch, "--version", "-maxionstage", "0")
     assert exit_info.value.code == 0
     assert capsys.readouterr().out.startswith("artisatomic ")
+
+
+def test_command_starts_without_metadata_of_the_package(monkeypatch, capsys):
+    """A source tree that is not installed has no version, and each other option must still work."""
+
+    def no_metadata(name: str) -> str:
+        raise PackageNotFoundError(name)
+
+    monkeypatch.setattr(cli, "version", no_metadata)
+    run_main(monkeypatch, "--listhandlers")
+    assert "cmfgen" in capsys.readouterr().out
+    with pytest.raises(SystemExit) as exit_info:
+        run_main(monkeypatch, "--version")
+    assert exit_info.value.code == 0
+    # argparse breaks the text into lines
+    assert " ".join(capsys.readouterr().out.split()).startswith("artisatomic has no version")
 
 
 def test_each_option_has_a_form_with_one_dash_and_with_two_dashes():

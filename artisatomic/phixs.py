@@ -363,12 +363,32 @@ def channel_excitation_energies(channels: PhixsChannels) -> dict[int, float]:
     """Give the energy of each target channel above the lowest channel, in cm^-1.
 
     The thresholds of the channels of one lower level differ by the energies of the targets. The
-    function takes the lower level that has the most channels.
+    function starts with the lower level that has the most channels, and the first such level if
+    two have the same count. A different lower level can have a channel that this level does not
+    have. Such a channel gets its energy from a channel that the two levels share. A channel with
+    no such link has no entry.
     """
     ryd_to_percm = ryd_to_ev / hc_in_ev_cm
-    thresholds = max(channels.thresholds_ryd.values(), key=len)
-    lowest = min(thresholds.values()) * ryd_to_percm
-    return {channel: threshold * ryd_to_percm - lowest for channel, threshold in thresholds.items()}
+    remaining = sorted(
+        (thresholds for thresholds in channels.thresholds_ryd.values() if thresholds), key=len, reverse=True
+    )
+    if not remaining:
+        return {}
+    energies = {channel: threshold * ryd_to_percm for channel, threshold in remaining.pop(0).items()}
+    linked = True
+    while remaining and linked:
+        linked = False
+        for thresholds in list(remaining):
+            anchor = min((channel for channel in thresholds if channel in energies), default=None)
+            if anchor is None:
+                continue
+            remaining.remove(thresholds)
+            linked = True
+            offset = energies[anchor] - thresholds[anchor] * ryd_to_percm
+            for channel, threshold in thresholds.items():
+                energies.setdefault(channel, threshold * ryd_to_percm + offset)
+    lowest = min(energies.values())
+    return {channel: energy - lowest for channel, energy in energies.items()}
 
 
 class ChannelMatch(t.NamedTuple):

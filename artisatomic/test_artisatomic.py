@@ -7470,6 +7470,29 @@ def test_match_channels_keeps_each_valid_match_of_a_term():
     assert {channel: match.levelid for channel, match in matches.items()} == {0: 0, 1: 1, 2: 2}
 
 
+def test_channel_excitation_energies_use_each_lower_level():
+    """A channel that the lower level with the most channels does not have gets its energy through a shared channel."""
+    from artisatomic.phixs import channel_excitation_energies
+
+    table = np.ones(3)
+    percm = hc_in_ev_cm / ryd_to_ev
+    channels = make_phixs_channels(
+        [(4, 3, 9, 0)] * 5,
+        {0: {0: table, 1: table}, 1: {0: table, 2: table}, 2: {3: table, 4: table}},
+        {
+            # the second level is 0.2 Ryd above the first level, so each of its thresholds is 0.2 Ryd lower
+            0: {0: 1.0, 1: 1.0 + 1500.0 * percm},
+            1: {0: 0.8, 2: 0.8 + 4000.0 * percm},
+            # no channel of the third level is a channel of a different level
+            2: {3: 0.5, 4: 0.6},
+        },
+    )
+    energies = channel_excitation_energies(channels)
+    assert sorted(energies) == [0, 1, 2]
+    assert [energies[channel] for channel in (0, 1, 2)] == pytest.approx([0.0, 1500.0, 4000.0], abs=1e-6)
+    assert channel_excitation_energies(make_phixs_channels([], {}, {})) == {}
+
+
 def test_match_channels_to_levels_with_jj_coupled_names():
     """A level with a J and a parity, but with no term in its name, can take the target channel at its energy.
 
@@ -8932,12 +8955,13 @@ def test_read_coldata_joins_no_tokens_outside_the_split_tens_digit_ions(tmp_path
         assert "tens digit" not in log
 
 
-def test_read_coldata_reports_a_row_whose_joined_values_do_not_match_the_header(tmp_path, monkeypatch):
-    """A row that has more values than the header after the join gives a warning, and the reader takes the first ones."""
+def test_read_coldata_rejects_a_row_whose_joined_values_do_not_match_the_header(tmp_path, monkeypatch):
+    """A row that has more values than the header after the join stops the run."""
     rows = ["A-B     0.624     7.355 1  1.539", "A-C     0.624     7.355 1  1.539     2.000"]
-    dfupsilon, log = read_small_coldata(tmp_path, monkeypatch, rows, 1e5)
-    assert upsilon_dict(dfupsilon) == {(0, 1): pytest.approx(11.539), (0, 2): pytest.approx(11.539)}
-    assert "gives 4 values for A -> C, and its header declares 3" in log
+    with pytest.raises(
+        ValueError, match=r"gives 5 tokens for A -> C\. .* the row has 4 values, but the header declares 3"
+    ):
+        read_small_coldata(tmp_path, monkeypatch, rows, 1e5)
 
 
 def test_read_coldata_rejects_a_row_with_fewer_values_than_the_header(tmp_path, monkeypatch):

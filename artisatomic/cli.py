@@ -18,6 +18,7 @@ import typing as t
 from collections.abc import Generator
 from collections.abc import Iterable
 from contextlib import contextmanager
+from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version
 from pathlib import Path
 
@@ -62,7 +63,11 @@ def build_parser() -> argparse.ArgumentParser:
             " https://artisatomic.readthedocs.io"
         ),
     )
-    parser.add_argument("--version", "-version", action="version", version=f"artisatomic {version('artisatomic')}")
+    try:
+        packageversion = version("artisatomic")
+    except PackageNotFoundError:
+        packageversion = "has no version, because the environment holds no metadata of the package"
+    parser.add_argument("--version", "-version", action="version", version=f"artisatomic {packageversion}")
     parser.add_argument(
         "-output_folder", "--output-folder", action="store", default="artis_files", help="Folder for output files"
     )

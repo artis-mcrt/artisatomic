@@ -2603,6 +2603,14 @@ def read_coldata(atomic_number, ion_stage, dfenergy_levels: pl.DataFrame, args, 
                 if splittensdigits and len(upsilonvalues) > num_expected_t_values:
                     joinedvalues = join_split_tens_digits(upsilonvalues)
                     if len(joinedvalues) != len(upsilonvalues):
+                        # the tokens are then not surely a tens digit and its number
+                        if len(joinedvalues) != num_expected_t_values:
+                            msg = (
+                                f"The collision data file gives {len(upsilonvalues):d} tokens for {namefrom} ->"
+                                f" {nameto}. With each tens digit joined to its number, the row has"
+                                f" {len(joinedvalues):d} values, but the header declares {num_expected_t_values:d}."
+                            )
+                            raise ValueError(msg)
                         firstjoin = next(
                             index
                             for index, (value, token) in enumerate(zip(joinedvalues, upsilonvalues, strict=False))
