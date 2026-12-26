@@ -1,14 +1,5 @@
 #!/usr/bin/env python3
-"""Read levels, transitions and collision strengths from files in the ADAS adf04 format.
-
-Authors at QUB (Queen's University Belfast) made the Co, Sr I and Fe files. The Ca III file comes
-from OPEN-ADAS (https://open.adas.ac.uk). The reader had the name readqubdata before, and the
-handlers had the names "qub" and "qub_cobalt" (see ionhandlers.renamed_handlers).
-
-The Sr I file comes from Dougan, D. J., McElroy, N. E., Ballance, C. P., Ramsbottom, C. A. (2025),
-MNRAS, 541, 367-383, doi:10.1093/mnras/staf1013. The Co data in co_tyndall comes from a private
-communication (see atomic-data-adas/README.txt).
-"""
+"""Read levels, transitions and collision strengths from files in the ADAS adf04 format."""
 
 import re
 import string
@@ -180,10 +171,8 @@ class ADASEnergyLevel(t.NamedTuple):
     lsterm_twosplusone: int | None = None
 
 
-# The ions whose adf04 file the built-in selection does not take. An ion handlers JSON file can still
-# name the adas handler for them. The OPEN-ADAS Ca III file 20_3.adf04 is the test file of the
-# Eissner notation (tests/adas). It has 86 LS terms, 65 of them above the ionisation energy, and no
-# cross sections. CMFGEN Ca III has 232 J levels and its own cross sections.
+# The ions that the built-in selection does not take. An ion handlers file can still name adas for
+# them. CMFGEN Ca III has J levels and cross sections, and 20_3.adf04 has neither.
 ions_not_offered = frozenset({(20, 3)})
 
 
@@ -224,12 +213,7 @@ def adf04_first_field(line: str) -> str:
 
 
 def is_adf04_terminator(line: str) -> bool:
-    """Report whether the line is the row that ends an adf04 section.
-
-    The level block and the collision block each end with such a row. Writers pad it
-    differently, so the test is on the first field and not on a fixed column. The loop over the
-    collision rows makes the same test on the first field, which it needs for a second test.
-    """
+    """Report whether the line is the row that ends an adf04 section. Its padding differs between files."""
     return adf04_first_field(line) == adf04_section_end
 
 
@@ -298,11 +282,7 @@ def adf04_upper_file_index(levelcount: int) -> pl.Expr:
 
 
 def adf04_file_index_columns(index_width: int, levelcount: int) -> tuple[pl.Expr, pl.Expr]:
-    """Return the expressions for the upper and the lower file index of a collision row.
-
-    index_width is the number of columns of each file index. Only a row in the fixed columns of
-    the specification has a process code.
-    """
+    """Return the expressions for the upper and the lower file index of a collision row, of index_width columns."""
     lower = adf04_file_index(index_width, index_width)
     if index_width == adf04_index_width:
         return adf04_upper_file_index(levelcount), lower
@@ -313,11 +293,8 @@ def adf04_rows_in_each_layout(collision_lines: list[str], levelcount: int) -> tu
     """Return the count of collision rows in the layout of the specification, and the count in the 5-column layout.
 
     A row is in a layout if the columns of that layout give two file indices and a complete A-value.
-    A file index must end at the last of its columns. The test of the A-value keeps out a row whose
-    values are in other columns. The reader does not check the other values of a row.
-
-    The layout is a property of the file, as the notation of the configurations is. A decision for
-    each row could read a row of one layout in the columns of the other layout.
+    The A-value keeps out a row whose values are in other columns. The layout is a property of the
+    file, so the reader does not select a layout for each row.
     """
 
     def in_layout(index_width: int) -> pl.Expr:
@@ -385,10 +362,7 @@ def _read_adf04_header(line: str, atomic_number: int, ion_stage: int, filepath: 
 def _read_adf04_temperatures(line: str, filepath: str | Path) -> list[float]:
     """Return the temperatures of the line that holds ZEFF, ITYP and the temperatures.
 
-    The fields must be in the fixed columns of the specification. Each layout of the collision
-    rows that the reader accepts has this line in those columns. A file with this line in other
-    columns stops here with an error. Without this check, such a file can give rows with no value
-    or with a wrong value.
+    This line is in the fixed columns of the specification in both layouts of the collision rows.
     """
     line = line.rstrip()
     if not line:
@@ -408,7 +382,6 @@ def _read_adf04_temperatures(line: str, filepath: str | Path) -> list[float]:
         line[start : start + adf04_value_width].strip()
         for start in range(adf04_temperature_offset, len(line), adf04_value_width)
     ]
-    # not an assert: input validation must survive python -O
     if not temperatures:
         msg = f"{filepath} names no temperatures for its collision strengths"
         raise ValueError(msg)
@@ -604,18 +577,15 @@ def read_adf04(
                 int(multiplicity) if ls_resolved else None,
             )
 
-            # hasterm=False: an adf04 name is all configuration, because the file keeps 2S+1 and
-            # L in their own columns (read just above). A cut of a term off the end would lose
-            # the last orbital of '3S2 3P6 3D5 4P1'. It would also read the bare '5s2' as a term
-            # and not as an orbital. That is how every level of some files came out even.
+            # hasterm=False: the file keeps 2S+1 and L in their own columns. A cut of a term would lose
+            # the last orbital of '3S2 3P6 3D5 4P1', and it would read the bare '5s2' as a term.
             parity = get_config_parity(without_unclosed_parent_term(config), hasterm=False)
 
             levelname = "{:}_{:d}{:}{:}{:}_id={:}".format(
                 energylevel.levelname,
                 energylevel.twosplusone,
                 lchars[energylevel.l],
-                # the name keeps the old even/odd letter where the parity is unknown. So
-                # adata.txt does not depend on a distinction that the parity column now makes.
+                # the name gives "e" for an unknown parity, and the parity column gives a null
                 ["e", "o"][parity if parity is not None else 0],
                 "" if ls_resolved else f"[{int(2 * xj):d}/2]",
                 energylevel.adas_id,
@@ -624,9 +594,7 @@ def read_adf04(
             energylevel = energylevel._replace(parity=parity, levelname=levelname)
             energylevels.append(energylevel)
 
-            # the transition and upsilon tables use these file indices and the rest of the code
-            # looks up id n at index n - 1. A non-contiguous file would therefore misattach every
-            # transition. Not an assert: input validation must survive python -O.
+            # the rest of the code looks up the file index n at the list index n - 1
             if energylevel.adas_id != len(energylevels):
                 msg = (
                     f"adf04 file index {energylevel.adas_id} found at position {len(energylevels)} in {filepath}."
@@ -697,9 +665,7 @@ def read_adf04(
         row_prefix_width = 2 * index_width
         upper_file_index, lower_file_index = adf04_file_index_columns(index_width, len(energylevels))
 
-        # A split at whitespace fails where two values touch, for example "2.81-01-3.01-02".
-        # A cut of only the wanted fields needs about a third of the memory of a cut of every
-        # line into all of its columns.
+        # a split at whitespace fails where two values touch, for example "2.81-01-3.01-02"
         upsilon_offset = row_prefix_width + adf04_value_width * (1 + nearest_index)
         has_indices = pl.col("upper").is_not_null() & pl.col("lower").is_not_null()
         # A row that stops before the selected temperature has no upsilon there. It is a good
@@ -895,14 +861,9 @@ def read_cmfgen_qubphixs_photoionizations(atomic_number, ion_stage, dfenergyleve
 def read_adas_levels_and_transitions(atomic_number, ion_stage, flog, args):
     """Read one ion from an adf04 file, or from the QUB Co data.
 
-    args gives -electrontemperature, which picks the tabulated collision strengths.
-
-    The function reads the per-ion adf04 files, the Co III files in the co_tyndall directory, and
-    the single level of Co IV. The Co III and the Co IV data have their own layouts. It also
-    returns the effective collision strengths as a frame of base.upsilon_schema.
+    The last value that the function returns is a frame of base.upsilon_schema.
     """
-    # the plain name, not the found path: read_adf04() logs the name that it receives. The
-    # tested log file carries the plain name for a plain file and for a compressed file.
+    # the plain name and not the found path, because read_adf04() logs the name that it receives
     atom_filepath = adaspath / f"{atomic_number}_{ion_stage}.adf04"
 
     origin = ion_origins.get((atomic_number, ion_stage)) or ion_origins.get((atomic_number, None))
@@ -959,17 +920,11 @@ def read_adas_levels_and_transitions(atomic_number, ion_stage, flog, args):
         ionization_energy_ev = nist_ionization_energy_ev(atomic_number, ion_stage, flog)
 
     elif find_file_check_extension(atom_filepath) is not None:
-        # the same test that extend_ion_list() makes when it discovers these ions with a glob of
-        # adaspath. So an adf04 file that discovery registers is one that this reader accepts.
         ionization_energy_ev, adas_energylevels, dfupsilon, collisiondf = read_adf04(
             atom_filepath, flog, args.electrontemperature, atomic_number, ion_stage, origin=origin
         )
 
-        # a radiative transition is a collision row with an A-value, and read_adf04() returns only
-        # the rows with both file indices. The width of a line does not identify such a row, because
-        # a row can be one character shorter than the widest. adas_transitions_frame() sorts each
-        # pair of file indices, so a file that gives the two columns in the opposite order needs no
-        # special case here. The W II file does that.
+        # a radiative transition is a collision row with an A-value
         adas_transitions = adas_transitions_frame(
             len(adas_energylevels), collisiondf.filter(pl.col("avalue") > 2e-30), atom_filepath
         )
@@ -1001,7 +956,6 @@ def read_photo_input(filepath: Path) -> list[tuple[int, int, int, int]]:
     except (IndexError, ValueError) as exc:
         msg = f"artisatomic cannot read the target states of {filepath}: {exc}"
         raise ValueError(msg) from exc
-    # not an assert: this validates an input file. A wrong index gives each column a wrong target.
     if len(rows) != ntargets or any(len(row) != 5 or row[0] != index for index, row in enumerate(rows, start=1)):
         msg = f"{filepath} does not give the {ntargets} target states that its first line declares, with the indices 1 to {ntargets}."
         raise ValueError(msg)
@@ -1011,10 +965,8 @@ def read_photo_input(filepath: Path) -> list[tuple[int, int, int, int]]:
 def read_co2_phixs_channels(atomic_number, ion_stage, args, flog) -> PhixsChannels:
     """Read the QUB cross sections of Co II for each target channel. The tables are for the CMFGEN levels of Co II.
 
-    Each file has the photon energy and one column for each target state of photo_input. The
-    function reads each column. phixs.resolve_phixs_channels() gives each channel its level of
-    Co III. It then gives the table and the fractions of each level, and applies the cut of the
-    weak targets.
+    Each file has the photon energy and one column for each target state of photo_input.
+    phixs.resolve_phixs_channels() assigns the levels of Co III later.
 
     The threshold of a target channel is the first energy of its column with a cross section, as in
     the downsample. ARTIS takes the threshold of a target from the level energies, which are 1 to 3%
@@ -1052,9 +1004,6 @@ def read_co2_phixs_channels(atomic_number, ion_stage, args, flog) -> PhixsChanne
                 f" {str(exc).partition(chr(10))[0]}"
             )
             raise ValueError(msg) from exc
-        # not an assert: this validates the input files. With more columns than photo_input
-        # declares, the reader would leave the cross sections of the other targets out. With fewer
-        # columns, some targets of photo_input have no column.
         if table is None:
             msg = (
                 f"{filename} has {columncount - 1} target columns, and photo_input declares {ntargets} target states."
@@ -1075,7 +1024,6 @@ def read_co2_phixs_channels(atomic_number, ion_stage, args, flog) -> PhixsChanne
             f"The cross sections of level {lowerlevelid + 1} come from {path_in_data_folder(filename, adasfolder)}.",
         )
         photdata = tableread.result()
-        # a missing value means that the columns are not in their expected positions
         check_no_nulls(photdata, str(filename))
         # A cross section is never negative. polars reads "nan" as a number, and a NaN is not below
         # zero, so the count also finds each value that is not finite.
@@ -1101,8 +1049,6 @@ def read_co2_phixs_channels(atomic_number, ion_stage, args, flog) -> PhixsChanne
                     f"Level {lowerlevelid + 1} has no positive cross section to the target channel {channel + 1}.",
                 )
                 continue
-            # The first row with a cross section above zero is the threshold of the target channel. The
-            # downsample reads the first energy of a table as its threshold.
             phixstables[channel] = np.column_stack((energies[ispositive], values[ispositive]))
 
         thresholds_ryd[lowerlevelid] = {channel: float(table[0, 0]) for channel, table in phixstables.items()}
@@ -1239,16 +1185,10 @@ def _fill_co3_phixs(
         0.007210703,
     ]
 
-    # The table has 100 points from 1.0 to 10.9 times the threshold. The stop of 10.95 makes
-    # arange produce all 100 grid points. A stop of 10.9 produced 99 points, and the strict flag
-    # then dropped the table's last point.
-    # The downsample takes the first column in Rydberg. The weight of a bin depends on the
-    # energy of the photon, and not on its ratio to the threshold. The threshold of the ground
-    # quartet is the ionisation energy of Co III (33.50 eV in the NIST table). The levels of the
-    # quartet lie within 0.23 eV of each other (1866.8 cm^-1), so the one table covers each of them.
-    # The downsample runs also for the grid of the table itself. Every table of the output file
-    # holds weighted averages, as the file comment says. The point values of the table are not
-    # those averages.
+    # The table has 100 points from 1.0 to 10.9 times the threshold. The energy is in Rydberg, because
+    # the weight of a bin depends on the energy of the photon. The threshold is the ionisation energy
+    # of Co III (33.50 eV in the NIST table). The levels of the ground quartet lie within 0.23 eV of
+    # each other, so the one table covers each of them.
     threshold_ryd = get_nist_ionization_energies_ev()[atomic_number, ion_stage] / ryd_to_ev
     dict_phixstable = {
         "gs": np.array(list(zip(np.arange(1.0, 10.95, 0.1) * threshold_ryd, phixsvalues_const, strict=True)))

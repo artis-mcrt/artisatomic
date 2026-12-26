@@ -33,12 +33,6 @@ These rules apply:
 
 The run stops before it writes an output file if the file breaks a rule. The run also stops if the command gives `-minionstage`, `-maxionstage` or `-maxatomicnumber` with an ion handlers file, because the file selects the ions itself.
 
-Each set in `tests/` except `chargetransfer` holds an example file. Most sets need the test mode, because they read the samples in the repository. The `cmfgen_lowz` set needs only the CMFGEN data set:
-
-```sh
-makeartisatomicfiles -ionhandlersfile tests/cmfgen_lowz/artisatomicionhandlers.json
-```
-
 ```{warning}
 A file with the name `artisatomicionhandlers.json` in the working directory controls every run in that directory that has no `-ionhandlersfile` option. Use `-ionhandlersfile` with a different file name. As an alternative, remove the file after the run.
 ```

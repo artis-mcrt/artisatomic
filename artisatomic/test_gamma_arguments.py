@@ -160,7 +160,11 @@ def test_the_decay_tables_come_from_the_folder_of_the_option(monkeypatch, tmp_pa
         (sc44_rows[:1], False, "NuDat returned an incomplete table for 1 nuclides: sc44"),
         # a parent level of asterisks and a blank parent level are unknown, and not the ground level
         *(
-            ([nudat_row(level, "G", "271.24", "86.7")], True, "The NuDat table of 1 nuclides has no ground level: sc44")
+            (
+                [nudat_row(level, "G", "271.24", "86.7")],
+                True,
+                "The NuDat table has no ground level for 1 nuclides: sc44",
+            )
             for level in ("**********", "")
         ),
         # a gamma line with no energy or no intensity would leave a part of the gamma energy out of the spectrum

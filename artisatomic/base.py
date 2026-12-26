@@ -37,11 +37,7 @@ TESTMODE = os.environ.get("ARTISATOMIC_TESTMODE") == "1"
 
 
 def _read_atomic_properties() -> tuple[list[str], list[float]]:
-    """Read the element symbols and masses from atomic_properties.txt, in atomic number order.
-
-    A plain split of each line reads the file. Every spawned worker imports this module, so
-    this function adds no import to that path.
-    """
+    """Read the element symbols and masses from atomic_properties.txt, in atomic number order."""
     with (PYDIR / "atomic_properties.txt").open(encoding="utf-8") as fproperties:
         rows = [line.split() for line in fproperties if line.strip() and not line.startswith("#")]
     columns = rows[0]
@@ -99,10 +95,8 @@ gf_to_a_coefficient = 1.49919e-16
 def split_element_ionstage_str(ionstr: str) -> tuple[int, int]:
     """Split a string like 'FeII' into (atomic_number, ion_stage).
 
-    A split on `ionstr.rstrip("IVX")` destroys the symbols of the elements whose symbols contain
-    only those letters: V (vanadium) and I (iodine). Instead find the split point where
-    the prefix is an element symbol and the suffix is a Roman numeral. Element symbols have a
-    lowercase second letter and Roman numerals are uppercase, so the match is unambiguous.
+    V and I are element symbols and also Roman numeral letters, so the function tests each split
+    point. The second letter of an element symbol is lowercase, so only one split point can match.
     """
     for splitpos in range(1, len(ionstr)):
         elsym, ion_stage_roman = ionstr[:splitpos], ionstr[splitpos:]
@@ -164,10 +158,8 @@ class PhixsChannels(t.NamedTuple):
     The QUB files of Co II give one column for each target state of Co III. Such a column is a
     target channel. A separate file gives 2S + 1, L, 2J and the parity of each target state.
 
-    The reader cannot know the level ids of the upper ion, because the run reads that ion later.
-    The user can also select a different handler for that ion. phixs.resolve_phixs_channels()
-    matches the target channels to the levels after the run reads the upper ion. The cut of the
-    weak targets is a part of that step.
+    The run reads the upper ion later, with a handler that the user can select. The level ids of the
+    targets are thus not known here, and phixs.resolve_phixs_channels() finds them after that read.
     """
 
     # (2S + 1, L, 2J, parity) of each target channel, in the order of the source
@@ -251,16 +243,12 @@ min_a_asserts_e1 = 1e5
 def transition_count_of_level(dftransitions: pl.DataFrame, levelcount: int) -> list[int]:
     """Count the transitions that touch each level, indexed by zero-based level id, for adata.txt.
 
-    Both levels of a transition count, and a level with no transition gets 0. The writer calls
-    this on the final transition frame of the ion, after every join and filter, so the counts
-    agree with transitiondata.txt. Keyed by id and not by name: a data set can give two levels
-    one name, and a name-keyed count merged those levels.
+    Both levels of a transition count, and a level with no transition gets 0. The level ids key the
+    count, because a data set can give two levels one name.
     """
     if dftransitions.is_empty():
         return [0] * levelcount
     levelids = pl.concat([dftransitions["lowerlevel"], dftransitions["upperlevel"]])
-    # not an assert: this guards written output, and a level id outside the level list would
-    # otherwise raise a bare IndexError below
     if (levelids < 0).any() or (levelids >= levelcount).any():
         msg = f"transitions name level ids {levelids.min()} to {levelids.max()}, but the ion has {levelcount} levels"
         raise ValueError(msg)
@@ -297,8 +285,7 @@ def leveltuples_to_pldataframe(energy_levels) -> pl.DataFrame:
 
     dflevels = dflevels.with_columns(pl.col("levelid").cast(pl.Int64))
 
-    # Other code indexes the frame by level id, so a reader-supplied levelid must be contiguous
-    # and zero-based. Not an assert: input validation must survive python -O.
+    # other code indexes the frame by level id
     if not dflevels["levelid"].equals(pl.int_range(dflevels.height, dtype=pl.Int64, eager=True)):
         msg = "level ids must be contiguous and start at zero"
         raise ValueError(msg)
@@ -309,18 +296,13 @@ def leveltuples_to_pldataframe(energy_levels) -> pl.DataFrame:
 def levelid_of_fileindex_map(fileindices: Iterable[t.Any], sourcename: str) -> dict[int, int]:
     """Map each level's index in its source file to its zero-based level id.
 
-    Readers that re-sort their level list by energy need this, because their transitions still
-    name their levels by the file's numbering. Pass the file indices in the sorted level order,
-    i.e. fileindices[n] is the file index of the level that ended up at level id n.
-
-    A duplicated file index would overwrite its entry and misroute every transition that
-    references it. This function rejects the duplicate, so it cannot appear later as a transition
-    on the wrong level.
+    fileindices[n] is the file index of the level with level id n. A reader sorts its levels by
+    energy, but its transitions name the file indices. A duplicate file index stops the run,
+    because it would put transitions on a wrong level.
     """
     fileindices = list(fileindices)
     levelid_of_fileindex = {int(fileindex): levelid for levelid, fileindex in enumerate(fileindices)}
 
-    # not an assert: input validation must survive python -O
     if len(levelid_of_fileindex) != len(fileindices):
         msg = (
             f"Duplicate file indices in {sourcename}: {len(fileindices)} levels but only"
@@ -393,12 +375,8 @@ def resolve_transition_levelid_columns(
 def creation_time_utc() -> str:
     """Give the creation time for the file comments, in UTC, for example 2026-09-21T12:34:56Z.
 
-    The output checksums need files that are the same for each run. ARTISATOMIC_TESTMODE=1
-    therefore gives a time of zero, because the checksum recipe sets the test mode. The test mode
-    comes first: a build environment can set SOURCE_DATE_EPOCH for its own use.
-
-    Without the test mode, SOURCE_DATE_EPOCH gives the time in seconds since 1970. It is the
-    variable of the reproducible builds project
+    ARTISATOMIC_TESTMODE=1 gives a time of zero, so the output checksums stay the same. It comes
+    before SOURCE_DATE_EPOCH, which a build environment can set for its own use
     (https://reproducible-builds.org/specs/source-date-epoch/).
     """
     epoch = "0" if TESTMODE else os.environ.get("SOURCE_DATE_EPOCH")
@@ -850,8 +828,6 @@ def drop_transitions_of_levels(
     the row and count it with the transitions above the ionisation energy.
     """
     check_no_nulls(dflines.select(lowercolumn, uppercolumn), sourcename)
-    # is_in() of a set of int raises for a column of floats, with a message that names no file
-    check_integer_columns(dflines, (lowercolumn, uppercolumn), sourcename)
 
     names_a_dropped_level = pl.col(lowercolumn).is_in(fileindices_dropped) | pl.col(uppercolumn).is_in(
         fileindices_dropped

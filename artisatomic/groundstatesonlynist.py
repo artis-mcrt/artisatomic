@@ -1,8 +1,4 @@
-"""Read ground states only, from the NIST ground-state table.
-
-The table is an export of the NIST Atomic Spectra Database: Kramida, A., Ralchenko, Yu., Reader, J.
-and NIST ASD Team, https://physics.nist.gov/asd, doi:10.18434/T4W30F.
-"""
+"""Read ground states only, from the NIST ground-state table."""
 
 import typing as t
 from functools import cache

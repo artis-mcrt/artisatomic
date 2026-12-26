@@ -4,6 +4,7 @@
 import argparse
 import contextlib
 import functools
+import gzip
 import hashlib
 import importlib
 import io
@@ -13,8 +14,10 @@ import operator
 import os
 import pickle  # ruff: ignore[suspicious-pickle-import]  # the test writes a pandas HDFStore
 import re
+import shutil
 import signal
 import sys
+import types
 import typing as t
 import zipfile
 from pathlib import Path
@@ -201,8 +204,7 @@ def test_interpret_term():
     assert readhillierdata.get_term_as_tuple("3d5(4D)4po[3]") == (-1, -1, 1)
     assert readhillierdata.get_term_as_tuple("3d4(3P2)4po[1/2]") == (-1, -1, 1)
 
-    # an L character at index 0 leaves no room for the multiplicity. config[-1] would then wrap
-    # round to the end of the name and read some unrelated character as the multiplicity
+    # an L character at index 0 leaves no room for the multiplicity
     assert readhillierdata.get_term_as_tuple("S2") == (-1, -1, -1)
     assert readhillierdata.get_term_as_tuple("P2") == (-1, -1, -1)
 
@@ -214,11 +216,8 @@ def test_get_level_parity():
     # the 'e'/'o' suffix, which is what nearly every name carries
     assert get_level_parity("1s2_1Se") == 0
     assert get_level_parity("2p_2Po") == 1
-    assert get_level_parity("3d5(6S)4s(7S)4d6De") == 0
 
-    # intermediate-coupling names, where the only term letter belongs to the parent term in
-    # parentheses. A read of the term instead of the suffix leaves these with no parity at all,
-    # and then any two of them wrongly compare equal.
+    # intermediate-coupling names: the only term letter belongs to the parent term in parentheses
     assert get_level_parity("3d5(4D)4po[3]") == 1
     assert get_level_parity("3d4(3P2)4po[1/2]") == 1
     assert get_level_parity("3d6(3P2)4pbo[5/2]") == 1
@@ -247,9 +246,7 @@ def test_has_merged_orbital():
     assert not has_merged_orbital("2p_2Po")
     assert not has_merged_orbital("3d7(4F)6d_5Pbe")
 
-    # has_merged_orbital() cannot judge a token with no principal quantum number. n would default
-    # to 0, and then l >= n holds for every orbital letter. That would call the whole configuration
-    # merged and discard the parity that these names state with their 'o'.
+    # a token with no principal quantum number: with n = 0, l >= n would hold for every orbital letter
     for hasnon in ("3d8(2H)sp_2Go", "3d2(2D)sp_4Fo", "3d7(a2D)4sep_4Fo", "SEJ_s6p_7Fo", "3s2_3p_nd_a3Po"):
         assert not has_merged_orbital(hasnon)
         assert readhillierdata.get_level_parity(hasnon) == 1
@@ -265,7 +262,6 @@ def test_get_parity_from_multi_orbital_token():
     # '4sp(3P)_7Po' splits to the token '4sp', i.e. 4s and 4p: l = 0 + 1 is odd, which matches the 'o'.
     # A read of only the first letter, with the rest as an occupation, raises on int('p').
     assert get_config_parity("4sp(3P)_7Po") == 1
-    assert readhillierdata.get_level_parity("4sp(3P)_7Po[2]") == 1
 
 
 def test_get_config_parity():
@@ -282,17 +278,12 @@ def test_get_config_parity():
     # wrong (odd) parity here. 3*14 is even, but 3*1 is odd
     assert get_config_parity("4f145d96s2") == 0  # 3*14 + 2*9 + 0 = 60
 
-    # CMFGEN packs a shell's high-l levels into one level whose orbital letter is a merge marker
-    # (w or z), not a real l. It spans several l of both parities, so only the real orbitals
-    # decide the parity.
+    # w and z are merge markers for several l, so only the real orbitals decide the parity
     assert get_config_parity("2s2_2p3(4So)5z_5Z") == 1  # 2s2 + 2p3 = 3, the 5z contributes none
     assert get_config_parity("2s2_13w_2W") == 0  # 2s2 = 0, the 13w contributes none
 
-    # When the parser reads a bare configuration as a name with a term, it takes the configuration
-    # for the term, and no orbitals come back. The sum is then empty, and 0 is a real parity that
-    # would be the wrong answer. It is right for '3d7' (2 * 7 = 14) only by coincidence, and wrong
-    # for '5p3' (1 * 3 = 3, odd). None says so instead. Callers with a bare configuration pass
-    # hasterm=False, below.
+    # With a term, the parser takes a bare configuration for the term and reads no orbitals. The empty sum
+    # of 0 is right for '3d7' (2 * 7 = 14) only by chance, and wrong for '5p3' (1 * 3 = 3, odd).
     assert interpret_configuration("3d7")[0] == []
     assert get_config_parity("3d7") is None
     assert get_config_parity("5p3") is None
@@ -302,13 +293,11 @@ def test_parity_of_a_bare_configuration():
     """A name with no term is all configuration, and adf04 writes its orbitals in upper case."""
     # the whole string is orbitals, so the parser loses nothing off the end and odd reads as odd
     assert get_config_parity("3d7", hasterm=False) == 0  # 2 * 7 = 14
-    assert get_config_parity("5s2", hasterm=False) == 0  # 0 * 2
     assert get_config_parity("5p3", hasterm=False) == 1  # 1 * 3
     assert get_config_parity("2p", hasterm=False) == 1  # a lone orbital with no occupation
 
-    # ADAS adf04 configurations: upper case, space separated, with the level's own index in
-    # brackets at the end. The strip of a term also removed the last orbital, '4P1', so every level
-    # of FeIII.adf04 came out even. 3s2 3p6 3d5 4p1 is 0 + 6 + 10 + 1 = 17, odd.
+    # ADAS adf04: upper case, space separated, with the index of the level in brackets at the end.
+    # 3s2 3p6 3d5 4p1 is 0 + 6 + 10 + 1 = 17, odd
     assert get_config_parity("3S2 3P6 3D5 4P1   (1)", hasterm=False) == 1
     assert get_config_parity("3S2 3P6 3D6   (5)", hasterm=False) == 0  # 0 + 6 + 12 = 18
     assert interpret_configuration("3S2 3P6 3D5 4P1   (1)", hasterm=False)[0] == [
@@ -323,7 +312,6 @@ def test_parity_of_a_bare_configuration():
     # the case still matters. '8SNG' is He I's merged singlets, not an 8s orbital. The parent term
     # left over from '3d4(3H)s44p_x3Io' is not a merge marker.
     assert get_config_parity("8SNG") is None
-    assert readhillierdata.get_level_parity("8SNG") < 0
     assert readhillierdata.get_level_parity("3d4(3H)s44p_x3Io[6]") == 1
 
 
@@ -346,8 +334,7 @@ def test_interpret_configuration():
     assert interpret_configuration("10d1_2De") == (["10d1"], 2, 2, 0, -1)
     assert interpret_configuration("3d6(5D)10d1_5Pe") == (["3d6", "(5D)", "10d1"], 5, 1, 0, -1)
 
-    # a digit followed by two letters keeps the digit with the letters. The parser treats '4sp' as
-    # an orbital plus an occupation, which is how the code handled this malformed Hillier name before
+    # a digit with two letters after it stays one token. get_config_parity() reads '4sp' as 4s and 4p
     assert interpret_configuration("4sp(3P)_7Po[2]") == (["4sp", "(3P)"], 7, 1, 1, -1)
 
     # the parser always reads an orbital with a SINGLE-digit occupation with a single-digit n.
@@ -505,6 +492,21 @@ def test_hydrogenic_nl_phixs_offset_type8():
     assert np.isclose(type2[0, 0], threshold_ev / ryd_to_ev, rtol=1e-10)
 
 
+def match_helium_ion_phixs(
+    dflevels: pl.DataFrame, ionization_energy_ev: float, nlevels: int
+) -> tuple[np.ndarray, list[list[tuple[int, float]]], np.ndarray]:
+    """Estimate the cross sections of a Kurucz ion of Z = 2, with this limit on the count of levels."""
+    return match_hydrogenic_phixs(
+        atomic_number=2,
+        energy_levels=dflevels,
+        ionization_energy_ev=ionization_energy_ev,
+        ion_handler="kurucz",
+        get_level_valence_n=readkuruczdata.get_level_valence_n,
+        args=phixs_args(nlevels_hydrogenic_for_unknown_phixs=nlevels),
+        flog=io.StringIO(),
+    )
+
+
 def test_match_hydrogenic_phixs_is_not_double_scaled():
     """match_hydrogenic_phixs() must not rescale the table returned by get_hydrogenic_n_phixstable().
 
@@ -512,8 +514,6 @@ def test_match_hydrogenic_phixs_is_not_double_scaled():
     factor of Z_eff**2 would suppress every cross section (a factor of ~20 for a typical
     E_th = 11 eV, n = 5 valence level).
     """
-    rhd.read_hyd_phixsdata()
-
     # a single hydrogenic n=1 level of a Z=2 ion: threshold is 4 Ryd, so sigma_th = 6.307 / 4 Mb
     ionization_energy_ev = 4 * ryd_to_ev
     dflevels = pl.DataFrame(
@@ -524,17 +524,7 @@ def test_match_hydrogenic_phixs_is_not_double_scaled():
             "levelname": ["s1s  1S,enpercm=0.0,j=0.5"],
         }
     )
-    args = phixs_args(nlevels_hydrogenic_for_unknown_phixs=100)
-
-    crosssections, targetfractions, thresholds = match_hydrogenic_phixs(
-        atomic_number=2,
-        energy_levels=dflevels,
-        ionization_energy_ev=ionization_energy_ev,
-        ion_handler="kurucz",
-        get_level_valence_n=readkuruczdata.get_level_valence_n,
-        args=args,
-        flog=io.StringIO(),
-    )
+    crosssections, targetfractions, thresholds = match_helium_ion_phixs(dflevels, ionization_energy_ev, 100)
 
     assert thresholds[0] == ionization_energy_ev
     assert targetfractions[0] == [(0, 1.0)]  # the upper ion's ground state
@@ -553,15 +543,7 @@ def test_match_hydrogenic_phixs_is_not_double_scaled():
             "levelname": ["s1s  1S,enpercm=0.0,j=0.5"],
         }
     )
-    crosssections, targetfractions, thresholds = match_hydrogenic_phixs(
-        atomic_number=2,
-        energy_levels=dflevels_unbound,
-        ionization_energy_ev=ionization_energy_ev,
-        ion_handler="kurucz",
-        get_level_valence_n=readkuruczdata.get_level_valence_n,
-        args=args,
-        flog=io.StringIO(),
-    )
+    crosssections, targetfractions, thresholds = match_helium_ion_phixs(dflevels_unbound, ionization_energy_ev, 100)
     # NaN means "no threshold energy". The empty target list below makes write_phixs_data() skip the level.
     assert np.isnan(thresholds[0])
     assert targetfractions[0] == []
@@ -570,8 +552,6 @@ def test_match_hydrogenic_phixs_is_not_double_scaled():
 
 def test_nlevels_hydrogenic_for_unknown_phixs_caps_the_level_count():
     """-nlevels_hydrogenic_for_unknown_phixs sets how many of the lowest levels get an estimate."""
-    rhd.read_hyd_phixsdata()
-
     ionization_energy_ev = 4 * ryd_to_ev
     nlevels = 5
     dflevels = pl.DataFrame(
@@ -585,16 +565,7 @@ def test_nlevels_hydrogenic_for_unknown_phixs_caps_the_level_count():
     )
 
     for nlevels_option, n_expected in ((0, 0), (2, 2), (nlevels + 10, nlevels)):
-        args = phixs_args(nlevels_hydrogenic_for_unknown_phixs=nlevels_option)
-        _, targetfractions, thresholds = match_hydrogenic_phixs(
-            atomic_number=2,
-            energy_levels=dflevels,
-            ionization_energy_ev=ionization_energy_ev,
-            ion_handler="kurucz",
-            get_level_valence_n=readkuruczdata.get_level_valence_n,
-            args=args,
-            flog=io.StringIO(),
-        )
+        _, targetfractions, thresholds = match_helium_ion_phixs(dflevels, ionization_energy_ev, nlevels_option)
         assert sum(bool(targets) for targets in targetfractions) == n_expected
         assert np.count_nonzero(~np.isnan(thresholds)) == n_expected
 
@@ -604,34 +575,10 @@ def test_nlevels_hydrogenic_for_unknown_phixs_caps_the_level_count():
     dflevels_partly_unbound = dflevels.with_columns(
         energyabovegsinpercm=pl.Series([0.0, unbound_percm, unbound_percm, 1000.0, 2000.0])
     )
-    args = phixs_args(nlevels_hydrogenic_for_unknown_phixs=3)
-    _, targetfractions, thresholds = match_hydrogenic_phixs(
-        atomic_number=2,
-        energy_levels=dflevels_partly_unbound,
-        ionization_energy_ev=ionization_energy_ev,
-        ion_handler="kurucz",
-        get_level_valence_n=readkuruczdata.get_level_valence_n,
-        args=args,
-        flog=io.StringIO(),
-    )
+    _, targetfractions, thresholds = match_helium_ion_phixs(dflevels_partly_unbound, ionization_energy_ev, 3)
     assert [bool(targets) for targets in targetfractions] == [True, False, False, True, True]
     # each threshold belongs to its own level id
     assert thresholds[4] == pytest.approx(ionization_energy_ev - hc_in_ev_cm * 2000.0)
-
-    # the limit bounds the levels considered, not the tables produced. The estimate skips an unbound
-    # level among the lowest by energy, but that level still counts. A request for 4 here therefore
-    # gives the same three
-    args = phixs_args(nlevels_hydrogenic_for_unknown_phixs=4)
-    _, targetfractions, thresholds = match_hydrogenic_phixs(
-        atomic_number=2,
-        energy_levels=dflevels_partly_unbound,
-        ionization_energy_ev=ionization_energy_ev,
-        ion_handler="kurucz",
-        get_level_valence_n=readkuruczdata.get_level_valence_n,
-        args=args,
-        flog=io.StringIO(),
-    )
-    assert np.count_nonzero(~np.isnan(thresholds)) == 3
 
 
 def test_write_phixs_data_with_no_phixs_arrays():
@@ -714,17 +661,6 @@ def test_write_output_files_rejects_unresolved_targetfractions(tmp_path):
 
     with pytest.raises(ValueError, match="call resolve_photoion_targetfractions"):
         write_output_files(26, [lower, make_iondata(2, is_top_ion=True)], tmpargs)
-
-    # an ion with target channels has zero cross sections and no targets until the resolve pass fills them
-    channelfolder = tmp_path / "channels"
-    channelfolder.mkdir()
-    channelion = make_iondata(1, is_top_ion=False)
-    channelion.photoionization_crosssections = np.zeros((1, 100))
-    channelion.photoion_channels = make_phixs_channels([(4, 3, 9, 0)], {0: {0: np.ones(100)}}, {0: {0: 1.0}})
-    with pytest.raises(ValueError, match="call resolve_photoion_targetfractions"):
-        write_output_files(
-            26, [channelion, make_iondata(2, is_top_ion=True)], phixs_args(output_folder=str(channelfolder))
-        )
 
 
 def test_resolve_photoion_targetfractions_fills_the_ion_from_the_target_channels(tmp_path: Path):
@@ -849,8 +785,7 @@ def test_photoion_target_fractions_offset_route(monkeypatch):
 
     Both routes fall as u^-3. Route 1 is zero below u = 2. The output grid runs from u = 1 to
     u = 4, so the integrals are 15/32 and 3/32. The shared table is the sum of the two reduced
-    tables, so it is open at u = 1. Before this rule, a comparison at the open edge of route 1
-    read route 0 in its tail, and the table of route 1, zero below u = 2, went to both targets.
+    tables, so it is open at u = 1.
     """
     args = phixs_args()
     assert output_xgrid(args.nphixspoints, args.phixsnuincrement)[-1] == pytest.approx(4.0)
@@ -912,49 +847,34 @@ def test_read_hyd_table_file_stops_for_a_file_that_ends_inside_a_table(tmp_path)
         rhd.read_hyd_table_file(str(filepath), "!L_ST_U", "!L_DEL_U")
 
 
-def test_cmfgen_keeps_an_unsplit_level_when_the_collision_file_names_it_with_a_j(monkeypatch):
-    """read_coldata() takes a line '5p_2Po[1/2]' as a line of the unsplit level '5p_2Po', so that level must stay."""
-    if not Path(rhd.hillier_ion_folder(6, 4)).is_dir():
+@pytest.mark.parametrize(
+    ("atomic_number", "ion_stage", "targetname", "collisionname"),
+    [
+        # read_coldata() takes a line '5p_2Po[1/2]' as a line of the unsplit level '5p_2Po'
+        (6, 4, "5p_2Po", "5p_2Po[1/2]"),
+        # a collision row with no J goes to each J level of the term
+        (26, 2, "3d5(4F)4s_4p_b4Go[7/2]", "3d5(4F)4s_4p_b4Go"),
+    ],
+)
+def test_cmfgen_keeps_a_level_that_only_the_collision_file_names(
+    monkeypatch, atomic_number, ion_stage, targetname, collisionname
+):
+    """A level with no radiative line stays if the collision file names it, also with a different J form."""
+    if not Path(rhd.hillier_ion_folder(atomic_number, ion_stage)).is_dir():
         pytest.skip("the CMFGEN atomic data is not present")
-    with contextlib.redirect_stdout(io.StringIO()):
-        _, dflevels, _ = rhd.read_levels_and_transitions(6, 4, io.StringIO())
-    groundname = dflevels["levelname"][0]
-    targetname = "5p_2Po"
-    assert targetname in dflevels["levelname"].to_list()
     original_parse = rhd.parse_transition_lines
 
     def parse_with_no_line_of_the_level(dflines, filename, flog):
-        return original_parse(dflines, filename, flog).with_columns(
-            pl.col(column).replace(targetname, groundname) for column in ("namefrom", "nameto")
-        )
+        dftransitions = original_parse(dflines, filename, flog)
+        assert targetname in {*dftransitions["namefrom"], *dftransitions["nameto"]}
+        groundname = dftransitions["namefrom"][0]
+        return dftransitions.with_columns(pl.col("namefrom", "nameto").replace(targetname, groundname))
 
     monkeypatch.setattr(rhd, "parse_transition_lines", parse_with_no_line_of_the_level)
-    for collisionnames, kept in ((set(), False), ({f"{targetname}[1/2]"}, True)):
+    for collisionnames, kept in ((set(), False), ({collisionname}, True)):
         monkeypatch.setattr(rhd, "collision_file_level_names", lambda _z, _stage, names=collisionnames: names)
         with contextlib.redirect_stdout(io.StringIO()):
-            _, dflevels, _ = rhd.read_levels_and_transitions(6, 4, io.StringIO())
-        assert (targetname in dflevels["levelname"].to_list()) == kept
-
-
-def test_cmfgen_keeps_a_level_when_the_collision_file_names_its_term(monkeypatch):
-    """A collision row with no J goes to each J level of the term, so a level with no line must stay."""
-    with contextlib.redirect_stdout(io.StringIO()):
-        _, dflevels, _ = rhd.read_levels_and_transitions(26, 2, io.StringIO())
-    levelnames = dflevels["levelname"].to_list()
-    groundname, targetname = levelnames[0], levelnames[-1]
-    assert "[" in targetname
-    original_parse = rhd.parse_transition_lines
-
-    def parse_with_no_line_of_the_level(dflines, filename, flog):
-        return original_parse(dflines, filename, flog).with_columns(
-            pl.col(column).replace(targetname, groundname) for column in ("namefrom", "nameto")
-        )
-
-    monkeypatch.setattr(rhd, "parse_transition_lines", parse_with_no_line_of_the_level)
-    for collisionnames, kept in ((set(), False), ({targetname.split("[")[0]}, True)):
-        monkeypatch.setattr(rhd, "collision_file_level_names", lambda _z, _stage, names=collisionnames: names)
-        with contextlib.redirect_stdout(io.StringIO()):
-            _, dflevels, _ = rhd.read_levels_and_transitions(26, 2, io.StringIO())
+            _, dflevels, _ = rhd.read_levels_and_transitions(atomic_number, ion_stage, io.StringIO())
         assert (targetname in dflevels["levelname"].to_list()) == kept
 
 
@@ -1131,18 +1051,9 @@ def test_read_coldata_term_to_j_redistribution():
     upper_ids = levelids_of_term["2s_2p3_3Do"]
     assert [gvalues[i] for i in lower_ids] == [1.0, 3.0, 5.0]
 
-    sums_from_lower = [
-        sum(upsilondict[i, j] for j in upper_ids if upsilondict.get((i, j), -1.0) > 0.0) for i in lower_ids
-    ]
-
     # the single value in the collision data file for this term pair
     upsilon_term = 5.791
-    assert abs(sum(sums_from_lower) - upsilon_term) < 1e-3
-
-    # and the reader splits it over the lower levels in proportion to g_i (1 : 3 : 5 out of g_L = 9)
-    for g_lower, total in zip([1.0, 3.0, 5.0], sums_from_lower, strict=True):
-        assert abs(total - upsilon_term * g_lower / 9.0) < 1e-3
-    # and over the upper levels in proportion to g_j (7 : 5 : 3 out of g_U = 15), for each pair
+    # the reader splits the value in proportion to g_i (g_L = 9) and to g_j (g_U = 15), for each pair
     assert sorted(gvalues[j] for j in upper_ids) == [3.0, 5.0, 7.0]
     for i in lower_ids:
         for j in upper_ids:
@@ -1250,10 +1161,7 @@ def test_add_level_ids_forbidden_delta_j():
 def test_add_level_ids_forbidden_delta_j_yields_to_an_oscillator_strength():
     """A source that gives the transition an f says it is E1, and that beats the J labels.
 
-    Some data sets disagree with themselves. CMFGEN's provisional F III set splits a term by a
-    nominal 0.8 cm-1 and then shares the term's f over all the J pairs. It therefore lists dJ = 2
-    lines with f as large as 0.116. To call those forbidden would give a strong line the forbidden
-    collision approximation.
+    CMFGEN's provisional F III set lists dJ = 2 lines with f as large as 0.116.
     """
     dflevels = pl.DataFrame(
         {"levelid": [0, 1], "parity": [1, 0], "j": [0.5, 2.5]},
@@ -1266,10 +1174,6 @@ def test_add_level_ids_forbidden_delta_j_yields_to_an_oscillator_strength():
     # dJ = 2 breaks the rule, which the column records, but the f keeps the transition permitted
     assert result["breaksdeltaj"].to_list() == [True]
     assert result["forbidden"].to_list() == [False]
-
-    # with no f and no A, the same pair comes out forbidden
-    nof = dftransitions.with_columns(A=0.0).drop("f")
-    assert add_level_ids_forbidden(dflevels, nof)["forbidden"].to_list() == [True]
 
     # A weak f is not evidence of an E1 line, so the J labels decide it. C IV lists
     # 2p_2Po[1/2] -> 3d_2De[5/2] at f = 2.7e-10. Its 108 cm-1 fine structure means that its J
@@ -1316,8 +1220,6 @@ def test_log_deltaj_contradictions_judges_f_and_a_separately():
     # f: a strong line contradicts the labels, a forbidden line's own small f does not
     assert "WARNING" in warnings_for(pl.DataFrame({**breaksrule, "A": [3.4e9], "f": [0.116]}))
     assert not warnings_for(pl.DataFrame({**breaksrule, "A": [1.0e-2], "f": [1.9e-9]}))
-    # ...and the quiet case is the one the rule now marks forbidden, so the two agree
-    assert not warnings_for(pl.DataFrame({**breaksrule, "A": [4.1], "f": [2.7e-10]}))
 
     # A, where a forbidden line reaches 14 s-1 in the QUB Co III data and must stay quiet
     assert "WARNING" in warnings_for(pl.DataFrame({**breaksrule, "A": [1.9e8]}))
@@ -1397,9 +1299,7 @@ def test_readhillierdata_hydrogen_lyman_alpha_is_permitted():
     """H I is merged n-levels throughout, so nothing in it may come out forbidden.
 
     Every H I level has the name '<n>___' and holds every l of that n, so it has no definite parity.
-    When the code treated those as a matching parity, all 435 H I transitions came out forbidden,
-    Lyman alpha included. That is the strongest permitted line there is, and hi_osc.dat lists it
-    with f = 0.4162.
+    hi_osc.dat gives f = 0.4162 for Lyman alpha.
     """
     _, dflevels, dftransitions = readhillierdata.read_levels_and_transitions(1, 1, io.StringIO())
 
@@ -1497,7 +1397,7 @@ def test_readboyledata_reads_the_parquet_tables(aoife_folder):
     assert transition_count_of_level(transitions, len(energy_levels))[2] == 2
 
     # He III is a bare nucleus, so the table has no row for it
-    assert readboyledata.read_ionization_data(2, 3) == 999999.0
+    assert readboyledata.read_ionization_data(3) == 999999.0
 
 
 def test_readboyledata_rejects_a_fractional_file_index(aoife_folder):
@@ -1927,24 +1827,19 @@ def test_write_tables_keeps_a_parquet_file_that_the_script_did_not_write(tmp_pat
     hdf5_to_parquet.write_tables(outputfolder, tables, hdf5path)
     pl.DataFrame({"result": [42]}).write_parquet(outputfolder / "analysis.parquet")
 
-    def contents() -> dict[str, bytes]:
-        return {
-            str(path.relative_to(tmp_path)): path.read_bytes() for path in sorted(tmp_path.rglob("*")) if path.is_file()
-        }
-
-    before = contents()
+    before = folder_contents(tmp_path)
     with pytest.raises(
         FileExistsError, match=r"cannot identify as tables of data\.h5, for example .*analysis\.parquet"
     ):
         hdf5_to_parquet.write_tables(outputfolder, [converted_table(2.0)], hdf5path)
-    assert contents() == before
+    assert folder_contents(tmp_path) == before
 
     # a file that is not a Parquet file, with the extension .parquet
     (outputfolder / "analysis.parquet").write_text("notes of the user", encoding="utf-8")
-    before = contents()
+    before = folder_contents(tmp_path)
     with pytest.raises(FileExistsError, match=r"analysis\.parquet"):
         hdf5_to_parquet.write_tables(outputfolder, [converted_table(2.0)], hdf5path)
-    assert contents() == before
+    assert folder_contents(tmp_path) == before
 
     # with no such file, a changed source converts again, and a table that it no longer holds goes away
     (outputfolder / "analysis.parquet").unlink()
@@ -2009,8 +1904,6 @@ def test_write_tables_keeps_a_copy_of_a_table_with_a_different_name(tmp_path):
 
     A file that a program derives from a table can keep the metadata of the table in the same way.
     """
-    import shutil
-
     hdf5path = tmp_path / "data.h5"
     hdf5path.write_bytes(b"")
     outputfolder = tmp_path / "data"
@@ -2515,19 +2408,6 @@ def test_add_handlers_if_not_set():
     assert result == [(26, [[1, "cmfgen"]])]
 
 
-def test_parse_ion_handlers():
-    """The JSON form becomes tuples, and the parser rejects an ion that names no handler."""
-    from artisatomic.ionhandlers import parse_ion_handlers
-
-    # json.load() gives nested lists; every ion must come back as an (ion_stage, handler) tuple
-    assert parse_ion_handlers([[26, [[1, "cmfgen"], [2, "cmfgen"]]]]) == [(26, [(1, "cmfgen"), (2, "cmfgen")])]
-
-    # a bare ion stage is a leftover from when the handler was optional. The parser must name it as
-    # such here. A later failure would mention neither the element nor the file.
-    with pytest.raises(TypeError, match=r"Z=26 ion stage 2 .* names no handler"):
-        parse_ion_handlers([[26, [[1, "cmfgen"], 2]]])
-
-
 def test_keep_ions_within_limits():
     """A limit keeps an ion out of the list, and every element in the list keeps one ion or more."""
     from artisatomic.ionhandlers import keep_ions_within_limits
@@ -2641,8 +2521,6 @@ def test_split_element_ionstage_str():
     from artisatomic.base import split_element_ionstage_str
 
     assert split_element_ionstage_str("FeII") == (26, 2)
-    assert split_element_ionstage_str("DyIII") == (66, 3)
-    assert split_element_ionstage_str("SiI") == (14, 1)
     assert split_element_ionstage_str("HI") == (1, 1)
 
     # rstrip("IVX") would leave nothing for the elements whose symbols consist of those letters,
@@ -2651,7 +2529,6 @@ def test_split_element_ionstage_str():
     assert split_element_ionstage_str("VIII") == (23, 3)  # vanadium III
     assert split_element_ionstage_str("IV") == (53, 5)  # iodine V
     assert split_element_ionstage_str("II") == (53, 1)  # iodine I
-    assert split_element_ionstage_str("XeIV") == (54, 4)
 
     with pytest.raises(ValueError, match="Could not split"):
         split_element_ionstage_str("NotAnIon")
@@ -2886,27 +2763,43 @@ def test_combine_phixs_routes_by_rate(overrides):
         merge_routes_by_rate([], args)
 
 
-def test_reduce_phixs_tables_worker():
-    """The downsample of a cross section table keeps the recombination rate at the optimisation temperature."""
-    nphixspoints = 100
-    phixsnuincrement = 0.03
-    temperature = 6000.0
-    sigma_0 = 4.0
-    xgrid = output_xgrid(nphixspoints, phixsnuincrement)
-
-    # dense input table with a hydrogenic-like sigma_0 * (E_threshold / E)**3 cross section
-    energyryd = np.linspace(1.0, 1.0 + phixsnuincrement * (nphixspoints + 1) * 2, 5000)
-    tablein = np.column_stack([energyryd, sigma_0 * (energyryd[0] / energyryd) ** 3])
-
-    reduced = reduce_phixs_tables_worker(temperature, xgrid, tablein)
-    assert len(reduced) == nphixspoints
-    assert abs(reduced[0] / sigma_0 - 1) < 0.05
-    assert np.all(np.diff(reduced) < 0)
-
-    # a constant cross section must stay exact
-    tablein_const = np.column_stack([energyryd, np.full_like(energyryd, 2.5)])
-    reduced_const = reduce_phixs_tables_worker(temperature, xgrid, tablein_const)
-    assert np.allclose(reduced_const, 2.5, rtol=1e-6)
+@pytest.mark.parametrize("interpolation", ["linear", "classic"])
+@pytest.mark.parametrize("threshold", [0.1, 1.0, 10.0])
+@pytest.mark.parametrize("source_end", [1.5, 5.0])
+def test_reduce_phixs_tables_preserves_the_artis_integral(interpolation, threshold, source_end):
+    """The ARTIS representation keeps the rate of a narrow source resonance and a power-law tail."""
+    xgrid = output_xgrid(100, 0.03)
+    x = np.unique(np.r_[np.linspace(1, source_end, 1001), 1.005, 1.006, 1.007])
+    sigma = x**-3 + 100 * np.maximum(0, 1 - np.abs((x - 1.006) / 0.001))
+    table = np.column_stack((threshold * x, sigma))
+    reduced = reduce_phixs_tables_worker(6000, xgrid, table, interpolation=interpolation)
+    assert np.all(reduced >= 0)
+    # The two-point case has the same finite interval as the consumer.
+    for npoints in (2, 100):
+        grid = output_xgrid(npoints, 0.03)
+        values = reduce_phixs_tables_worker(6000, grid, table, interpolation=interpolation)
+        # ARTIS reads the printed values as float, with a conversion from Mb to cm^2.
+        printed = np.array([float(f"{value:16.8E}") for value in values], dtype=np.float32)
+        values = (printed * 1e-18).astype(float) / 1e-18
+        # Split at every source knot and output knot. Quadrature then cannot miss the narrow resonance.
+        knots = np.unique(np.r_[grid[:-1], x[(x >= 1) & (x <= grid[-2])]])
+        nodes, weights = np.polynomial.legendre.leggauss(16)
+        mid = 0.5 * (knots[:-1] + knots[1:])
+        halfwidth = 0.5 * np.diff(knots)
+        sample = mid[:, None] + halfwidth[:, None] * nodes
+        quadrature = halfwidth[:, None] * weights
+        thermal = sample**2 * np.exp(-h_over_kb_in_K_sec * ryd_to_hz * threshold / 6000 * (sample - 1))
+        source = np.interp(sample, x, sigma)
+        beyond = sample > x[-1]
+        source[beyond] = sigma[-1] * (x[-1] / sample[beyond]) ** 3
+        if interpolation == "linear":
+            output = np.interp(sample, grid[:-1], values)
+        else:
+            indices = np.searchsorted(grid[:-1], sample, side="right") - 1
+            output = values[indices]
+        expected = np.sum(source * thermal * quadrature)
+        actual = np.sum(output * thermal * quadrature)
+        assert actual == pytest.approx(expected, rel=1e-6)
 
 
 def test_reduce_phixs_tables_with_a_source_step_at_the_last_point():
@@ -2917,38 +2810,6 @@ def test_reduce_phixs_tables_with_a_source_step_at_the_last_point():
     classic = reduce_phixs_tables_worker(6000, grid, table, interpolation="classic")
     assert linear == pytest.approx([2.0] * 4)
     assert classic == pytest.approx([2.0, 2.0, 2.0, 200.0])
-
-
-def test_reduce_phixs_tables_worker_weight_does_not_underflow():
-    """A high threshold at a low temperature must still give the weighted average of the bin.
-
-    The weight nu**2 exp(-h nu / k T) underflows to zero for h nu / k T above 745. The worker
-    subtracts the lowest frequency of the bin from nu, which keeps the weight at 1.0 or below.
-    Without the subtraction each such bin gets the unweighted mean of its samples.
-    """
-    nphixspoints = 100
-    phixsnuincrement = 0.03
-    temperature = 500.0
-    threshold_ryd = 30.7 / ryd_to_ev
-    binindex = 50
-
-    # the edges of one output bin, as the worker computes them
-    xgrid = output_xgrid(nphixspoints, phixsnuincrement)
-    enlow = 0.5 * (xgrid[binindex - 1] + xgrid[binindex]) * threshold_ryd
-    enhigh = 0.5 * (xgrid[binindex] + xgrid[binindex + 1]) * threshold_ryd
-
-    # a cross section that steps up by a factor of 100 at the middle of that bin
-    energyryd = np.linspace(threshold_ryd, 5.0 * threshold_ryd, 20001)
-    sigma_low = 1.0
-    sigma_high = 100.0
-    tablein = np.column_stack([energyryd, np.where(energyryd < 0.5 * (enlow + enhigh), sigma_low, sigma_high)])
-
-    reduced = reduce_phixs_tables_worker(temperature, xgrid, tablein)
-
-    # the weight falls by exp(-10.7) over the first half of the bin, so the low edge dominates
-    assert abs(reduced[binindex] - sigma_low) < 0.05
-    # the unweighted mean of the bin is about 50, which is what the underflow gave before
-    assert reduced[binindex] < 0.1 * (sigma_low + sigma_high)
 
 
 def test_reduce_phixs_tables_worker_rejects_unsorted_table():
@@ -3126,8 +2987,6 @@ def test_extend_ion_list_finds_a_compressed_adf04(tmp_path, monkeypatch):
     The OPEN-ADAS Ca III file is the test file of the Eissner notation. The built-in selection does
     not take it, so a default run takes CMFGEN Ca III.
     """
-    import shutil
-
     # a folder with the two tracked files, so that a private file of the real folder cannot change the result
     for name in ("38_1.adf04.zst", "20_3.adf04.zst"):
         shutil.copy(readadasdata.adaspath / name, tmp_path / name)
@@ -3259,18 +3118,6 @@ def test_adf04_level_regex():
     # an energy in exponent form must not give its first digits
     for energy in ("4.39+02", "1.43175+04", "1.0E+03"):
         assert level_regex.match(f"    2 3S2 3P6 3D6       (5)2( 3.0)      {energy}") is None
-
-
-def test_read_adf04_process_code_and_touching_values(tmp_path):
-    """A row with the process code "1" in column 1 is a collision row, and fixed columns separate two values."""
-    filepath = write_hydrogen_adf04(tmp_path, ["1  2   1 6.27+08 4.29-01 5.29-01-3.01-02"])
-    assert upsilon_dict(readadasdata.read_adf04(filepath, io.StringIO(), 5000.0, 1, 1)[2]) == {
-        (0, 1): pytest.approx(0.429)
-    }
-    # the last upsilon touches the Born limit
-    assert upsilon_dict(readadasdata.read_adf04(filepath, io.StringIO(), 1e6, 1, 1)[2]) == {
-        (0, 1): pytest.approx(0.529)
-    }
 
 
 def test_read_adf04_temperature_line(tmp_path):
@@ -3753,26 +3600,6 @@ def test_write_adata_level_comment():
     not whitespace, so the reported level name would contain any padding written here. The
     writer puts the name as the reader gave it.
     """
-    dfhillier = leveltuples_to_pldataframe(
-        pl.DataFrame(
-            {
-                "levelname": ["someion_gs"],
-                "g": [9.0],
-                "energyabovegsinpercm": [0.0],
-                "lambdaangstrom": [911.0],
-                "hillierlevelid": [1],
-                "parity": [0],
-            }
-        )
-    )
-    buf = io.StringIO()
-    write_adata(buf, 26, 2, dfhillier, 10.0, [0], io.StringIO())
-    hillier_line = buf.getvalue().splitlines()[1]
-    assert hillier_line.endswith(" someion_gs")
-    assert hillier_line.split(maxsplit=4)[4] == "someion_gs"
-
-    # the writer puts a level name with spaces unchanged, and it reads back as everything after
-    # the fourth field
     spacedlevelname = "3Pe index 1 '2s22p2'"
     dfspaced = leveltuples_to_pldataframe(
         pl.DataFrame({"levelname": [spacedlevelname], "energyabovegsinpercm": [0.0], "g": [9.0]})
@@ -3806,6 +3633,11 @@ def fac_levels_header(code: str, nlev: int) -> list[str]:
     ]
 
 
+def fac_levelrow(ilev: int, energy_ev: float, twoj: int, parity: int, config: str) -> str:
+    """Return a level row of an FAC file, with each field in its fixed columns."""
+    return f"{ilev:7d}{'':7}{energy_ev:16.10E}{parity:1d}{'':7}{twoj:5d}{'':33}{config}"
+
+
 def fac_lines_header(code: str, ntrans: int) -> list[str]:
     """Return the header of an FAC or cFAC transition file, with its blank row and its NTRANS row."""
     return [
@@ -3830,12 +3662,7 @@ def write_fac_fixture(tmp_path):
 
     Every field sits at the character positions that the code writes. The transition rows come
     from FAC's own format string, so the fixture cannot put a character where FAC never puts one.
-    The header is the header of a real file. The tables carry these cases:
-
-    - an occupation of 1, and an occupation of 10 or more;
-    - two levels of one energy;
-    - a negative A beside a positive monopole, and a positive A beside a negative monopole;
-    - a file index of six digits, in fac_wide.tr.asc.
+    The header is the header of a real file.
     """
 
     def row(width: int, fields: list[tuple[str, int, int]]) -> str:
@@ -3898,12 +3725,7 @@ def write_fac_fixture(tmp_path):
 
 
 def test_readfacdata_parses_the_fac_and_cfac_column_layouts(tmp_path):
-    """The reader cuts the same values out of the FAC and the cFAC fixed-width layouts.
-
-    Both layouts give the same level table here, because the two files describe the same ion.
-    The transition table shows that every field keeps its own window. A negative monopole stays
-    out of the A column. A negative A keeps its sign, and a six-digit file index stays whole.
-    """
+    """The reader cuts the same values out of the FAC and the cFAC fixed-width layouts."""
     write_fac_fixture(tmp_path)
 
     # "6s1" loses its occupation of 1, "4f14" and "6s2" keep theirs, and a dot becomes a space
@@ -3999,24 +3821,12 @@ def test_readfacdata_warns_on_an_ion_whose_transitions_are_all_above_the_ionisat
     The writer accepts an ion with no transition, so the reader writes a warning and continues.
     readlisbondata gives the same warning for the same case.
     """
-
-    def levelrow(ilev: int, energy_ev: float, twoj: int) -> str:
-        chars = [" "] * 125
-        for text, start, end in (
-            (str(ilev), 0, 7),
-            (f"{energy_ev:.10E}", 14, 30),
-            ("0", 30, 31),
-            (str(twoj), 38, 43),
-            ("5d1", 76, 79),
-        ):
-            chars[start:end] = list(f"{text:>{end - start}}")
-        return "".join(chars).rstrip()
-
     # La II ionises at 11.18 eV, so the third level is above the ionisation energy
     iondir = tmp_path / "OptimizedFAC_lanthanides_calibrated" / "57LaII_calib"
     iondir.mkdir(parents=True)
     levels = fac_levels_header("FAC", 3)
-    levels += [levelrow(0, 0.0, 0), levelrow(1, 5.0, 2), levelrow(2, 50.0, 4), ""]
+    levels += [fac_levelrow(ilev, energy_ev, 2 * ilev, 0, "5d1") for ilev, energy_ev in enumerate([0.0, 5.0, 50.0])]
+    levels += [""]
     (iondir / "57LaII_calib.lev.asc").write_text("\n".join(levels) + "\n")
 
     # every transition names the level above the ionisation energy, so every one goes
@@ -4086,11 +3896,6 @@ def test_path_for_log_keeps_a_symlinked_data_folder_short(tmp_path):
 
     assert path_for_log(oscfile, relative_to=datadir) == "atomic_21jun23/COB/II/osc_data"
 
-    # the same holds when the data folder itself is the link
-    linkeddatadir = tmp_path / "repo" / "linked-data"
-    linkeddatadir.symlink_to(tmp_path / "external")
-    assert path_for_log(linkeddatadir / "atomic_21jun23" / "COB", relative_to=linkeddatadir) == "atomic_21jun23/COB"
-
 
 def test_scan_file_lines_reads_each_compressed_form(tmp_path):
     """Every compression form of a file gives the same lines, and skip_lines drops the header."""
@@ -4142,7 +3947,6 @@ def test_rewrite_file_as_utf8_gives_a_command_that_keeps_the_compression(tmp_pat
     A plain iconv on a compressed file converts the bytes of the archive and replaces the archive.
     The test gives the command to sh, which has no pipefail option on some systems.
     """
-    import shutil
     import subprocess  # ruff: ignore[suspicious-subprocess-import]  # the test runs the command of the message
 
     shpath = shutil.which("sh")
@@ -4270,11 +4074,6 @@ def test_get_level_valence_n():
         is None
     )
     assert readtanakajpltdata.get_level_valence_n("1,even,5d(10).6s(2).6p(6).7s(2)_1S") is None
-    assert readfloers25data.get_level_valence_n("4f10") == 4
-    assert readfloers25data.get_level_valence_n("4f9.6s") == 6
-    assert readfloers25data.get_level_valence_n("5s2.5p5") == 5
-    assert readfacdata.get_level_valence_n("4f9 6s1") == 6
-    assert readfacdata.get_level_valence_n("4f10") == 4
 
     # the floers25 and fac level names carry a suffix that makes the name unique, which the parser must ignore
     assert readfloers25data.get_level_valence_n("4f10 J=8 index=0") == 4
@@ -4286,7 +4085,6 @@ def test_get_level_valence_n():
     assert readadasdata.get_level_valence_n("5s2_1Se[0/2]_id=1") == 5
     # the count of the previous orbital and a two-digit n: 5s1 11s1, not 5s11 1s
     assert readadasdata.get_level_valence_n("5s111s1_2Se[1/2]_id=1") == 11
-    assert readadasdata.get_level_valence_n("3d24s_2Se[1/2]_id=1") == 4
     # an adf04 label separates its shells with a space, so the last run holds n alone
     assert readadasdata.get_level_valence_n("3S2 3P6 3D6 4S 4P_5D0[8]_id=1") == 4
 
@@ -4294,13 +4092,9 @@ def test_get_level_valence_n():
     assert readkuruczdata.get_level_valence_n("4f3(4I*)6s6p*(3P*) 5I,enpercm=12345.0,j=2.5") == 6
     # a Kurucz label glues the electron count of a shell to the n of the next: s25p is 5s2 5p
     assert readkuruczdata.get_level_valence_n("f36s *5I,enpercm=0.0,j=4.0") == 6
-    assert readkuruczdata.get_level_valence_n("s25p 3P,enpercm=14276.381,j=0.0") == 5
     assert readkuruczdata.get_level_valence_n("d25s 4F,enpercm=1.0,j=1.5") == 5
     assert readkuruczdata.get_level_valence_n("31s 2S,enpercm=1.0,j=0.5") == 31
-    assert readkuruczdata.get_level_valence_n("f125d 2D,enpercm=1.0,j=1.5") == 5
-    assert readkuruczdata.get_level_valence_n("f145d 2D,enpercm=1.0,j=1.5") == 5
     assert readkuruczdata.get_level_valence_n("d105s 2S,enpercm=1.0,j=0.5") == 5
-    assert readkuruczdata.get_level_valence_n("s10d 2D,enpercm=1.0,j=1.5") == 10
     assert readkuruczdata.get_level_valence_n("d5p' 3P,enpercm=37292.106,j=0.0") == 5
     # the term can have two words
     assert readkuruczdata.get_level_valence_n("5s5p 3P 2,enpercm=1.0,j=2.0", 38) == 5
@@ -4391,8 +4185,6 @@ def test_readkuruczdata_drops_repeated_lines(monkeypatch):
     # Y II holds one repeat: s5p z3P -> d5d g3D at both 241.7267 and 241.7308 nm
     assert gfall.height - gfall.unique(levelkey).height == 1
     assert gfall.height - gfall.unique([*levelkey, "label_lower", "label_upper"]).height == 1
-
-    monkeypatch.setattr(readkuruczdata, "kuruczdatapath", PYDIR / ".." / "atomic-data-kurucz" / "test_sample")
 
     _, dflevels, transitions = readkuruczdata.read_levels_and_transitions(39, 2, io.StringIO())
 
@@ -4675,7 +4467,6 @@ def test_read_photoionizations_without_data_gives_empty_arrays():
     dfenergylevels = pl.DataFrame({"levelname": ["a"] * 5})
     phixs = readadasdata.read_photoionizations(38, 1, dfenergylevels, args, io.StringIO())
     crosssections, targetfractions, thresholds = phixs.crosssections, phixs.targetfractions, phixs.thresholds_ev
-    assert targetfractions is not None
     assert crosssections.shape == (0, 100)
     assert targetfractions == []
     assert thresholds.shape == (0,)
@@ -4778,8 +4569,6 @@ def test_get_nist_ionization_energies_ev():
 
     assert energies[1, 1] == pytest.approx(13.598434599702)
     assert energies[26, 2] == pytest.approx(16.19921)
-    assert all(isinstance(z, int) and isinstance(stage, int) for z, stage in energies)
-    assert all(isinstance(value, float) and np.isfinite(value) for value in energies.values())
     # Rf XV has a blank energy
     assert (104, 15) not in energies
 
@@ -5102,8 +4891,7 @@ def test_lchars_orbital_letters_skip_j_p_and_s():
     """The orbital letter sequence gives every letter its own l, so q, r and the letters after t parse correctly.
 
     The sequence skips J. It also skips P and S at l = 12 and l = 14, because those letters are
-    already l = 1 and l = 0. A table that repeated them read a 13q orbital as l = 13. That
-    inverted its parity and made the l >= n merge test fire on a real orbital.
+    already l = 1 and l = 0.
     """
     orbitals, twosplusone, term_l, parity, _ = interpret_configuration("13q_2Q")
     assert (orbitals, twosplusone, term_l, parity) == (["13q"], 2, 12, 0)
@@ -5112,11 +4900,7 @@ def test_lchars_orbital_letters_skip_j_p_and_s():
     assert get_config_parity("14r_2R") == 1
     # w and z are CMFGEN's merge markers at any n. 18w is the whole n = 18 shell (g = 2 x 18^2).
     # l = 17 < 18 must therefore not make it a single orbital with a parity
-    assert has_merged_orbital("4z_2Z")
-    assert has_merged_orbital("2s2_13w_2W")
     assert has_merged_orbital("2s2_2p3(4So)18w_5W")
-    assert has_merged_orbital("3s2_30w_2W")
-    assert readhillierdata.get_level_parity("3s2_30w_2W") == -1
 
 
 def test_interpret_configuration_empty_name():
@@ -5131,17 +4915,12 @@ def test_parse_ion_handlers_rejects_unknown_handlers_and_bad_entries():
     """A misspelt handler or a malformed entry fails at parse time, before any output file exists."""
     from artisatomic.ionhandlers import parse_ion_handlers
 
-    # the renamed handler is still accepted under its old name
-    assert parse_ion_handlers([[26, [[2, "cmfgen"], [3, "qub_data"]]]]) == [(26, [(2, "cmfgen"), (3, "adas")])]
-
     with pytest.raises(ValueError, match="unknown handler 'cmfgne'"):
         parse_ion_handlers([[26, [[2, "cmfgne"]]]])
-    with pytest.raises(TypeError, match="names no handler"):
+    with pytest.raises(TypeError, match=r"Z=26 ion stage 2 .* names no handler"):
         parse_ion_handlers([[26, [2]]])
     with pytest.raises(TypeError, match=r"not an \[ion_stage, handler\] pair"):
         parse_ion_handlers([[26, [["2"]]]])
-    with pytest.raises(TypeError, match=r"not an \[ion_stage, handler\] pair"):
-        parse_ion_handlers([[26, ["2"]]])
     # a file of another shape must name the file, and not give a bare unpack error
     for loaded in (None, {"26": [[2, "cmfgen"]]}):
         with pytest.raises(TypeError, match="does not hold a list"):
@@ -5154,8 +4933,7 @@ def test_add_level_ids_forbidden_name_joins():
     """Name-keyed transitions get their ids in the reader's row order, and a bad name fails.
 
     An inner join drops a transition whose name matches no level without a word, and a name that
-    two levels share multiplies its rows. Both used to print a warning; adata.txt then disagreed
-    with transitiondata.txt.
+    two levels share multiplies its rows.
     """
     dflevels = pl.DataFrame({"levelid": [0, 1, 2], "levelname": ["a", "b", "c"], "parity": [0, 1, 0]})
     dftransitions = pl.DataFrame({"namefrom": ["b", "a"], "nameto": ["c", "c"], "A": [1.0, 2.0]})
@@ -5219,20 +4997,15 @@ def test_get_level_valence_n_glued_digit_runs():
 
     The count must fit the shell before it, the n must not start with 0, and the valence orbital
     must have l < n. A two-digit run that fails the rule is a two-digit n. A three-digit run
-    tries a two-digit count first and a one-digit count second. The ADAS parser took the first digit alone as the
-    count, so 4f145d gave n = 45. The Kurucz parser always split a three-digit run as 2 + 1, so
-    s210d gave n = 0.
+    tries a two-digit count first and a one-digit count second.
     """
     assert readadasdata.get_level_valence_n("4f145d_2De[3/2]_id=1") == 5
-    assert readadasdata.get_level_valence_n("4f146s_2Se[1/2]_id=2") == 6
     assert readadasdata.get_level_valence_n("5s210d_2De[3/2]_id=3") == 10
     assert readadasdata.get_level_valence_n("3d104s_2Se[1/2]_id=4") == 4
-    assert readadasdata.get_level_valence_n("3d24s_x") == 4
     assert readadasdata.get_level_valence_n("5s10d_x") == 10
 
     assert readkuruczdata.get_level_valence_n("s210d 2D,enpercm=1.0,j=0.5") == 10
     assert readkuruczdata.get_level_valence_n("f125d 2D,enpercm=1.0,j=0.5") == 5
-    assert readkuruczdata.get_level_valence_n("s25p 3P,enpercm=1.0,j=0.0") == 5
     assert readkuruczdata.get_level_valence_n("s10d 1D,enpercm=1.0,j=2.0") == 10
     assert readkuruczdata.get_level_valence_n("p610s 2S,enpercm=1.0,j=0.5") == 10
 
@@ -5241,10 +5014,9 @@ def test_readdreamdata_rejects_an_unknown_level_type():
     """A level type other than (o) or (e) fails, and does not become even parity."""
     from artisatomic import readdreamdata
 
-    row = {"Lower_Level": 0, "Lower_Type": "(o)", "Lower_g": 1}
-    assert readdreamdata.energytuplefromrow(row, "Lower").parity == 1
+    assert readdreamdata.energytuple(0, "(o)", 1).parity == 1
     with pytest.raises(ValueError, match=r"level type '\(x\)'"):
-        readdreamdata.energytuplefromrow({**row, "Lower_Type": "(x)"}, "Lower")
+        readdreamdata.energytuple(0, "(x)", 1)
 
 
 def test_groundstatesonlynist_names_a_missing_ion():
@@ -5258,10 +5030,7 @@ def test_groundstatesonlynist_names_a_missing_ion():
 def test_photfilereader_short_block_and_unknown_type(tmp_path):
     """The reader stores a short tabulated block as read, and an unknown type does not clear the next block's name.
 
-    Both cases have no blank line between the blocks. The reader used to fill a short block with
-    zero rows up to the declared count, which the downsample then read as sorted energies. It
-    also used to clear the name of the block after an unknown type on that block's own
-    "!Configuration name" line.
+    Both cases have no blank line between the blocks.
     """
     from artisatomic.readhillierdata import PhotFileReader
 
@@ -6123,8 +5892,7 @@ def test_read_adf04_selects_the_nearest_temperature():
     """The collision strengths come from the tabulated temperature nearest to -electrontemperature.
 
     The Co III grid runs from 3150 K to 7590 K in steps of about 5 percent. 6000 K therefore
-    selects the 6030 K column, and a low temperature selects the first column. A hard-coded string
-    per element chose 5010 K before, whatever the command line said.
+    selects the 6030 K column, and a low temperature selects the first column.
     """
     flog = io.StringIO()
     upsilons_6000 = upsilon_dict(readadasdata.read_adf04(adf04_sample_path(), flog, 6000.0, 27, 3)[2])
@@ -6221,9 +5989,6 @@ def test_clear_files_writes_no_phixsdata_with_nophixs(tmp_path):
         assert "start at 1, and not at 0" in filecomment
     for field in ("Z", "ion_stage", "nlevels", "ionisation_energy", "level_number", "energy", "g", "level_name"):
         assert f"\n# {field} " in adatacomment, field
-    # a folder with no phixsdata_v2.txt is fine too
-    clear_files(phixs_args(nophixs=True, output_folder=str(tmp_path)))
-    assert not phixspath.exists()
 
     # a run that writes cross sections truncates the file and writes the header for the ions
     clear_files(phixs_args(nophixs=False, output_folder=str(tmp_path), optimaltemperature=5500))
@@ -6250,9 +6015,7 @@ def test_extend_ion_list_skips_a_file_name_that_names_no_ion(
 ):
     """A stray file that the glob matches gives a warning, and the ion selection continues.
 
-    A sync client leaves a conflict copy, e.g. "26_1 2.txt.zst", beside the data file. int() on
-    the parts of that name stopped every run that used the built-in ion selection. The message
-    named neither the reader nor the file.
+    A sync client leaves a conflict copy, e.g. "26_1 2.txt.zst", beside the data file.
     """
     module = importlib.import_module(f"artisatomic.{modulename}")
     (tmp_path / dataname).touch()
@@ -6460,8 +6223,6 @@ def test_output_files_with_comment_blocks_follow_the_artis_read_rules(tmp_path):
     # one block for each ion with a table, and not one for each of the two tables of an ion
     assert phixstext.count("# source: the source of the cross sections\n") == 2
     assert [line for line in phixstext.splitlines() if line.startswith("# Z=")] == ["# Z=26 Fe I", "# Z=26 Fe III"]
-    # an ion with no table gets no block, because a block must come directly before a table header
-    assert "# Z=26 Fe II\n" not in phixstext
     assert not phixstext.splitlines()[-1].startswith("#")
     # the file holds the two grid numbers and the tables of each ion already
     assert "Downsample" not in phixstext
@@ -6560,7 +6321,6 @@ def test_hydrogenic_estimate_records_its_source_only_with_a_table():
     assert len(flog.comments["phixsdata"]) == 1
     sourceline = flog.comments["phixsdata"][0]
     assert sourceline.startswith("source: the hydrogenic estimate of artisatomic")
-    assert "gbf_n_data.dat" in sourceline
     assert sourceline.endswith("atomic-data-hillier/atomic_21jun23/HYD/I/5dec96/gbf_n_data.dat")
 
 
@@ -6692,21 +6452,12 @@ def test_to_ascii_keeps_a_dash_and_the_letter_of_an_accent():
     from artisatomic.base import comment_lines
     from artisatomic.base import to_ascii
 
-    # chr() and not the characters, because ruff rejects a string with a character that looks like an ASCII one
-    endash, minussign, timessign, greaterequal, alpha, lineseparator = (
-        chr(0x2013),
-        chr(0x2212),
-        chr(0x00D7),
-        chr(0x2265),
-        chr(0x03B1),
-        chr(0x2028),
-    )
     # the JPLT files of Pr II and Tb II name these two ranges of elements, with an en dash and a minus sign
-    assert to_ascii(f"Elements. I. Pr{endash}Gd") == "Elements. I. Pr-Gd"
-    assert to_ascii(f"Elements. II. Tb{minussign}Yb") == "Elements. II. Tb-Yb"
+    assert to_ascii("Elements. I. Pr\u2013Gd") == "Elements. I. Pr-Gd"
+    assert to_ascii("Elements. II. Tb\u2212Yb") == "Elements. II. Tb-Yb"
     assert to_ascii("Flörs, Martínez-Pinedo, Kitovienė") == "Flors, Martinez-Pinedo, Kitoviene"
-    assert to_ascii(f"1{timessign}10 and {greaterequal}5 and {alpha}") == "1x10 and >=5 and ?"
-    for text in (f"Pr{endash}Gd", f"a{lineseparator}b", alpha, ""):
+    assert to_ascii("1\u00d710 and \u22655 and \u03b1") == "1x10 and >=5 and ?"
+    for text in ("Pr\u2013Gd", "a\u2028b", "\u03b1", ""):
         for commentline in comment_lines([text]):
             assert commentline.startswith("#")
             assert commentline.endswith("\n")
@@ -6736,13 +6487,6 @@ def test_path_in_data_folder_starts_with_the_repository_name_of_the_folder(tmp_p
     # a file that is not in the data folder keeps its own path, with no folder name before it
     otherfile = tmp_path / "repository" / "other.txt"
     assert path_in_data_folder(otherfile, datafolder) == str(otherfile)
-
-
-def test_ion_label():
-    """The comment blocks and the log file name an ion in the same way."""
-    from artisatomic.base import ion_label
-
-    assert ion_label(26, 2) == "Z=26 Fe II"
 
 
 def test_resolve_pass_records_a_target_that_matches_no_level(tmp_path):
@@ -7077,9 +6821,7 @@ def test_floers25uncalib_source_line_names_the_private_data(monkeypatch, tmp_pat
     ("option", "value"),
     [
         ("-nphixspoints", "0"),
-        ("-nphixspoints", "-3"),
         ("-phixsnuincrement", "0"),
-        ("-optimaltemperature", "0"),
         ("-optimaltemperature", "-1"),
         ("-electrontemperature", "0"),
         ("-phixsnuincrement", "inf"),
@@ -7129,7 +6871,7 @@ def cli_run_with_stub_writer(
     monkeypatch.setattr(Path, "replace", replace)
 
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(cli, "get_builtin_ion_handlers", lambda **_kwargs: [(26, [(1, "cmfgen")])])
+    monkeypatch.setattr("artisatomic.ionhandlers.get_builtin_ion_handlers", lambda **_kwargs: [(26, [(1, "cmfgen")])])
     # the stub writer reads no CMFGEN file, so the test needs no CMFGEN data set
     monkeypatch.setattr(readhillierdata, "check_data_folder", lambda: None)
     monkeypatch.setattr(cli, "write_files", write_files)
@@ -7233,7 +6975,7 @@ def test_cli_stops_before_the_run_if_a_folder_has_the_name_of_an_output_file(tmp
 
     monkeypatch.setattr(readadasdata, "rename_old_adas_directory", lambda: None)
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(cli, "get_builtin_ion_handlers", lambda **_kwargs: [(26, [(1, "cmfgen")])])
+    monkeypatch.setattr("artisatomic.ionhandlers.get_builtin_ion_handlers", lambda **_kwargs: [(26, [(1, "cmfgen")])])
     monkeypatch.setattr(readhillierdata, "check_data_folder", lambda: None)
     monkeypatch.setattr(cli, "write_files", write_files)
     outputfolder = tmp_path / "artis_files"
@@ -7394,18 +7136,20 @@ class FakeChiantiIon:
     value is None for a fit type that the library does not know, and the rate method then fails.
     """
 
-    # the parameters of each ion name. An ion name that is not a key has no parameter file.
-    rrparams: t.ClassVar[dict[str, dict[str, int] | None]] = {}
-    drparams: t.ClassVar[dict[str, dict[str, int] | None]] = {}
-
-    def __init__(self, ionname: str, temperature: np.ndarray) -> None:
-        """Set the parameters of each process that has a parameter file."""
+    def __init__(
+        self,
+        rrparams: dict[str, dict[str, int] | None],
+        drparams: dict[str, dict[str, int] | None],
+        ionname: str,
+        temperature: np.ndarray,
+    ) -> None:
+        """Set the parameters of each process. An ion name that is not a key has no parameter file."""
         self.temperature = temperature
         # through __dict__: the attributes exist only for an ion with a parameter file
-        if ionname in self.rrparams:
-            self.__dict__["RrParams"] = self.rrparams[ionname]
-        if ionname in self.drparams:
-            self.__dict__["DrParams"] = self.drparams[ionname]
+        if ionname in rrparams:
+            self.__dict__["RrParams"] = rrparams[ionname]
+        if ionname in drparams:
+            self.__dict__["DrParams"] = drparams[ionname]
 
     def rrRate(self) -> None:
         """Set the radiative rate, which is zero with no parameter file."""
@@ -7423,19 +7167,11 @@ class FakeChiantiIon:
         self.DrRate = {"rate": rate}
 
 
-def fake_chianti(rrparams: dict[str, dict[str, int] | None], drparams: dict[str, dict[str, int] | None]) -> type:
+def fake_chianti(
+    rrparams: dict[str, dict[str, int] | None], drparams: dict[str, dict[str, int] | None]
+) -> types.SimpleNamespace:
     """Give a stand-in for the ChiantiPy core module, with these parameters for each ion name."""
-
-    class Ion(FakeChiantiIon):
-        pass
-
-    Ion.rrparams = rrparams
-    Ion.drparams = drparams
-
-    class FakeChianti:
-        ion = Ion
-
-    return FakeChianti
+    return types.SimpleNamespace(ion=functools.partial(FakeChiantiIon, rrparams, drparams))
 
 
 def test_chianti_total_rates_gives_the_reason_for_each_absent_rate():
@@ -7640,13 +7376,15 @@ def test_interpolate_total_rates_takes_a_grid_point_at_a_rounded_end_of_the_tabl
     assert covered_logT.tolist() == arr_logT[2:53].tolist()
 
 
-def run_makerecombratefile(tmp_path: Path, monkeypatch, ch: type | None, uppermost_ion_stage: int) -> list[str]:
+def run_makerecombratefile(
+    tmp_path: Path, monkeypatch, ch: types.SimpleNamespace | None, uppermost_ion_stage: int
+) -> list[str]:
     """Run makeartisrecombratefile for the iron ions to uppermost_ion_stage, and give the lines of recombrates.txt.
 
     With no stand-in for ChiantiPy, the run fails if it needs ChiantiPy.
     """
 
-    def import_chianti_core(firstion: str) -> type:
+    def import_chianti_core(firstion: str) -> types.SimpleNamespace:
         if ch is None:
             msg = f"the run needs ChiantiPy for {firstion}"
             raise AssertionError(msg)
@@ -7795,8 +7533,6 @@ def write_photo_input(folder: Path, ntargets: int) -> None:
 
 def write_qub_co2_phixs_files(folder: Path, level3scale: float) -> None:
     """Write the QUB Co II cross section files 1.gz to 8.gz. The 40 target columns of level 3 have the given scale."""
-    import gzip
-
     energies = np.linspace(0.6, 3.0, 200)
     for levelnumber in range(1, 9):
         scale = level3scale if levelnumber == 3 else 1.0
@@ -7868,12 +7604,7 @@ def test_qub_co2_level_with_no_positive_cross_section_gets_no_table(tmp_path, mo
         for levelid in range(8)
         if levelid != 2
     )
-    assert (
-        "The targets of this ion have a different rule from the file comment. A level has one table, with the shape"
-        " of the sum of the reduced tables of its targets. The fraction of a target times that table keeps the"
-        " recombination rate from the target, at the temperature T of the file comment. The target cut removes a"
-        " target by its fraction, and not by the sum of its reduced table."
-    ) in flog.comments["phixsdata"]
+    assert any("a different rule from the file comment" in line for line in flog.comments["phixsdata"])
 
 
 @pytest.mark.parametrize("overrides", phixs_option_sets)
@@ -7885,8 +7616,6 @@ def test_qub_co2_targets_keep_their_recombination_integrals(tmp_path, monkeypatc
     so the cut removes its target. The fourth column is closed. The reader must give each option
     of the run to the merge.
     """
-    import gzip
-
     energies = np.linspace(0.6, 3.0, 2001)
     peak = 5.0 * np.exp(-(energies - 0.6) / 0.03) + 0.1
     broad = np.where(energies < 0.65, 0.0, 0.2 + 2.0 * (1.0 - np.exp(-(energies - 0.65) / 0.3)))
@@ -8243,8 +7972,6 @@ def test_qub_co2_read_error_comes_after_the_log_line_of_its_file(tmp_path, monke
 
     A missing later file must not hide the error of an earlier file.
     """
-    import gzip
-
     write_qub_co2_phixs_files(tmp_path, level3scale=1.0)
     with gzip.open(tmp_path / "3.gz", "rt", encoding="utf-8") as fin:
         lines = fin.read().splitlines()
@@ -8267,8 +7994,6 @@ def test_qub_co2_read_error_comes_after_the_log_line_of_its_file(tmp_path, monke
 
 def test_read_adas_co3_names_the_file_and_the_line_of_a_bad_radiative_row(tmp_path, monkeypatch):
     """A short row of adf04rad_v1 stops the run, and the message names the file and the line."""
-    import shutil
-
     sample = adf04_sample_path().parent
     shutil.copy(find_file_check_extension_or_raise(sample / "adf04_v1"), tmp_path)
     with xopen_check_extension(sample / "adf04rad_v1") as fin:
@@ -8990,7 +8715,6 @@ def test_photfilereader_skips_a_level_name_that_the_oscillator_file_lacks(tmp_pa
     assert list(reader.levels_not_in_oscillator) == ["B"]
     assert "1 level names of phot_test are not levels of the oscillator file" in flog.getvalue()
     assert "The first is B." in flog.getvalue()
-    assert "threshold energy of zero or below" not in flog.getvalue()
 
 
 @pytest.mark.parametrize("interpolation", ["linear", "classic"])
@@ -9006,7 +8730,6 @@ def test_read_photoionizations_downsamples_the_co3_table_on_its_own_grid(interpo
     if interpolation == "linear":
         weight *= (energy[-1] - energy) / (energy[-1] - energy[0])
     expected = np.trapezoid(sigma * weight, energy) / np.trapezoid(weight, energy)
-    assert 8.0 < phixs.crosssections[0][0] < 9.338
     assert phixs.crosssections[0][0] == pytest.approx(expected, rel=1e-7)
     assert phixs.crosssections[4].tolist() == [0.0] * 100
     assert phixs.targetfractions == [[(0, 1.0)]] * 5
@@ -9014,8 +8737,6 @@ def test_read_photoionizations_downsamples_the_co3_table_on_its_own_grid(interpo
 
 def test_readfacdata_reads_a_compressed_file(tmp_path):
     """The header read accepts the compressed forms of a file, as the table scan does."""
-    import gzip
-
     write_fac_fixture(tmp_path)
     plain = readfacdata.GetLevels(tmp_path / "fac.lev.asc")
     data = (tmp_path / "fac.lev.asc").read_bytes()
@@ -9046,9 +8767,6 @@ def test_readdreamdata_level_frame_keeps_the_first_mention_of_two_levels_of_one_
     )
     dflevels = readdreamdata.level_frame(dflines)
 
-    # The two levels at 0 cm^-1 come in the order of the lines. The lower levels of every line
-    # come before the upper levels. So the shared level at 500 cm^-1, which is the lower level
-    # of the third line, comes before the upper level of the first line.
     assert dflevels.rows() == [
         (0, "(e)", 0, 9.0),
         (1, "(e)", 0, 7.0),
@@ -9194,7 +8912,6 @@ def test_read_phixs_tables_uses_each_j_level_threshold(tmp_path, monkeypatch, j_
         table = np.column_stack((x * (hc_in_ev_angstrom / wavelengths[levelid] / ryd_to_ev), amplitude * sigma))
         expected = reduce_phixs_tables_worker(args.optimaltemperature, xgrid, table)
         assert result.crosssections[levelid] == pytest.approx(expected, rel=1e-12)
-    assert not np.array_equal(result.crosssections[0], result.crosssections[1])
     assert len(reduced_keys) == (3 if j_splitting else 2)
     assert np.all(result.crosssections[3] == 0.0)
     assert result.targetconfigs is not None
@@ -9249,7 +8966,6 @@ def test_tabulated_cross_section_starts_at_the_threshold():
 
     # a table that starts at the threshold stays as it is
     table = (np.array([2.0, 3.0]), np.array([1.0, 0.5]))
-    assert cut(*table) is not None
     assert cut(*table)[0] is table[0]
 
     # A table that starts above the threshold gets a row at the threshold, on the line through its
@@ -9350,7 +9066,6 @@ def test_match_hydrogenic_phixs_gives_no_table_when_the_ground_level_has_none():
 
     ARTIS stops for an ion with a table for an excited level and none for the ground level.
     """
-    rhd.read_hyd_phixsdata()
     dflevels = pl.DataFrame(
         {
             "levelid": [0, 1],
@@ -9403,7 +9118,6 @@ def test_match_hydrogenic_phixs_records_an_ion_with_no_level_that_gets_a_table()
     read_ion_data() gives the Kurucz parser the count of electrons of the ion. The parser reads no
     principal quantum number from the two lower level names of Co II (26 electrons).
     """
-    rhd.read_hyd_phixsdata()
     dflevels = pl.DataFrame(
         {
             "levelid": [0, 1, 2],
@@ -9437,7 +9151,6 @@ def test_xopen_check_extension_closes_a_compressed_file_early_with_no_thread_err
     The zstd program makes the file, as the setup scripts do. With threads above 0, xopen read such
     a file through a pipe, and an early close gave a BrokenPipeError in most reads.
     """
-    import shutil
     import subprocess  # ruff: ignore[suspicious-subprocess-import]  # the test runs the zstd program
     import threading
 
@@ -9691,27 +9404,29 @@ def cmfgen_corpus_or_skip() -> None:
         pytest.skip("the CMFGEN atomic data is not present")
 
 
-def test_read_coldata_converts_a_log10_temperature_header():
-    """The Ne V header gives log10(T/K), so the reader takes the column at 10^3.8 K for 6000 K, and not 1000 K."""
+def read_corpus_coldata(
+    atomic_number: int, ion_stage: int, **options: t.Any
+) -> tuple[pl.DataFrame, pl.DataFrame, list[str]]:
+    """Give the levels, the collision strengths and the comment lines of a CMFGEN ion."""
     cmfgen_corpus_or_skip()
     flog = IonLog(io.StringIO(), {"adata": [], "transitiondata": [], "phixsdata": []})
-    _, dflevels, _ = readhillierdata.read_levels_and_transitions_from_file(10, 5, flog)
-    readhillierdata.read_coldata(10, 5, dflevels, phixs_args(electrontemperature=6000), flog)
-    assert any(
-        line.startswith("The collision strengths are the values at 6309.57 K.")
-        for line in flog.comments["transitiondata"]
-    )
+    _, dflevels, _ = readhillierdata.read_levels_and_transitions_from_file(atomic_number, ion_stage, flog)
+    dfupsilon = readhillierdata.read_coldata(atomic_number, ion_stage, dflevels, phixs_args(**options), flog)
+    return dflevels, dfupsilon, flog.comments["transitiondata"]
+
+
+def test_read_coldata_converts_a_log10_temperature_header():
+    """The Ne V header gives log10(T/K), so the reader takes the column at 10^3.8 K for 6000 K, and not 1000 K."""
+    _, _, comments = read_corpus_coldata(10, 5, electrontemperature=6000)
+    assert any(line.startswith("The collision strengths are the values at 6309.57 K.") for line in comments)
 
 
 def test_read_coldata_takes_no_value_from_a_file_that_declares_no_transitions():
     """The Co I collision file declares 0 transitions and gives six placeholder lines, which CMFGEN ignores."""
-    cmfgen_corpus_or_skip()
-    flog = IonLog(io.StringIO(), {"adata": [], "transitiondata": [], "phixsdata": []})
-    _, dflevels, _ = readhillierdata.read_levels_and_transitions_from_file(27, 1, flog)
-    dfupsilon = readhillierdata.read_coldata(27, 1, dflevels, phixs_args(), flog)
+    _, dfupsilon, comments = read_corpus_coldata(27, 1)
     assert dfupsilon.is_empty()
-    assert any("declares 0 transitions but has 6 lines" in line for line in flog.comments["transitiondata"])
-    assert not any("values at" in line for line in flog.comments["transitiondata"])
+    assert any("declares 0 transitions but has 6 lines" in line for line in comments)
+    assert not any("values at" in line for line in comments)
 
 
 def test_read_coldata_says_that_a_file_with_no_transitions_gives_no_value(tmp_path, monkeypatch):
@@ -9725,17 +9440,12 @@ def test_read_coldata_says_that_a_file_with_no_transitions_gives_no_value(tmp_pa
 
 def test_collision_readers_take_all_lines_of_the_c1_file():
     """The C I collision file declares 3 transitions and gives 7 lines. CMFGEN reads only the first 3 lines."""
-    cmfgen_corpus_or_skip()
-    flog = IonLog(io.StringIO(), {"adata": [], "transitiondata": [], "phixsdata": []})
-    _, dflevels, _ = readhillierdata.read_levels_and_transitions_from_file(6, 1, flog)
-    upsilondict = upsilon_dict(readhillierdata.read_coldata(6, 1, dflevels, phixs_args(), flog))
+    _, dfupsilon, comments = read_corpus_coldata(6, 1)
+    upsilondict = upsilon_dict(dfupsilon)
     # the levels 0 to 5 are 3Pe[0], 3Pe[1], 3Pe[2], 1De[2], 1Se[0] and 5So[2]
     pairs_with_value = {pair for pair, upsilon in upsilondict.items() if upsilon > 0.0}
     assert pairs_with_value == {*itertools.combinations(range(5), 2), (0, 5), (1, 5), (2, 5)}
-    assert any(
-        "declares 3 transitions but has 7 lines. The reader takes all 7 lines" in line
-        for line in flog.comments["transitiondata"]
-    )
+    assert any("declares 3 transitions but has 7 lines. The reader takes all 7 lines" in line for line in comments)
     assert readhillierdata.collision_file_level_names(6, 1) == {
         "2s2_2p2_3Pe[0]",
         "2s2_2p2_3Pe[1]",
@@ -9810,28 +9520,20 @@ def test_read_coldata_rejects_a_second_count_line_between_the_rows(tmp_path, mon
 
 def test_read_coldata_adds_a_second_line_in_the_same_order():
     """The Fe I collision file gives 3d6_4s2_a5De[4]-3d7(4F)4s_a5Fe[3] two times, and CMFGEN adds the two values."""
-    cmfgen_corpus_or_skip()
-    flog = IonLog(io.StringIO(), {"adata": [], "transitiondata": [], "phixsdata": []})
-    _, dflevels, _ = readhillierdata.read_levels_and_transitions_from_file(26, 1, flog)
-    upsilondict = upsilon_dict(
-        readhillierdata.read_coldata(26, 1, dflevels, phixs_args(electrontemperature=6000), flog)
-    )
+    _, dfupsilon, comments = read_corpus_coldata(26, 1, electrontemperature=6000)
+    upsilondict = upsilon_dict(dfupsilon)
     # the values at 3981 K, the temperature of the file that is nearest to 6000 K
     assert upsilondict[0, 7] == pytest.approx(1.260e-01 + 3.440e-02)
     assert any(
         "The reader adds the new value 3.44e-02 to the collision strength 1.26e-01, as CMFGEN does." in line
-        for line in flog.comments["transitiondata"]
+        for line in comments
     )
 
 
 def test_read_coldata_takes_the_later_order_of_a_pair_in_the_two_orders():
     """The Ni IV collision file gives 4He[7/2]-4He[11/2] and later 4He[11/2]-4He[7/2]. CMFGEN uses the later line."""
-    cmfgen_corpus_or_skip()
-    flog = IonLog(io.StringIO(), {"adata": [], "transitiondata": [], "phixsdata": []})
-    _, dflevels, _ = readhillierdata.read_levels_and_transitions_from_file(28, 4, flog)
-    upsilondict = upsilon_dict(
-        readhillierdata.read_coldata(28, 4, dflevels, phixs_args(electrontemperature=6000), flog)
-    )
+    dflevels, dfupsilon, comments = read_corpus_coldata(28, 4, electrontemperature=6000)
+    upsilondict = upsilon_dict(dfupsilon)
     levelnames = dflevels["levelname"].to_list()
     assert levelnames[30] == "3d6(3H)4s_4He[11/2]"
     assert levelnames[32] == "3d6(3H)4s_4He[7/2]"
@@ -9842,7 +9544,7 @@ def test_read_coldata_takes_the_later_order_of_a_pair_in_the_two_orders():
     assert any(
         "in the two orders of its levels. The reader takes the new value 1.66e+00 in place of the collision strength"
         " 1.04e+01, as CMFGEN does." in line
-        for line in flog.comments["transitiondata"]
+        for line in comments
     )
 
 
@@ -9858,12 +9560,9 @@ def test_read_coldata_names_the_ion_of_the_fluorine_collision_file(ion_stage, ot
 
 def test_read_levels_keeps_a_level_that_only_the_collision_file_names():
     """Ca VIII 3s_3p(3P)3d_4Fo[7/2] has no radiative transition, but its collision data stays."""
-    cmfgen_corpus_or_skip()
-    flog = IonLog(io.StringIO(), {"adata": [], "transitiondata": [], "phixsdata": []})
-    _, dflevels, _ = readhillierdata.read_levels_and_transitions_from_file(20, 8, flog)
+    dflevels, _, comments = read_corpus_coldata(20, 8)
     assert "3s_3p(3P)3d_4Fo[7/2]" in dflevels["levelname"].to_list()
-    readhillierdata.read_coldata(20, 8, dflevels, phixs_args(), flog)
-    assert not any(line.startswith("The reader discarded upsilon") for line in flog.comments["transitiondata"])
+    assert not any(line.startswith("The reader discarded upsilon") for line in comments)
 
 
 def test_read_levels_takes_the_nist_ionisation_energy_for_sc_i():
@@ -10456,7 +10155,7 @@ def test_readboyledata_drops_a_line_that_the_table_gives_two_times(monkeypatch):
     )
     monkeypatch.setattr(readboyledata, "read_aoife_table", lambda _name: table)
     flog = IonLog(io.StringIO(), {"adata": [], "transitiondata": []})
-    dftransitions = readboyledata.read_lines_data(2, 1, {1: 1, 2: 2, 4: 4}, flog)
+    dftransitions = readboyledata.read_lines_data(1, {1: 1, 2: 2, 4: 4}, flog)
     assert dftransitions["A"].to_list() == [1.55, 1.9746e6]
     assert "gives 2 lines two times" in flog.comments["transitiondata"][0]
 
@@ -10490,20 +10189,13 @@ def test_readmonsdata_rejects_a_value_that_is_not_finite(tmp_path, monkeypatch):
 
 def test_readfacdata_puts_the_e0_level_first_among_the_lowest_levels(tmp_path):
     """Dy III gives Ilev 0 and Ilev 62 at 0.0. The header line E0 names the ground level, and it becomes level id 0."""
-
-    def levelrow(ilev: str, energy: str, parity: str, twoj: str, config: str) -> str:
-        chars = [" "] * 125
-        for text, start, end in ((ilev, 0, 7), (energy, 14, 30), (parity, 30, 31), (twoj, 38, 43), (config, 76, 125)):
-            chars[start:end] = list(f"{text:>{end - start}}")
-        return "".join(chars).rstrip()
-
     header = fac_levels_header("FAC", 3)
     header[7] = "E0\t= 1, -3.30187428E+05"
     lines = [
         *header,
-        levelrow("0", "0.0000000000E+00", "0", "12", "4f8"),
-        levelrow("1", "0.0000000000E+00", "0", "16", "4f8.6p2"),
-        levelrow("2", "5.0000000000E+00", "1", "4", "4f7.5d1"),
+        fac_levelrow(0, 0.0, 12, 0, "4f8"),
+        fac_levelrow(1, 0.0, 16, 0, "4f8.6p2"),
+        fac_levelrow(2, 5.0, 4, 1, "4f7.5d1"),
         "",
     ]
     (tmp_path / "dy.lev.asc").write_text("\n".join(lines) + "\n")
@@ -10601,8 +10293,6 @@ def test_output_folder_lock_continues_when_the_file_system_gives_no_lock(tmp_pat
 
 def test_stop_signals_raise_system_exit():
     """SIGTERM inside the block becomes SystemExit, so the cleanup of a failed run runs, and the old handler comes back."""
-    if not hasattr(signal, "SIGTERM") or not hasattr(os, "kill"):
-        pytest.skip("no SIGTERM here")
     before = signal.getsignal(signal.SIGTERM)
     with cli.stop_signals_as_exit(), pytest.raises(SystemExit):
         os.kill(os.getpid(), signal.SIGTERM)

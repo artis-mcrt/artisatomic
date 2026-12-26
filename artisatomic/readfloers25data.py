@@ -1,8 +1,4 @@
-"""Read levels and transitions from the Floers+25 data set, calibrated or uncalibrated.
-
-Paper: Flörs, A., da Silva, R. F., Marques, J. P., Sampaio, J. M., Martínez-Pinedo, G. (2026),
-Phys. Rev. D, 113, 063041, doi:10.1103/jxqw-7ynk. Data set: doi:10.5281/zenodo.15835360.
-"""
+"""Read levels and transitions from the Floers+25 data set, calibrated or uncalibrated."""
 
 import re
 import string
@@ -61,20 +57,14 @@ def get_basepath(withforbidden: bool) -> Path:
     return floers_data_folder / ("OutputFiles_withforbidden" if withforbidden else "OutputFiles")
 
 
-def extend_ion_list(
-    ion_handlers,
-    *,
-    calibrated=True,
-):
+def extend_ion_list(ion_handlers):
     """Add every ion with a Floers+25 data file to ion_handlers.
 
     The handler priority from highest to lowest is floers25calibwithforbidden, floers25calib,
-    and floers25uncalib. An ion with no calibrated data gets its uncalibrated version. With
-    calibrated=False, this function adds only the uncalibrated handler.
+    and floers25uncalib. An ion with no calibrated data gets its uncalibrated version.
     """
     basepath_public = get_basepath(withforbidden=False)
     basepath_private = get_basepath(withforbidden=True)
-    # not an assert: input validation must survive python -O
     if not basepath_public.is_dir() and not basepath_private.is_dir():
         searched = " or ".join(str(p) for p in dict.fromkeys((basepath_public, basepath_private)))
         msg = (
@@ -92,10 +82,9 @@ def extend_ion_list(
     # the searches run in priority order, because add_handlers_if_not_set() keeps the first
     # handler that matches an ion
     searches: list[tuple[str, str, Path]] = []
-    if calibrated and use_private:
+    if use_private:
         searches.append(("floers25calibwithforbidden", "calib", basepath_private))
-    if calibrated:
-        searches.append(("floers25calib", "calib", basepath_public))
+    searches.append(("floers25calib", "calib", basepath_public))
     if use_private:
         searches.append(("floers25uncalib", "uncalib", basepath_private))
     searches.append(("floers25uncalib", "uncalib", basepath_public))
@@ -155,27 +144,17 @@ def read_table_header(filepath: Path) -> tuple[list[str], int, list[str]]:
 def read_dashed_table(filepath: Path, usecols: list[str]) -> pl.DataFrame:
     """Read the data table that starts after the third '----' line, and cut it into columns.
 
-    The tables look like a fixed-width format, but they are not one. A cell holds a right-aligned
-    value with a minimum width. A value that is wider than its cell takes the space in front of
-    it. It thus moves the rest of the line to the right.
-
-    The Config_Upper value "4f2.5d1.6s1.6s2" of Tb II does this. A column is therefore not at a
-    fixed character position, and this function splits each line on whitespace.
-
-    polars cuts the tokens out of every line at once. That is much faster than a parser that reads
-    one line at a time. The caller names the columns that it uses. The other columns stay in the
-    list of tokens and never become a column. This keeps the memory low on a wide file. Every
-    column of the result holds strings, because the tables mix text and numbers.
+    A value that is wider than its cell moves the rest of the line to the right, for example the
+    Config_Upper value "4f2.5d1.6s1.6s2" of Tb II. A column is thus not at a fixed position, and this
+    function splits each line on whitespace. Each column of the result holds strings.
     """
     columns, skip_lines, headerlines = read_table_header(filepath)
     missing = [name for name in usecols if name not in columns]
-    # not an assert: input validation must survive python -O
     if missing:
         msg = f"The data table in {filepath} has no {missing} of the columns {columns}"
         raise ValueError(msg)
 
-    # the name is not a column name of the data, so it cannot hide a column that the caller asked
-    # for. A leading space keeps it different from every name that split() can give.
+    # the leading space keeps this name different from every name that split() can give
     countcol = " tokencount"
     lftable = (
         scan_file_lines(filepath, skip_lines=skip_lines)
@@ -200,20 +179,15 @@ def read_dashed_table(filepath: Path, usecols: list[str]) -> pl.DataFrame:
         msg = f"Could not read the data table in {filepath}: {exc}"
         raise ValueError(msg) from exc
 
-    # A row with more tokens than the header moves every value into the column on its left. No
-    # later test can find that. A row with fewer tokens has an empty cell, and keeps the columns
-    # in front of that cell. The level tables leave the LS2 cell of a high-l level empty. The
-    # callers take no column after LS2, so the function permits such a row.
-    #
-    # Not an assert: input validation must survive python -O.
+    # a row with more tokens than the header has values in wrong columns. A row with fewer tokens is
+    # permitted, because the LS2 cell can be empty, and no caller takes a column after LS2.
     nlongrows = dftable.select((pl.col(countcol) > len(columns)).sum()).item()
     if nlongrows > 0:
         msg = f"{nlongrows} rows of the data table in {filepath} have more than {len(columns)} tokens"
         raise ValueError(msg)
 
-    # The header declares the count of rows, so a file that a download or a copy cut between two
-    # rows stops the run. A levels file says "Number of levels: N" and a transitions file says
-    # "Total number of transitions: N". A cut file keeps its header.
+    # The header declares the count of rows, with one key in a levels file and the other in a
+    # transitions file. A file that a download cut between two rows keeps its header.
     for key in ("Number of levels", "Total number of transitions"):
         if any(line.startswith(f"{key}:") for line in headerlines):
             check_row_count(dftable, headerlines, key, ":", str(filepath))
@@ -225,9 +199,8 @@ def read_dashed_table(filepath: Path, usecols: list[str]) -> pl.DataFrame:
 def read_transitions_file(filepath: Path) -> tuple[pl.DataFrame, list[str]]:
     """Read one Floers+25 transitions file into the lowerlevel, upperlevel, A and forbidden columns.
 
-    The Type column decides the forbidden flag, so this function keeps a row for each line and
-    does not merge the rows yet. It drops the Type strings, because a large file has millions of
-    rows. It also gives the transition types of the file.
+    The Type column decides the forbidden flag, so this function keeps a row for each line. It drops
+    the Type strings, because a large file has millions of rows. It also gives the types of the file.
 
     The column wavelengthfits says if the wavelength of a row agrees with the transition energy of
     that row. The two values disagree in a row that holds the data of two different lines.
@@ -235,11 +208,9 @@ def read_transitions_file(filepath: Path) -> tuple[pl.DataFrame, list[str]]:
     dffile = read_dashed_table(filepath, usecols=["Lower", "Upper", "A", "Type", "E_Transition", "WV_Transition"])
 
     # a null means an unreadable cell, and it must not decide a flag or become a zero rate.
-    # Not an assert: input validation must survive python -O.
     check_no_nulls(dffile, str(filepath))
 
     # the forbidden flag below trusts the Type column, so an unknown type must stop the run
-    # rather than count as forbidden. A file has few distinct types, so test those and not each row.
     transitiontypes = sorted(dffile["Type"].unique().to_list())
     for transitiontype in transitiontypes:
         if transition_type_regex.fullmatch(transitiontype) is None:
@@ -261,7 +232,7 @@ def read_transitions_file(filepath: Path) -> tuple[pl.DataFrame, list[str]]:
     )
 
     # read_levels_and_transitions() adds the A values of the rows that share a level pair, so a
-    # negative value can hide in a positive sum. Not an assert: input validation must survive python -O.
+    # negative value can hide in a positive sum
     invalidrows = dftransitions.select(pl.arg_where(~pl.col("A").is_finite() | (pl.col("A") < 0))).to_series()
     if not invalidrows.is_empty():
         row = invalidrows[0]
@@ -330,12 +301,7 @@ def read_levels_and_transitions(
 ):
     """Read one ion from the Floers+25 data set.
 
-    The ionisation energy comes from NIST rather than the file. Configurations are not unique
-    (levels of one configuration differ by J), so level names combine the configuration, J and
-    the file's index. The function checks the level indices, because a gap would silently
-    misattach transitions. The function discards a transition to a level that the levels file
-    does not list, with a warning in the log. It also discards a transition whose wavelength
-    disagrees with its transition energy.
+    The ionisation energy comes from NIST and not from the file.
     """
     calibstr = "calib" if calibrated else "uncalib"
     ionstr = f"{atomic_number}{elsymbols[atomic_number]}{roman_numerals[ion_stage]}"
@@ -392,7 +358,6 @@ def read_levels_and_transitions(
     dflevels = read_dashed_table(levels_file, usecols=["Index", "Energy", "J", "Parity", "Configuration"])
 
     # a null means an empty cell, and a level needs each of these values
-    # not an assert: input validation must survive python -O
     check_no_nulls(dflevels, str(levels_file))
 
     # every expression here reads the input frame, so g reads the file's own J string. J is "5/2"
@@ -406,14 +371,12 @@ def read_levels_and_transitions(
     )
 
     # the file indexes the levels from zero in file order, and the transitions refer to those
-    # indices. So a gap would misattach them. Not an assert: input validation must survive python -O.
+    # indices. So a gap would misattach them.
     if dflevels["Index"].to_list() != list(range(dflevels.height)):
         msg = f"Level indices in {levels_file} are not contiguous and zero-based"
         raise ValueError(msg)
 
-    # Configuration is not unique (levels of one configuration differ by J), so append the
-    # contiguous index. The configuration stays first, for get_level_valence_n() and the
-    # adata.txt comment.
+    # levels of one configuration differ by J. get_level_valence_n() needs the configuration first
     dflevels = dflevels.with_columns(
         levelname=pl.format("{} J={} index={}", pl.col("Configuration"), pl.col("J"), pl.col("Index"))
     )
@@ -452,8 +415,7 @@ def read_levels_and_transitions(
         )
     dftransitions = dftransitions.filter("wavelengthfits").drop("wavelengthfits")
 
-    # a transitions file can reference a level that the levels file does not list. Discard such
-    # a row with a warning: it cannot attach to a level.
+    # a transitions file can name a level that the levels file does not list
     inrange = pl.col("lowerlevel").is_between(0, dflevels.height - 1) & pl.col("upperlevel").is_between(
         0, dflevels.height - 1
     )
@@ -467,8 +429,7 @@ def read_levels_and_transitions(
         )
         dftransitions = dftransitions.filter(inrange)
 
-    # some files give the initial state first, so a row can carry the higher level in the Lower
-    # column. Swap those rows into energy order: the merge and the output want lowerlevel first.
+    # some files give the initial state first, so the Lower column can hold the higher level
     nreversed = dftransitions.filter(pl.col("lowerlevel") > pl.col("upperlevel")).height
     if nreversed > 0:
         log_comment(
@@ -481,13 +442,9 @@ def read_levels_and_transitions(
             upperlevel=pl.max_horizontal("lowerlevel", "upperlevel"),
         )
 
-    # the file's Lower/Upper indices are already zero-based. They agree with the level ids in
-    # memory. Merge the rows that share a level pair. Add their A values. ARTIS reads each row
-    # as one transition, so a duplicate pair would double a line.
-    # The Type column decides the forbidden flag. A merged row is forbidden only when no E1 line
-    # contributes to it, so M1, E2, and any higher multipole count as forbidden.
-    # Each level pair occurs once after the merge, and output.py sorts the rows on the pair. The
-    # order of the groups thus does not change the output, and the merge does not have to keep it.
+    # ARTIS reads each row as one transition, so a second row of a level pair would double a line. A
+    # merged row is forbidden only if no E1 line contributes to it. The order of the groups is free,
+    # because output.py sorts the rows on the level pair.
     dftransitions = dftransitions.group_by(["upperlevel", "lowerlevel"]).agg(
         A=pl.col("A").sum(), forbidden=pl.col("forbidden").all()
     )
@@ -506,14 +463,8 @@ def read_levels_and_transitions(
             f"WARNING: {n_paritymatch} E1 transitions connect two levels with the same parity",
         )
 
-    # use standard artisatomic column names. The forbidden flag comes from the Type column
-    # above, so add_level_ids_forbidden() does not derive it from the parity.
-    dflevels = dflevels.select(
-        levelname=pl.col("levelname"),
-        parity=pl.col("Parity"),
-        g=pl.col("g"),
-        energyabovegsinpercm=pl.col("Energy"),
-    )
+    # the forbidden flag comes from the Type column, so add_level_ids_forbidden() does not derive it
+    dflevels = dflevels.select("levelname", parity="Parity", g="g", energyabovegsinpercm="Energy")
 
     return ionization_energy_in_ev, dflevels, dftransitions
 

@@ -59,10 +59,6 @@ Each download script calls these tools. Install them before you run the script.
 | `setup_jplt_data.sh` | `curl`, `md5sum`, `tar` with `gzip`, `zstd`, `find` |
 | `setup_chargetransfer_data.sh` in `atomic-data-chargetransfer` | `curl`, `head`, `tr` |
 
-`artisatomic/hdf5_to_parquet.py` starts with a `uv run --script` line, so [uv](https://docs.astral.sh/uv/) installs its dependencies. The page [Commands](commands.md) shows its help text.
-
-The README file of each data folder gives the origin of the data set and the layout of the files.
-
 ## Photoionisation cross sections
 
 A photoionisation table connects an initial level to one or more levels of the next ion stage.

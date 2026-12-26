@@ -39,28 +39,13 @@ def match_hydrogenic_phixs(
 ) -> tuple[npt.NDArray[np.float64], list[list[tuple[int, float]]], npt.NDArray[np.float64]]:
     """Estimate photoionisation cross sections for a data set that supplies none.
 
-    This applies to any handler, not to one source only. The function assigns a hydrogenic cross
-    section to each of the -nlevels_hydrogenic_for_unknown_phixs lowest levels by energy. It
-    scales the cross section to that level's own ionisation threshold, with the upper ion's ground
-    state as the only target.
+    The function assigns a hydrogenic cross section to each of the
+    -nlevels_hydrogenic_for_unknown_phixs lowest levels by energy. It scales the cross section to the
+    ionisation threshold of that level, with the ground state of the upper ion as the only target.
 
-    That option defaults to 100, so the estimate is on unless the user sets it to 0. The option
-    bounds the levels considered and not the tables produced. A level at or above the ionisation
-    energy gets no table but still counts towards the limit. The function sorts the levels by
-    energy here, because a reader can keep its file's order.
+    The function sorts the levels by energy here, because a reader can keep the order of its file.
 
-    The caller reaches this function only for an ion whose handler returned no cross sections at
-    all. An estimate therefore never replaces or extends real data. The granularity is the whole
-    ion. An ion whose handler covered even one level keeps exactly the levels that the handler
-    covered. The other levels get no photoionisation and no hydrogenic estimate.
-
-    get_level_valence_n is the handler's own level-name parser. The handler registry in
-    iondata.py holds it. None means that the handler has no parser. The ion then gets no
-    estimate, and this function writes a warning.
-
-    The parser returns None for a name it cannot read. Such a level gets no estimate, and the
-    log file records it. The hydrogenic tables cover n = 1 to max_hyd_gaunt_n only. A level
-    outside that range also gets no estimate, and the function does not read past the table.
+    A level gets no table if its name gives no n, or if n is outside the hydrogenic tables.
     """
     if get_level_valence_n is None:
         log_comment(
@@ -84,12 +69,10 @@ def match_hydrogenic_phixs(
     photoionization_targetfractions: list[list[tuple[int, float]]] = [[] for _ in range(energy_levels.height)]
     photoionization_thresholds_ev = np.full(energy_levels.height, np.nan)
     phixstables = {}
-    # The lowest levels by energy, whatever order the reader kept them in. The stable sort keeps
-    # levels of one energy in id order, and the code indexes every array here by level id.
+    # the arrays use the level id as index, and the stable sort keeps levels of one energy in id order
     lowest_levels = energy_levels.sort("energyabovegsinpercm", maintain_order=True).head(
         args.nlevels_hydrogenic_for_unknown_phixs
     )
-    # the counts of the levels that get no table, for one summary line in the comment block
     levels_above_ionization = 0
     levels_without_n = 0
     levels_outside_tables = 0
@@ -98,7 +81,6 @@ def match_hydrogenic_phixs(
         en_ev = hc_in_ev_cm * level["energyabovegsinpercm"]
         threshold_ev = ionization_energy_ev - en_ev
         if threshold_ev <= 0.0:
-            # level lies above the ionisation energy, so there is nothing to ionise from
             levels_above_ionization += 1
             continue
 
@@ -164,7 +146,6 @@ def match_hydrogenic_phixs(
     for levelindex, reduced_phixs_table in reduced_phixs_dict.items():
         photoionization_crosssections[levelindex] = reduced_phixs_table
 
-    # only an ion that got a table names the estimate as its source
     if reduced_phixs_dict:
         gauntpath = path_in_data_folder(readhillierdata.hyd_gaunt_filename(), readhillierdata.hillier_folder)
         log_source(
@@ -303,10 +284,8 @@ def combine_phixs_routes_by_rate[TargetType](
     rule gives a target a wrong rate where the routes have different shapes. This rule keeps
     the rate of each target near its threshold, and the error goes to the frequencies far above it.
 
-    Each route is a target, its reduced table, and its threshold in Rydberg. The output format
-    carries one table for each level. ARTIS reads that table at the ratio of the frequency to the
-    threshold of each target, then applies the fraction of the target. Each reduced table is on
-    the ratio grid of its own route, which is the grid that ARTIS reads for that target.
+    Each route is a target, its reduced table, and its threshold in Rydberg. combine_phixs_routes()
+    explains why the output has one table for each level, and the ratio grid of a route.
 
     The table has the shape of the sum of the reduced tables. The fraction of a target times the
     table has the recombination integral of the reduced table of that target, at
@@ -382,11 +361,9 @@ def level_quantum_numbers(dflevels: pl.DataFrame) -> list[tuple[int | None, int 
     A level with a known J and parity, but with no known term, gets None for 2S + 1 and L. The
     first rule of match_channels_to_levels() needs no term, so it can match such a level.
 
-    An ADAS level frame has the columns twosplusone, l, j and parity. For each other frame, the
-    function reads the term from the level name with the CMFGEN conventions. The function
-    get_photoiontargetfractions() reads the target names with the same conventions. J comes from
-    the column j. The parity comes from the column parity where it has a value, and from the level
-    name if not. The jj-coupled names of the JPLT levels give no parity for an odd level.
+    A frame with no term columns gets the term from the level name, with the CMFGEN conventions. The
+    parity column comes before the parity of the name, because the jj-coupled names of the JPLT
+    levels give no parity for an odd level.
     """
     names = dflevels["levelname"].to_list()
     nlevels = len(names)
@@ -739,12 +716,10 @@ def reduce_phixs_tables[KeyType](
 
     The result keeps the key type: callers index the tables by level name or by level id.
 
-    label names the source of the tables, for example "Z=27 Co II phot_data_A". A key alone does
-    not say which ion or which file the table came from. The messages of the worker name both.
+    label names the source of the tables in the messages, for example "Z=27 Co II phot_data_A".
     """
     print(f"Processing {len(dicttables.keys()):d} phixs tables")
 
-    # One call reduces many tables onto one grid. The worker gets that grid and builds none.
     xgrid = output_xgrid(nphixspoints, phixsnuincrement)
 
     return dict(
@@ -838,13 +813,8 @@ def reduce_phixs_tables_worker(
     energy. A constant factor cancels in an average, and the absolute weight underflows to zero for
     h nu / k T > 745. That is every point above about 64 eV at -optimaltemperature 1000.
 
-    xgrid is the nu/nu_edge grid of the output, which reduce_phixs_tables() builds once for the
-    whole batch. It holds one point more than the output, to close the last interval of classic mode.
-
-    key is the key of the table in the dict that reduce_phixs_tables() received, for example a
-    level name. label names the source of the batch. The messages below name both.
-    parallel_map() maps a batch of tables, so the caller cannot catch an error for one table and
-    add the key itself.
+    xgrid is the nu/nu_edge grid of the output. It holds one point more than the output, to close the
+    last interval of classic mode. key and label name the table and its source in the messages.
     """
     labeltext = "" if label is None else f" The tables come from {label}."
     keytext = "" if key is None else f" The key of the table is {key!r}."

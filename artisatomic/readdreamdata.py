@@ -1,8 +1,4 @@
-"""Read levels and transitions from the DREAM database of lanthanides and actinides.
-
-DREAM is the Database on Rare Earths At Mons university: Quinet, P., Palmeri, P. (2020), Atoms, 8,
-18, doi:10.3390/atoms8020018.
-"""
+"""Read levels and transitions from the DREAM database of lanthanides and actinides."""
 
 from functools import cache
 
@@ -65,8 +61,6 @@ def energytuple(energy, leveltype, g) -> EnergyLevel:
     and statistical weight that identify it. level_frame() keys the levels on the same three
     values.
     """
-    # not a default of 0 for any other text: the Laporte rule would get a parity the file did
-    # not state
     if leveltype not in {"(o)", "(e)"}:
         msg = f"DREAM level type {leveltype!r} is not '(o)' or '(e)'"
         raise ValueError(msg)
@@ -76,11 +70,6 @@ def energytuple(energy, leveltype, g) -> EnergyLevel:
 
     levelname = f"enpercm={energy},{paritystr},g={g}"
     return EnergyLevel(levelname=levelname, parity=parity, g=g, energyabovegsinpercm=energyabovegsinpercm)
-
-
-def energytuplefromrow(row, prefix):
-    """Build the lower or upper level of one DREAM line, selected by prefix ("Lower"/"Upper")."""
-    return energytuple(row[prefix + "_Level"], row[prefix + "_Type"], row[prefix + "_g"])
 
 
 # the columns of a line that identify one of its levels, without the "Lower_" or "Upper_" prefix
@@ -159,8 +148,6 @@ def read_levels_and_transitions(atomic_number, ion_stage, flog):
     """Read one ion from the DREAM database of Z >= 57."""
     charge = ion_stage - 1
     dfiondata = read_dreamdata().filter((pl.col("Z") == atomic_number) & (pl.col("C") == charge))
-    # not an assert: an ion that the database does not hold would give an empty level list and an
-    # ion with no lines in the output
     if dfiondata.is_empty():
         msg = f"The DREAM database has no lines for Z={atomic_number} ion_stage {ion_stage}"
         raise ValueError(msg)
