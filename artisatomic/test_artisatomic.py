@@ -5145,8 +5145,9 @@ def test_photfilereader_converts_the_numbers_of_a_hydrogenic_fit_as_cmfgen_does(
         block = phot_block("B", crosssectiontype, len(numbers.split()), numbers.replace(" ", "\n") + "\n")
         return read_phot_blocks(tmp_path, block).leveltables[0]["B", 1]
 
-    assert np.array_equal(table_of_b(2, "3.7 0.8 2.6"), table_of_b(2, "4 1 3"))
-    assert np.array_equal(table_of_b(8, "3.7 0.8 2.6 0.1"), table_of_b(8, "4 1 3 0.1"))
+    # NINT rounds a half away from zero, so 0.5 gives 1 and 2.5 gives 3
+    assert np.array_equal(table_of_b(2, "3.7 0.5 2.5"), table_of_b(2, "4 1 3"))
+    assert np.array_equal(table_of_b(8, "3.7 0.5 2.5 0.1"), table_of_b(8, "4 1 3 0.1"))
     assert np.array_equal(table_of_b(3, "5 30.7"), table_of_b(3, "5 30"))
 
 
@@ -5263,6 +5264,13 @@ def read_phot_file_of_one_level(
     # the level block resolved the energy, so the sentinel of an unresolved file is gone
     assert reader.excitation_energy_ev is not None
     return reader, flog.getvalue()
+
+
+def test_photfilereader_ignores_the_j_of_a_name_without_j_splitting(tmp_path):
+    """A file with no J splitting can name a J. The table then goes to the configuration."""
+    reader = read_phot_blocks(tmp_path, phot_ground_block + phot_block("B[1/2]", 1, 3, "2.0\n1.0\n3.0\n"))
+    assert not reader.levels_not_in_oscillator
+    assert set(reader.phixstables[0]) == {"A", "B"}
 
 
 def test_photfilereader_excitation_energy_units(tmp_path):
@@ -9055,6 +9063,16 @@ def test_collision_readers_take_each_row_of_a_file_with_no_count_line(tmp_path, 
     assert "has no '!Number of transitions' line" in log
     monkeypatch.setattr(readhillierdata, "find_file_check_extension", lambda _filename: tmp_path / "col_data")
     assert readhillierdata.collision_file_level_names(15, 2) == {"A", "B", "C"}
+
+
+@pytest.mark.parametrize("footer", ["*****", "Johnson values:"])
+def test_collision_readers_stop_at_the_footer_of_a_file_with_no_count_line(tmp_path, monkeypatch, footer):
+    """The two readers stop at the same footer line, and do not read it as a row."""
+    rows = ["A-B  1.000  0.500  2.000", footer, "A-C  1.000  0.500  2.000"]
+    dfupsilon, _ = read_small_coldata(tmp_path, monkeypatch, rows, 1e4, count=-1)
+    assert sorted(upsilon_dict(dfupsilon)) == [(0, 1)]
+    monkeypatch.setattr(readhillierdata, "find_file_check_extension", lambda _filename: tmp_path / "col_data")
+    assert readhillierdata.collision_file_level_names(15, 2) == {"A", "B"}
 
 
 def test_collision_readers_name_a_file_that_is_not_utf8(tmp_path, monkeypatch):

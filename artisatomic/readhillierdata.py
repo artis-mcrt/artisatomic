@@ -353,6 +353,11 @@ def fortran_float_expr(text: pl.Expr) -> pl.Expr:
     return text.str.replace_all("D", "E", literal=True).cast(pl.Float64, strict=False)
 
 
+def fortran_nint(value: float) -> int:
+    """Round to the nearest integer as the Fortran function NINT, which rounds a half away from zero."""
+    return int(math.copysign(math.floor(abs(value) + 0.5), value))
+
+
 def parse_transition_lines(dflines: pl.LazyFrame, filename: Path, flog) -> pl.DataFrame:
     """Read the oscillator strengths table of a CMFGEN file into a transition frame.
 
@@ -1170,7 +1175,8 @@ class PhotFileReader:
 
             # a file can start the next block with no blank line
             self.finish_fit_block()
-            self.lowerlevelname = row[0]
+            # without J splitting, a table covers the configuration, so the name has no [J] suffix
+            self.lowerlevelname = row[0] if self.j_splitting_on else row[0].split("[")[0]
             self.fitcoefficients = []
             self.declared_numpoints = 0
             self.crosssectiontype = -1
@@ -1726,7 +1732,7 @@ class PhotFileReader:
 
         if crosssectiontype in {2, 8}:
             # n, l_start and l_end are integers. The fourth number of type 8 is a float.
-            n, l_start, l_end = (round(value) for value in numbers[:3])
+            n, l_start, l_end = (fortran_nint(value) for value in numbers[:3])
             if n > max_hyd_l_n:
                 log_detail(
                     flog,
@@ -2398,6 +2404,11 @@ def collision_file_level_names(atomic_number: int, ion_stage: int) -> set[str]:
                 break
             if len(row) >= 2 and " ".join(row[1:]).startswith("!Number of transitions"):
                 number_expected_transitions = int(row[0])
+            # read_coldata() stops at the same lines
+            if inside_table and re.match(r"^\*{5,}+", line.strip()):
+                break
+            if line.startswith(("dln_OMEGA_dlnT = T/OMEGA* dOMEGAdt for HE2", "Johnson values")):
+                break
             if line.lstrip().startswith(r"Transition\T"):
                 inside_table = True
                 continue
