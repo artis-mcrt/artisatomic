@@ -196,21 +196,30 @@ def import_chianti_core(firstion: str) -> t.Any:
     ChiantiPy is in the optional extra chianti and is slow to import, so the import is here and not
     at the top of the file. import_module() keeps the type checkers from a module that can be
     absent. ChiantiPy imports matplotlib and scipy, so err.name can name one of them.
+
+    ChiantiPy imports without XUVTOP, and ch.ion() then fails with a KeyError. The function therefore
+    raises ValueError if XUVTOP is not set.
     """
+    reason = (
+        f"The program found no Nahar file and no CHIANTI .trparams file for {firstion}, so the rates come from"
+        " ChiantiPy."
+    )
+    xuvtop_advice = (
+        ""
+        if os.environ.get("XUVTOP", "")
+        else " The environment variable XUVTOP is not set. Set it to the folder of the CHIANTI database."
+    )
     try:
-        return importlib.import_module("ChiantiPy.core")
+        chianti_core = importlib.import_module("ChiantiPy.core")
     except ModuleNotFoundError as err:
-        xuvtop_advice = (
-            ""
-            if os.environ.get("XUVTOP", "")
-            else " The environment variable XUVTOP is not set. Set it to the folder of the CHIANTI database."
-        )
         msg = (
-            f"The program found no Nahar file and no CHIANTI .trparams file for {firstion}, so the rates come from"
-            f" ChiantiPy. The module {err.name} is not installed.{xuvtop_advice} Install the chianti extra:"
+            f"{reason} The module {err.name} is not installed.{xuvtop_advice} Install the chianti extra:"
             " uv sync --frozen --extra chianti"
         )
         raise ModuleNotFoundError(msg) from err
+    if xuvtop_advice:
+        raise ValueError(reason + xuvtop_advice)
+    return chianti_core
 
 
 class ChiantiRates(t.NamedTuple):
@@ -358,7 +367,10 @@ def main():
         ),
         None,
     )
-    ch = import_chianti_core(firstchiantipyion) if firstchiantipyion is not None else None
+    try:
+        ch = import_chianti_core(firstchiantipyion) if firstchiantipyion is not None else None
+    except ValueError as error:
+        parser.error(str(error))
 
     # the earlier recombrates.txt stays if a reader or ChiantiPy fails
     ions_without_rate: dict[str, list[str]] = {}

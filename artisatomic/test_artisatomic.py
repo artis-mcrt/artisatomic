@@ -14,6 +14,7 @@ import operator
 import pickle  # ruff: ignore[suspicious-pickle-import]  # the test writes a pandas HDFStore
 import re
 import shutil
+import sys
 import types
 import typing as t
 import zipfile
@@ -1323,7 +1324,7 @@ def test_log_deltaj_contradictions_judges_f_and_a_separately():
     assert not warnings_for(pl.DataFrame({**breaksrule, "breaksdeltaj": [False], "A": [1.9e8]}))
 
     # the Laporte rule keeps a transition between two levels of the same parity forbidden, so it
-    # gets its own line and not the line that says "stay permitted"
+    # gets its own line and not the line that says "stays permitted"
     twokinds = pl.DataFrame(
         {
             "lowerlevel": [0, 0, 1],
@@ -2430,18 +2431,22 @@ def test_readlisbondata_stops_on_an_ion_whose_levels_are_all_above_the_ionisatio
         readlisbondata.read_levels_and_transitions(60, 3, io.StringIO())
 
 
-def test_readlisbondata_stops_on_a_level_with_no_energy(tmp_path, monkeypatch):
-    """A level with a blank energy stops the run, and the message names the levels file.
+@pytest.mark.parametrize(("row", "column"), [("1,4f4,4f-3(9)1,3,0.0,", "energy"), ("1,4f4,4f-3(9)1,,0.0,1000.0", "g")])
+def test_readlisbondata_stops_on_a_level_with_a_blank_field(tmp_path, monkeypatch, row, column):
+    """A level with a blank energy or a blank g stops the run, and the message names the levels file.
 
     The drop of the levels above the ionisation energy keeps such a level, because a null
     comparison is null. The check runs before the drop, so it sees every level of the file.
     """
     from artisatomic import readlisbondata
 
-    write_lisbon_fixture(tmp_path, [0.0, "", 2000.0])
+    write_lisbon_fixture(tmp_path, [0.0, 1000.0, 2000.0])
+    levelsfile = tmp_path / "Nd" / "NdIII" / "NdIII_Levels.csv"
+    levelstext = levelsfile.read_text(encoding="utf-8")
+    levelsfile.write_text(levelstext.replace("1,4f4,4f-3(9)1,3,0.0,1000.0", row), encoding="utf-8")
     monkeypatch.setenv("ARTISATOMIC_LISBON_PATH", str(tmp_path))
 
-    with pytest.raises(ValueError, match="The Lisbon levels file has rows with no value"):
+    with pytest.raises(ValueError, match=f"The Lisbon levels file has rows with no value: {{'{column}': 1}}"):
         readlisbondata.read_levels_and_transitions(60, 3, io.StringIO())
 
 
@@ -2511,7 +2516,7 @@ def test_readlisbondata_names_a_file_that_stops_after_its_provenance_lines(tmp_p
         readlisbondata.read_levels_and_transitions(60, 3, io.StringIO())
 
 
-def test_readlisbondata_stops_on_a_file_that_holds_fewer_rows_than_its_header_declares(tmp_path, monkeypatch):
+def test_readlisbondata_stops_on_a_file_with_a_different_count_of_rows_than_its_header_declares(tmp_path, monkeypatch):
     """The Lisbon header declares the row count, as the FAC header does.
 
     A copy of a shared-drive file can stop between two rows. The short file then parses without
@@ -2525,7 +2530,12 @@ def test_readlisbondata_stops_on_a_file_that_holds_fewer_rows_than_its_header_de
     linesfile.write_text(linesfile.read_text(encoding="utf-8").rsplit("\n", maxsplit=2)[0] + "\n", encoding="utf-8")
     monkeypatch.setenv("ARTISATOMIC_LISBON_PATH", str(tmp_path))
 
-    with pytest.raises(ValueError, match="declares Number Transitions = 2 but holds 1 rows"):
+    with pytest.raises(ValueError, match=r"= 2 but holds 1 rows\. The file is incomplete"):
+        readlisbondata.read_levels_and_transitions(60, 3, io.StringIO())
+
+    text = linesfile.read_text(encoding="utf-8")
+    linesfile.write_text(text + text.splitlines()[-1] + "\n" + text.splitlines()[-1] + "\n", encoding="utf-8")
+    with pytest.raises(ValueError, match=r"= 2 but holds 3 rows\. The file has too many rows"):
         readlisbondata.read_levels_and_transitions(60, 3, io.StringIO())
 
     # a header with no count at all means that the file stopped inside its own header
@@ -3905,7 +3915,7 @@ def test_add_level_ids_forbidden_uses_the_rules_of_ls_coupling():
     assert sameparity["forbidden"].to_list() == [True, True, True]
     flog = io.StringIO()
     log_deltaj_contradictions(flog, sameparity, "Ca III")
-    assert "stay permitted" not in flog.getvalue()
+    assert "stays permitted" not in flog.getvalue()
     assert "2 transitions of Ca III break the delta L or delta S rule" in flog.getvalue()
     assert "the same parity, so the output writes it as forbidden" in flog.getvalue()
 
@@ -4441,6 +4451,10 @@ def test_get_level_valence_n():
         == 4
     )
 
+    # Th III writes the closed 6s2 6p6 of the core after the open 5f shell. The 6s2 of Gd II is the valence shell.
+    assert readtanakajpltdata.get_level_valence_n("34,even,5d10_5f2_6s2_6p6   5d(10).5f(2)3H.6s(2).6p(6)_3H") == 5
+    assert readtanakajpltdata.get_level_valence_n("1,odd,4f7_6s2   4f(7)8S.6s(2)_8S") == 6
+
     # the 2024 Ge-sequence JPLT files append an LS-coupled term string after the configuration
     assert (
         readtanakajpltdata.get_level_valence_n(
@@ -4479,6 +4493,8 @@ def test_get_level_valence_n():
     assert readkuruczdata.get_level_valence_n("31s 2S,enpercm=1.0,j=0.5") == 31
     assert readkuruczdata.get_level_valence_n("d105s 2S,enpercm=1.0,j=0.5") == 5
     assert readkuruczdata.get_level_valence_n("d5p' 3P,enpercm=37292.106,j=0.0") == 5
+    # the term can have two words
+    assert readkuruczdata.get_level_valence_n("5s5p 3P 2,enpercm=1.0,j=2.0", 38) == 5
 
     # a name with no readable n gives None, never a guessed n. match_hydrogenic_phixs() then
     # skips the level and logs it. A guess would give a cross section of the wrong size
@@ -7762,13 +7778,11 @@ def test_floers25uncalib_source_line_names_the_private_data(monkeypatch, tmp_pat
     ],
 )
 def test_main_rejects_a_phixs_option_that_is_not_positive(tmp_path, monkeypatch, capsys, option, value):
-    """A bad value must stop the run before the run empties the output files of an earlier run."""
+    """A bad value must stop the run before the run creates the output folder."""
     from artisatomic.cli import main
 
     monkeypatch.chdir(tmp_path)
     outputfolder = tmp_path / "artis_files"
-    outputfolder.mkdir()
-    (outputfolder / "adata.txt").write_text("the output of an earlier run\n", encoding="utf-8")
     monkeypatch.setattr("sys.argv", ["makeartisatomicfiles", "-output_folder", str(outputfolder), option, value])
     with pytest.raises(SystemExit) as exit_info:
         main()
@@ -7778,7 +7792,7 @@ def test_main_rejects_a_phixs_option_that_is_not_positive(tmp_path, monkeypatch,
     error = capsys.readouterr().err
     assert f"{option} must be a finite number more than 0" in error.splitlines()[-1]
     assert "Traceback" not in error
-    assert (outputfolder / "adata.txt").read_text(encoding="utf-8") == "the output of an earlier run\n"
+    assert not outputfolder.exists()
 
 
 def cli_run_with_stub_writer(
@@ -7836,12 +7850,32 @@ def cli_run_with_stub_writer(
     return outputfolder
 
 
-def test_cli_keeps_the_earlier_output_when_the_run_fails(tmp_path, monkeypatch):
+def test_cli_keeps_the_earlier_output_when_the_run_fails(tmp_path, monkeypatch, capsys):
     """A failed run must leave the output of the earlier run, and keep its own log under a different name."""
     outputfolder = cli_run_with_stub_writer(tmp_path, monkeypatch, fail=True)
     for filename in ("adata.txt", "phixsdata_v2.txt", "artisatomiclog.txt"):
         assert (outputfolder / filename).read_text(encoding="utf-8") == "the output of an earlier run\n"
-    assert (outputfolder / "artisatomiclog_failed.txt").read_text(encoding="utf-8") == "the log of the new run\n"
+    assert (outputfolder / "artisatomiclog_failed.txt").read_text(encoding="utf-8") == (
+        "the log of the new run\nERROR: The run stopped with ValueError: the reader failed\n"
+    )
+    assert "The output folder keeps the files of the earlier run. See artisatomiclog_failed.txt." in (
+        capsys.readouterr().out
+    )
+
+
+@pytest.mark.parametrize("haslog", [True, False])
+def test_discard_run_names_only_the_files_that_exist(tmp_path, capsys, haslog):
+    """A first run that fails has no earlier output. It names the failed log only if there is one."""
+    from artisatomic import cli
+
+    workfolder = tmp_path / "work"
+    workfolder.mkdir()
+    if haslog:
+        (workfolder / "artisatomiclog.txt").write_text("", encoding="utf-8")
+    cli.discard_run(workfolder, tmp_path, ValueError("a bad count"))
+    expected = "The run failed. See artisatomiclog_failed.txt.\n" if haslog else "The run failed.\n"
+    assert capsys.readouterr().out == expected
+    assert [path.name for path in tmp_path.iterdir()] == (["artisatomiclog_failed.txt"] if haslog else [])
 
 
 def test_cli_restores_the_earlier_output_when_a_move_fails(tmp_path, monkeypatch):
@@ -7850,7 +7884,9 @@ def test_cli_restores_the_earlier_output_when_a_move_fails(tmp_path, monkeypatch
     for filename in ("adata.txt", "phixsdata_v2.txt", "artisatomiclog.txt"):
         assert (outputfolder / filename).read_text(encoding="utf-8") == "the output of an earlier run\n"
     assert not (outputfolder / "transitiondata.txt").exists()
-    assert (outputfolder / "artisatomiclog_failed.txt").read_text(encoding="utf-8") == "the log of the new run\n"
+    assert (outputfolder / "artisatomiclog_failed.txt").read_text(encoding="utf-8") == (
+        "the log of the new run\nERROR: The run stopped with OSError: the move failed\n"
+    )
 
 
 def test_install_files_moves_nothing_if_a_folder_has_the_name_of_an_output_file(tmp_path):
@@ -8291,6 +8327,28 @@ def test_chianti_total_rates_gives_the_reason_for_each_absent_rate():
         rates.no_dielectronic_reason
         == "ChiantiPy does not know the fit type of the dielectronic recombination parameters"
     )
+
+
+def test_makerecombratefile_stops_with_one_line_if_xuvtop_is_not_set(tmp_path, monkeypatch, capsys):
+    """ChiantiPy imports without XUVTOP and then fails with a KeyError, so the command gives the advice first."""
+    from artisatomic import makerecombratefile
+
+    chianti_core = object()
+    monkeypatch.setitem(sys.modules, "ChiantiPy.core", chianti_core)
+    monkeypatch.setattr(
+        makerecombratefile,
+        "get_composition_data",
+        lambda _path: pl.DataFrame({"Z": [2], "lowermost_ion_stage": [1], "uppermost_ion_stage": [2]}),
+    )
+    monkeypatch.setattr(makerecombratefile, "PYDIR", tmp_path / "artisatomic")
+    monkeypatch.delenv("XUVTOP", raising=False)
+    monkeypatch.setattr("sys.argv", ["makeartisrecombratefile", "-output_folder", str(tmp_path)])
+    with pytest.raises(SystemExit) as exit_info:
+        makerecombratefile.main()
+    assert exit_info.value.code == 2
+    assert "The environment variable XUVTOP is not set." in capsys.readouterr().err.splitlines()[-1]
+    monkeypatch.setenv("XUVTOP", str(tmp_path))
+    assert makerecombratefile.import_chianti_core("Z=2 He ion stage 2") is chianti_core
 
 
 def test_makerecombratefile_gives_a_warning_for_each_ion_with_an_absent_rate(tmp_path, monkeypatch, capsys):
@@ -10539,6 +10597,7 @@ def test_atomic_weights_give_each_element_a_mass():
     assert (elsymbols[84], atomic_weights[84]) == ("Po", 209.0)
     assert (elsymbols[88], atomic_weights[88]) == ("Ra", 226.0)
     assert atomic_weights[26] == 55.845
+    assert atomic_weights[4] == 9.012182
 
 
 def test_leveltuples_to_pldataframe_infers_the_types_from_all_rows():
@@ -10665,6 +10724,7 @@ def read_small_coldata(
     temperature: float,
     ion: tuple[int, int] = (15, 2),
     count: int | None = None,
+    headercomment: str = "",
 ) -> tuple[pl.DataFrame, str]:
     """Read a collision data file with three temperatures and the levels A, B and C. Give the frame and the log.
 
@@ -10677,7 +10737,7 @@ def read_small_coldata(
         (f"{count:d}                               !Number of transitions\n" if count >= 0 else "")
         + "3                               !Number of T values OMEGA tabulated at\n"
         "1.0                             !Scaling factor for OMEGA (non-FILE values).\n"
-        "    Transition\\T      0.10D0    1.00D0    10.0D0\n"
+        f"    Transition\\T      0.10D0    1.00D0    10.0D0{headercomment}\n"
     ) + "".join(f"{row}\n" for row in rows)
     filepath = tmp_path / "col_data"
     filepath.write_text(coldata, encoding="utf-8")
@@ -10858,6 +10918,24 @@ def test_collision_readers_take_each_row_of_a_file_with_no_count_line(tmp_path, 
     assert "has no '!Number of transitions' line" in log
     monkeypatch.setattr(readhillierdata, "find_file_check_extension", lambda _filename: tmp_path / "col_data")
     assert readhillierdata.collision_file_level_names(15, 2) == {"A", "B", "C"}
+
+
+def test_collision_readers_name_a_file_that_is_not_utf8(tmp_path, monkeypatch):
+    """A folder with no conversion to utf-8 stops the run, and the message gives the setup script."""
+    coldatafile = tmp_path / "col_data"
+    coldatafile.write_bytes("Mel\u00e9ndez\n".encode("iso-8859-1"))
+    monkeypatch.setattr(readhillierdata, "coldata_filename", lambda *_ion: coldatafile)
+    with pytest.raises(ValueError, match=r"col_data is not utf-8\. .*setup_cmfgen_data\.sh"):
+        readhillierdata.collision_file_level_names(28, 4)
+
+
+@pytest.mark.parametrize("comment", ["! 0.5D0", "!0.5D0"])
+def test_read_coldata_cuts_the_header_at_a_comment(tmp_path, monkeypatch, comment):
+    """A comment mark can be a token of its own, or the start of a token."""
+    rows = ["A-B  1.000  0.500  2.000"]
+    dfupsilon, log = read_small_coldata(tmp_path, monkeypatch, rows, 1e5, headercomment=f" {comment} 1.0D0")
+    assert upsilon_dict(dfupsilon) == {(0, 1): pytest.approx(2.0)}
+    assert "The header comments out some temperatures." in log
 
 
 def test_read_coldata_rejects_a_second_count_line_between_the_rows(tmp_path, monkeypatch):
@@ -11211,6 +11289,26 @@ def test_split_orbitals_reads_a_two_digit_n_after_an_occupation():
     assert get_config_parity("4p6 5s1 10p1", hasterm=False) == 1
     # the occupation-1 reading still wins where both readings are possible: 3d1 4s2
     assert get_config_parity("3d14s2", hasterm=False) == 0
+
+
+@pytest.mark.parametrize(
+    ("config", "orbitals", "parity"),
+    [
+        ("1s1 20p1", ["1s1", "20p1"], 1),
+        ("4p6 5s1 25p", ["4p6", "5s1", "25p"], 1),
+        ("4p65s120p1", ["4p6", "5s1", "20p1"], 1),
+        ("3d520p", ["3d5", "20p"], 1),
+        ("3d104s", ["3d10", "4s"], 0),
+        ("4s24p", ["4s2", "4p"], 1),
+        # 21p1 with no space before it: the split is wrong, so the parity is unknown
+        ("4p621p1", ["4p62", "1p1"], None),
+        ("4p122p1", ["4p12", "2p1"], None),
+    ],
+)
+def test_split_orbitals_reads_an_n_of_20_or_more(config, orbitals, parity):
+    """An n of 20 or more must keep its first digit, and a wrong split must not give a parity."""
+    assert interpret_configuration(config, hasterm=False)[0] == orbitals
+    assert get_config_parity(config, hasterm=False) == parity
 
 
 def jplt_lines(
@@ -11679,7 +11777,10 @@ def test_stop_signals_raise_system_exit():
 
 
 def test_remove_stale_work_folders(tmp_path, capsys):
-    """A work folder of a process that no longer exists goes. The folder of a live run and an old name stay."""
+    """A work folder of a process that no longer exists goes. The folder of a live run and an old name stay.
+
+    A folder with earlier output files stays, because it can hold the only copy.
+    """
     import os
     import socket
 
@@ -11690,13 +11791,18 @@ def test_remove_stale_work_folders(tmp_path, capsys):
     # a process id far above any real one
     stale = tmp_path / f"{cli.workfolder_prefix}999999999@{hostname}@def_2"
     oldname = tmp_path / f"{cli.workfolder_prefix}pb449vi5"
-    for folder in (live, stale, oldname):
+    earlier = tmp_path / f"{cli.earlierfolder_prefix}ghi_3"
+    for folder in (live, stale, oldname, earlier):
         folder.mkdir()
+    (earlier / "adata.txt").write_text("the output of an earlier run\n", encoding="utf-8")
     cli.remove_stale_work_folders(tmp_path)
     assert live.is_dir()
     assert not stale.exists()
     assert oldname.is_dir()
-    assert "Remove it if no run uses it" in capsys.readouterr().out
+    assert (earlier / "adata.txt").is_file()
+    output = capsys.readouterr().out
+    assert "Remove it if no run uses it" in output
+    assert f"WARNING: {earlier} holds output files that a later run replaced" in output
 
 
 def test_parse_ion_handlers_rejects_a_bad_atomic_number_or_ion_stage():

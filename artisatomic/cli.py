@@ -12,6 +12,7 @@ import signal
 import socket
 import sys
 import tempfile
+import traceback
 import typing as t
 from collections.abc import Generator
 from collections.abc import Iterable
@@ -362,9 +363,13 @@ def main() -> None:
         # get_builtin_ion_handlers() finds the ADAS ions in the new folder, so the rename comes first
         readadasdata.rename_old_adas_directory()
         if ion_handlers is None:
-            ion_handlers = get_builtin_ion_handlers(
-                minionstage=args.minionstage, maxionstage=args.maxionstage, maxatomicnumber=args.maxatomicnumber
-            )
+            try:
+                ion_handlers = get_builtin_ion_handlers(
+                    minionstage=args.minionstage, maxionstage=args.maxionstage, maxatomicnumber=args.maxatomicnumber
+                )
+            except FileNotFoundError as error:
+                # a data set is absent, and the message names its download script
+                parser.error(str(error))
 
     # The checks below run before the read of the ions, which can take hours. Each one reports an
     # error of the input, so the user gets one line and no traceback.
@@ -406,17 +411,20 @@ def main() -> None:
     # The run writes into a new folder in the output folder, and moves the files at the end. A run
     # that fails then leaves the output of the earlier run. The level ids of one file refer to the
     # others. The name holds the host and the process id, so a later run can find a stale folder.
-    workfolder = Path(
-        tempfile.mkdtemp(prefix=f"{workfolder_prefix}{os.getpid()}@{socket.gethostname()}@", dir=outputfolder)
-    )
+    try:
+        workfolder = Path(
+            tempfile.mkdtemp(prefix=f"{workfolder_prefix}{os.getpid()}@{socket.gethostname()}@", dir=outputfolder)
+        )
+    except OSError as error:
+        parser.error(str(error))
     # The signal handler stays active until the end of the install, so a SIGTERM during the moves
     # also restores the files of the earlier run.
     with stop_signals_as_exit():
         try:
             write_files(ion_handlers, argparse.Namespace(**{**vars(args), "output_folder": str(workfolder)}))
-        except BaseException:
+        except BaseException as error:
             with signals_held(), output_folder_lock(outputfolder):
-                discard_run(workfolder, outputfolder)
+                discard_run(workfolder, outputfolder, error)
             raise
 
         # Two runs into one output folder can end at the same time. The lock lets only one run change
@@ -426,8 +434,8 @@ def main() -> None:
         with signals_held(), output_folder_lock(outputfolder):
             try:
                 earlierfolder = install_files(workfolder, outputfolder)
-            except BaseException:
-                discard_run(workfolder, outputfolder)
+            except BaseException as error:
+                discard_run(workfolder, outputfolder, error)
                 raise
 
             # The output folder holds the full new output now. A failure of the cleanup must not make
@@ -442,6 +450,7 @@ def main() -> None:
 
 
 workfolder_prefix = ".artisatomic_run_"
+earlierfolder_prefix = ".artisatomic_earlier_"
 
 
 def signals_to_take_over(names: tuple[str, ...]) -> list[int]:
@@ -519,6 +528,9 @@ def remove_stale_work_folders(outputfolder: Path) -> None:
     A run that the system kills (SIGKILL), or that stops while it removes its work folder, leaves the
     folder behind. A folder of another host, or of an earlier release with no process id in its name,
     gets a warning only, because the function cannot know that no run uses it.
+
+    A folder of install_files() that stays also gets a warning only. It can hold the only copy of the
+    earlier output.
     """
     hostname = socket.gethostname()
     for folder in sorted(outputfolder.glob(f"{workfolder_prefix}*")):
@@ -532,6 +544,11 @@ def remove_stale_work_folders(outputfolder: Path) -> None:
             shutil.rmtree(folder, ignore_errors=True)
         else:
             print(f"WARNING: {folder} is the work folder of another run. Remove it if no run uses it.")
+    for folder in sorted(outputfolder.glob(f"{earlierfolder_prefix}*")):
+        print(
+            f"WARNING: {folder} holds output files that a later run replaced. That run did not complete its install"
+            " or its cleanup. Move the files that you need out of the folder. Then remove the folder."
+        )
 
 
 def process_exists(pid: int) -> bool:
@@ -581,14 +598,22 @@ def output_folder_lock(outputfolder: Path) -> Generator[None]:
             os.close(folderfd)
 
 
-def discard_run(workfolder: Path, outputfolder: Path) -> None:
-    """Remove the work folder of a run that failed. Keep its log as failedlogname in the output folder."""
+def discard_run(workfolder: Path, outputfolder: Path, error: BaseException) -> None:
+    """Remove the work folder of a run that failed. Keep its log, with the error, as failedlogname in the output folder."""
     from artisatomic.base import log_path
 
-    if log_path(workfolder).is_file():
-        log_path(workfolder).replace(outputfolder / failedlogname)
+    message = "The run failed."
+    if any((outputfolder / name).exists() for name in output_file_names if name != failedlogname):
+        message += " The output folder keeps the files of the earlier run."
+    logfile = log_path(workfolder)
+    if logfile.is_file():
+        # a full disk must not stop the cleanup
+        with contextlib.suppress(OSError), logfile.open("a", encoding="utf-8") as flog:
+            flog.write(f"ERROR: The run stopped with {''.join(traceback.format_exception_only(error))}")
+        logfile.replace(outputfolder / failedlogname)
+        message += f" See {failedlogname}."
     shutil.rmtree(workfolder)
-    print(f"The run failed. The output folder keeps the files of the earlier run. See {failedlogname}.")
+    print(message)
 
 
 # the names that a run writes into the output folder. --nophixs writes no phixsdata_v2.txt. Only a
@@ -631,7 +656,7 @@ def install_files(workfolder: Path, outputfolder: Path) -> Path:
     """
     newnames = sorted(newfile.name for newfile in workfolder.iterdir())
     check_no_folder_at_output_paths(outputfolder, [*newnames, "phixsdata_v2.txt"])
-    earlierfolder = Path(tempfile.mkdtemp(prefix=".artisatomic_earlier_", dir=outputfolder))
+    earlierfolder = Path(tempfile.mkdtemp(prefix=earlierfolder_prefix, dir=outputfolder))
     installednames: list[str] = []
     try:
         for name in sorted({*newnames, "phixsdata_v2.txt"}):

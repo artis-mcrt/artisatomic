@@ -45,15 +45,19 @@ def _split_orbitals(instr: str) -> list[str]:
     Parent terms keep their parentheses, so callers can tell them from occupied orbitals. The
     caller has already removed any term from the end, so all of this is configuration.
     """
-    max_n = 20  # is_two_digit_n() accepts an n below this value only
 
-    def is_two_digit_n(strn: str) -> bool:
-        """Test whether two digits are a principal quantum number, not one digit of another number.
+    def is_two_digit_n(head: str) -> bool:
+        """Test whether the last two characters of the text before an orbital letter are its n.
 
-        A two-digit n is 10 to 19, so a leading zero rules it out. The '0' of '3d104s' belongs to
-        the occupation number of the 3d shell, which gives 4s and not 04s.
+        A leading zero rules a two-digit n out. The '0' of '3d104s' belongs to the occupation number
+        of the 3d shell, which gives 4s and not 04s. An n of 20 or more counts only where the one-digit
+        reading is not possible ('3d520s'), or where no letter or digit comes before it ('1s1 20p1').
+        The '24' of '4s24p' is the occupation 2 and the n of 4p.
         """
-        return strn.isdigit() and 10 <= int(strn) < max_n
+        digits = head[-2:]
+        if len(digits) < 2 or not digits.isdigit() or digits[0] == "0":
+            return False
+        return int(digits) < 20 or digits[1] == "0" or not head[-3:-2].isalnum()
 
     electron_config: list[str] = []
     if instr.startswith("Eqv st"):
@@ -65,8 +69,7 @@ def _split_orbitals(instr: str) -> list[str]:
             # digit-letter-letter run keeps its digit, so '4sp(3P)_7Po[2]' gives '4sp'.
             startpos = (
                 -3
-                if len(instr) >= 3
-                and (is_two_digit_n(instr[-3:-1]) or (instr[-3].isdigit() and not instr[-2].isdigit()))
+                if len(instr) >= 3 and (is_two_digit_n(instr[:-1]) or (instr[-3].isdigit() and not instr[-2].isdigit()))
                 else -2
             )
 
@@ -86,7 +89,7 @@ def _split_orbitals(instr: str) -> list[str]:
                 # wins: '5s110p1' is 5s1 10p1, and not 5s11 0p1.
                 two_digit_n = (
                     len(instr) >= 4
-                    and is_two_digit_n(instr[-4:-2])
+                    and is_two_digit_n(instr[:-2])
                     and (
                         len(instr) == 4 or not (instr[-5].isdigit() or instr[-5].upper() in lchars) or instr[-3] == "0"
                     )
@@ -289,12 +292,18 @@ def get_config_parity(instr, warn: bool = False, hasterm: bool = True) -> int | 
     out of the sum and does not make the whole result None. Check has_merged_orbital() as well to
     recognise a level that has no definite parity at all.
 
+    A bare configuration (hasterm=False) has no merge marker. An orbital with l >= n, or with more
+    electrons than its subshell holds, then shows a wrong split. For example, '4p621p1' can be
+    4p6 21p1, but it splits into 4p62 1p1. The result is None in that case.
+
     Unreadable names are the expected case for the callers that need the None, so this function
     is quiet by default. Pass warn=True to get the per-orbital diagnostics.
     """
     lsum = 0
     readable = False
     for l, nelec, merged in _iter_occupied_orbitals(instr, warn=warn, hasterm=hasterm):
+        if not hasterm and (merged or nelec > subshell_capacity(l)):
+            return None
         if not merged:
             lsum += l * nelec
             readable = True

@@ -17,7 +17,7 @@ The program checks the options and the ion selection before it creates a log.
 If these checks fail, read the error message in the terminal.
 
 During conversion, the program writes to a work folder. It moves the files into the output folder after a successful run.
-If a reader fails, the terminal shows the error. The program saves the log as `artisatomiclog_failed.txt` and keeps the output of the previous successful run.
+If a reader fails, the terminal shows the error. The program writes the error into the log, saves the log as `artisatomiclog_failed.txt` and keeps the output of the previous successful run.
 
 ```{warning}
 A successful run removes the logs of an earlier release from the folder `atomic_data_logs` in the output folder.

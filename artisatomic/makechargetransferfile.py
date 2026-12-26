@@ -285,16 +285,22 @@ class CTEntry(t.NamedTuple):
     autoreverse: int = 1  # set_autoreverse_flags() gives the value that the output file holds
 
 
+defaultsourcedir = PYDIR.parent / "atomic-data-chargetransfer"
+
+
 def read_source(filekey: str, sourcedir: Path) -> str:
     """Return the text of one source file from the data folder, plain or zstd compressed."""
     try:
         with xopen_check_extension(sourcedir / filekey, encoding="utf-8") as f:
             text = f.read()
     except FileNotFoundError as err:
-        msg = (
-            f"{err} The repository tracks the source files, so the checkout is incomplete."
+        advice = (
+            "The repository tracks the source files, so the checkout is incomplete."
             " Run setup_chargetransfer_data.sh in atomic-data-chargetransfer. The script downloads the file again."
+            if sourcedir.resolve() == defaultsourcedir.resolve()
+            else "The folder of -sourcedir must hold each source file. Copy the file from atomic-data-chargetransfer."
         )
+        msg = f"{err} {advice}"
         raise FileNotFoundError(msg) from err
     print(f"  read {filekey} from {sourcedir}")
     return text
@@ -630,7 +636,6 @@ def main() -> None:
     # the description is the docstring of the module, which holds a list and a formula
     parser = argparse.ArgumentParser(formatter_class=argparse.RawDescriptionHelpFormatter, description=__doc__)
     defaultoutdir = PYDIR.parent / "artis_files" / "data"
-    defaultsourcedir = PYDIR.parent / "atomic-data-chargetransfer"
     # The help text names each default folder relative to the repository. The full path depends on
     # the computer, and the documentation shows this help text.
     parser.add_argument(

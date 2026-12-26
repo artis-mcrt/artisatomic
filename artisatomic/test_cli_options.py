@@ -156,6 +156,22 @@ def test_a_file_at_the_output_folder_path_gives_a_usage_error(tmp_path, monkeypa
     assert "artis_files" in capsys.readouterr().err
 
 
+def test_an_output_folder_with_no_write_permission_gives_a_usage_error(tmp_path, monkeypatch, capsys):
+    """The work folder is the first item that the run writes into an output folder that exists."""
+
+    def mkdtemp(**_kwargs: object) -> str:
+        msg = "Permission denied: artis_files"
+        raise PermissionError(msg)
+
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / inputhandlersfile).write_text(json.dumps([[34, [[5, "gsnist"]]]]), encoding="utf-8")
+    monkeypatch.setattr(cli.tempfile, "mkdtemp", mkdtemp)
+    with pytest.raises(SystemExit) as exit_info:
+        run_main(monkeypatch, "--nophixs")
+    assert exit_info.value.code == 2
+    assert "Permission denied: artis_files" in capsys.readouterr().err
+
+
 def test_one_cross_section_point_stops_the_run(tmp_path, monkeypatch, capsys):
     """One point gives identical integration limits in ARTIS, so the command must reject it."""
     monkeypatch.chdir(tmp_path)
@@ -203,6 +219,22 @@ def test_cmfgen_selection_with_no_data_folder_names_the_setup_script(tmp_path, m
     assert exit_info.value.code == 2
     assert "setup_cmfgen_data.sh" in capsys.readouterr().err
     assert not (tmp_path / "artis_files").exists()
+
+
+@pytest.mark.parametrize("arguments", [(), ("--listions",)])
+def test_absent_data_set_of_the_built_in_selection_gives_a_usage_error(tmp_path, monkeypatch, capsys, arguments):
+    """An absent data set gives one line that names its setup script, and no traceback."""
+
+    def get_builtin_ion_handlers(**_limits: object) -> None:
+        msg = "The folder does not exist. Run atomic-data-floers25/setup_floers25_data.sh."
+        raise FileNotFoundError(msg)
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("artisatomic.ionhandlers.get_builtin_ion_handlers", get_builtin_ion_handlers)
+    with pytest.raises(SystemExit) as exit_info:
+        run_main(monkeypatch, *arguments)
+    assert exit_info.value.code == 2
+    assert "setup_floers25_data.sh" in capsys.readouterr().err.splitlines()[-1]
 
 
 def test_hydrogenic_tables_with_no_data_folder_name_the_setup_script(tmp_path, monkeypatch):

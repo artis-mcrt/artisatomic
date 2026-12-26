@@ -8,6 +8,7 @@ import re
 import typing as t
 from collections import defaultdict
 from collections.abc import Callable
+from collections.abc import Generator
 from collections.abc import Iterable
 from functools import cache
 from functools import lru_cache
@@ -2471,7 +2472,7 @@ def get_leibowitz_phixstable(lambda_angstrom, a, b, c, d, e, f, *, grid_end: flo
     return np.column_stack([energydivthreshold * thresholdenergyryd, crosssection])
 
 
-# only applies to helium. CMFGEN's HEI_PHOT_OPAC is the source of the fit (raw_subphot.f line 218).
+# only applies to helium. CMFGEN's HEI_PHOT_OPAC is the source of the fit (raw_subphot.f line 217).
 # The He I files give an eighth number, which the fit does not use.
 def get_hummer_phixstable(lambda_angstrom, a, b, c, d, e, f, g, *, grid_end: float = 0.0):
     """Evaluate Hummer's fit to the He I opacity cross sections (CMFGEN type 6).
@@ -2675,6 +2676,20 @@ def coldata_filename(atomic_number: int, ion_stage: int) -> Path | None:
     return Path(hillier_ion_folder(atomic_number, ion_stage)) / ionfiles.folder / ionfiles.coldatafilename
 
 
+@contextlib.contextmanager
+def open_coldata(filename: Path) -> Generator[t.IO[t.Any]]:
+    """Open a collision data file. If the file is not utf-8, stop with a message that names it and the setup script."""
+    try:
+        with xopen_check_extension(filename) as fcoldata:
+            yield fcoldata
+    except UnicodeDecodeError as error:
+        msg = (
+            f"{filename} is not utf-8. The setup script converts the CMFGEN files to utf-8. Run"
+            f" '. ./setup_cmfgen_data.sh' in {hillier_datadir}."
+        )
+        raise ValueError(msg) from error
+
+
 def collision_file_level_names(atomic_number: int, ion_stage: int) -> set[str]:
     """Give the level names of the rows of one ion's collision data file, with no check of the values.
 
@@ -2690,7 +2705,7 @@ def collision_file_level_names(atomic_number: int, ion_stage: int) -> set[str]:
     inside_table = False
     number_expected_transitions = -1
     nrows = 0
-    with xopen_check_extension(filename) as fcoldata:
+    with open_coldata(filename) as fcoldata:
         for line in fcoldata:
             row = line.split()
             if not row:
@@ -2788,7 +2803,7 @@ def read_coldata(atomic_number, ion_stage, dfenergy_levels: pl.DataFrame, args, 
     # the within-term pair loops below insert all of a name's pairs at its first mention, so
     # later mentions of the name can skip both loops
     names_expanded: set[str] = set()
-    with xopen_check_extension(filename) as fcoldata:
+    with open_coldata(filename) as fcoldata:
         header_row: list[str] = []
         temperature_index = -1
         num_expected_t_values = -1
@@ -2830,7 +2845,7 @@ def read_coldata(atomic_number, ion_stage, dfenergy_levels: pl.DataFrame, args, 
                     # number of expected temperatures is correct there. This test does not
                     # catch a commented header with len(header_row) == num_expected_t_values + 1.
                     # No known file has one.
-                    if "!" in header_row:
+                    if any(token.startswith("!") for token in header_row):
                         log_comment(
                             flog,
                             ("transitiondata",),
