@@ -180,8 +180,6 @@ def read_levels_and_transitions(atomic_number, ion_stage, flog):
         msg = f"The Lisbon data set holds ion stages 2 and 3 only, not ion stage {ion_stage}"
         raise ValueError(msg)
 
-    print(f"Reading Lisbon data for Z={atomic_number} ion_stage {ion_stage} ({elsym} {ion_stage_roman})")
-
     lisbonpath = Path(os.environ.get("ARTISATOMIC_LISBON_PATH", PYDIR / ".." / "atomic-data-lisbon")).resolve()
     if not lisbonpath.is_dir():
         msg = (
