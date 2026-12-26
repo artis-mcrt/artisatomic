@@ -8,11 +8,13 @@ The nuclides are those of betaminusdecays.txt and alphadecays.txt, and scandium-
 import argparse
 import io
 import math
+from collections import defaultdict
 from pathlib import Path
 
 import argcomplete
 import artistools as at
 import polars as pl
+import polars.selectors as cs
 import requests
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
@@ -30,7 +32,6 @@ colreplacements = {
     "Rad Ene.": "radiationenergy_kev",
     "Rad subtype": "radsubtype",
     "Par. Elevel": "parent_elevel",
-    "Dec Mode": "decaymode",
     "T1/2 (num)": "halflife_s",
 }
 
@@ -59,12 +60,9 @@ def nudat_float(column: str) -> pl.Expr:
 def read_nudat_table(textdata: str, strnuclide: str) -> pl.DataFrame | None:
     """Read the decay table of a NuDat response, or give None if the response holds no table.
 
-    The table is between <pre> and </pre>. A response that stops before </pre> holds a part of
-    the table, and the function then raises IncompleteTableError. Without that check, the rows
-    of the part would replace a complete spectrum of an earlier run.
-
-    A parent level that is not a number is an unknown level, and it becomes a null. It is not the
-    ground level.
+    The table is between <pre> and </pre>. A response with no </pre> holds a part of the table and
+    raises IncompleteTableError. A parent level that is not a number is an unknown level, and it
+    becomes a null.
     """
     startindex = textdata.find("<pre>")
     if startindex < 0:
@@ -84,15 +82,7 @@ def read_nudat_table(textdata: str, strnuclide: str) -> pl.DataFrame | None:
     # each column as text: a field of asterisks in a column of numbers must not change the type
     dfnuclide = pl.read_csv(io.StringIO(strtable), separator="\t", infer_schema=False)
 
-    newcols: list[str] = []
-    for rawcolname in dfnuclide.columns:
-        colname = rawcolname.strip()
-        if colname.startswith("Unc"):
-            colname = f"{newcols[-1]} (Unc)"
-        if colname in colreplacements:
-            colname = colreplacements[colname]
-        newcols.append(colname)
-    dfnuclide.columns = newcols
+    dfnuclide = dfnuclide.select(~cs.starts_with("Unc")).rename(str.strip).rename(colreplacements)
     return dfnuclide.with_columns(pl.col(pl.Utf8).str.strip_chars()).with_columns(
         pl.col("parent_elevel").cast(pl.Float64, strict=False),
         nudat_float("radiationenergy_kev"),
@@ -166,18 +156,12 @@ def main():
         .unique(("Z", "A"), keep="last", maintain_order=True)
     )
 
-    # a set: the script downloads a nuclide in both lists once
     nuclist = sorted(
         set(dfbetaminus.select(["Z", "A"]).iter_rows())
         | set(dfalpha.select(["Z", "A"]).iter_rows())
         | set(nuclides_with_artis_hardcoded_decay_data)
     )
-    # one session for the whole run, and a retry on a transient failure. Then one 5xx or a
-    # dropped connection does not end the run after N nuclides.
-    nuclides_without_table: list[str] = []
-    nuclides_with_incomplete_table: list[str] = []
-    nuclides_with_unknown_line: list[str] = []
-    nuclides_without_groundlevel: list[str] = []
+    problems: dict[str, list[str]] = defaultdict(list)
     nuclides_with_other_e_gamma: list[str] = []
     with requests.Session() as session:
         session.mount(
@@ -193,8 +177,6 @@ def main():
             headers = {
                 "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/139.0.0.0 Safari/537.36"
             }
-            # a timeout, so a stalled connection stops the run and does not hold it forever. A status
-            # check, so the script does not parse an error page as a table.
             with session.get(url, headers=headers, timeout=120) as response:
                 response.raise_for_status()
                 textdata = response.text
@@ -202,11 +184,11 @@ def main():
                     dfnuclide = read_nudat_table(textdata, strnuclide)
                 except IncompleteTableError as error:
                     print(f"  {error}")
-                    nuclides_with_incomplete_table.append(strnuclide)
+                    problems["NuDat returned an incomplete table"].append(strnuclide)
                     continue
                 if dfnuclide is None:
                     print(f"  NuDat returned no table data from {url}")
-                    nuclides_without_table.append(strnuclide)
+                    problems["NuDat returned no table"].append(strnuclide)
                     continue
                 unknownlevelrows = dfnuclide.filter(pl.col("parent_elevel").is_null()).height
                 if unknownlevelrows:
@@ -215,7 +197,7 @@ def main():
                 dfdecay = dfnuclide.filter(pl.col("parent_elevel") == 0.0)
                 if dfdecay.is_empty():
                     print("  ERROR! the table has no ground level")
-                    nuclides_without_groundlevel.append(strnuclide)
+                    problems["The NuDat table has no ground level"].append(strnuclide)
                     continue
 
                 dfgammalines = dfdecay.filter(
@@ -223,14 +205,13 @@ def main():
                     # fill_null: an empty cell reads as null, and is_in() on a null drops the row
                     & pl.col("radsubtype").fill_null("").is_in(["", "Annihil."])
                 )
-                # A gamma line with no energy or no intensity cannot go into the file. The file
-                # would then lack a part of the gamma energy, and no message would show that.
+                # without this line, the spectrum would lack a part of the energy with no message
                 unknownlines = dfgammalines.filter(
                     pl.col("radiationenergy_kev").is_null() | pl.col("intensity").is_null()
                 ).height
                 if unknownlines:
                     print(f"  ERROR! {unknownlines} gamma lines of the ground level have no energy or no intensity")
-                    nuclides_with_unknown_line.append(strnuclide)
+                    problems["A gamma line of the ground level has no energy or no intensity"].append(strnuclide)
                     continue
                 dfgammadecays = dfgammalines.filter(pl.col("intensity") > 0.0)
 
@@ -276,7 +257,6 @@ def main():
                     print(f"  {nweak} gamma lines have an intensity below 5e-5 per decay, so the file leaves them out")
                     dfout = dfout.filter(pl.col("intensity") >= 5e-5)
                 if len(dfout) > 0:
-                    # a run that stops part way through leaves the previous file complete
                     with open_for_atomic_write(nucoutfilepath) as fout:
                         fout.write(f"{len(dfout)}\n")
                         for energy_mev, intensity in dfout[["energy_mev", "intensity"]].iter_rows():
@@ -298,29 +278,13 @@ def main():
             f" decay file for {len(nuclides_with_other_e_gamma)} nuclides: {', '.join(nuclides_with_other_e_gamma)}"
         )
 
-    # a run that skipped a nuclide must not end with an exit code of 0 and a missing file
-    problems = []
-    if nuclides_without_table:
-        problems.append(
-            f"NuDat returned no table for {len(nuclides_without_table)} nuclides: {', '.join(nuclides_without_table)}"
-        )
-    if nuclides_with_incomplete_table:
-        problems.append(
-            f"NuDat returned an incomplete table for {len(nuclides_with_incomplete_table)} nuclides:"
-            f" {', '.join(nuclides_with_incomplete_table)}"
-        )
-    if nuclides_with_unknown_line:
-        problems.append(
-            f"A gamma line of the ground level has no energy or no intensity for"
-            f" {len(nuclides_with_unknown_line)} nuclides: {', '.join(nuclides_with_unknown_line)}"
-        )
-    if nuclides_without_groundlevel:
-        problems.append(
-            f"The NuDat table of {len(nuclides_without_groundlevel)} nuclides has no ground level:"
-            f" {', '.join(nuclides_without_groundlevel)}"
-        )
     if problems:
-        raise SystemExit("\n".join(problems))
+        raise SystemExit(
+            "\n".join(
+                f"{problem} for {len(nuclides)} nuclides: {', '.join(nuclides)}"
+                for problem, nuclides in problems.items()
+            )
+        )
 
 
 if __name__ == "__main__":

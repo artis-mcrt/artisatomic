@@ -1,3 +1,7 @@
+# artisatomic note: setup_jplt_data.sh builds data_v2.1 from http://dpc.nifs.ac.jp/DB/Opacity-Database/.
+# data_v2.1 also holds Kr V, Rb V, Cs V, Sr VI and Th III, which the ranges below do not include.
+# The DOI of the paper of version 1 is 10.1093/mnras/staa1576. The text below is the upstream readme.
+
 # Japan-Lithuania Opacity Database for Kilonova (version 1.1)
 # HULLAC
 # M. Tanaka, D. Kato, G. Gaigalas, K. Kawaguchi, "Systematic opacity calculations for kilonovae" Monthly Notices of the Royal Astronomical Society 496 (2020) 1369-1392.

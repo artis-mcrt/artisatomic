@@ -14,7 +14,6 @@ import polars as pl
 
 from artisatomic.base import atomic_weights
 from artisatomic.base import breaks_deltaj_rule
-from artisatomic.base import check_ion_stages_contiguous
 from artisatomic.base import comment_lines
 from artisatomic.base import count_text
 from artisatomic.base import creation_time_utc
@@ -178,19 +177,10 @@ statistical weights, so a level can receive less than {targetcut:.0%}.
 def clear_files(args: argparse.Namespace) -> None:
     """Start the output files again, each with its file comment. The writer appends the ions after it.
 
-    The file comment gives the format of the file and the creation time in UTC. It also gives the
-    options of the run that apply to all ions of the file. The three files of a run get the same
-    time (see base.creation_time_utc() for the time of a checksum run).
-
-    ARTIS skips a comment line before the first header line of an ion in adata.txt and
-    transitiondata.txt. It reads the first two numbers of phixsdata_v2.txt with no comment skip,
-    so the file comment of that file comes after them.
-
-    The option --nophixs writes no phixsdata_v2.txt. main() in cli.py removes the file of an earlier
-    run in the output folder, because its level ids belong to the adata.txt of that run.
+    ARTIS reads the first two numbers of phixsdata_v2.txt with no comment skip, so the file comment
+    of that file comes after them.
     """
     outdir = Path(args.output_folder)
-    # one time for the three files of the run
     creationtime = creation_time_utc()
     with (outdir / "adata.txt").open("w", encoding="utf-8") as fatommodels:
         fatommodels.writelines(
@@ -368,18 +358,12 @@ def add_level_ids_forbidden(dfenergylevels_ion: pl.DataFrame, dftransitions_ion:
 def log_deltaj_contradictions(flog, dftransitions_ion: pl.DataFrame, ionstr: str) -> None:
     """Report the transitions whose J or LS labels and oscillator strength contradict each other.
 
-    A transition with |delta J| > 1, or with J = 0 at both ends, is not an electric dipole
-    transition. A large oscillator strength says that it is. The function add_level_ids_forbidden()
-    lets the oscillator strength win over the delta J rule and over the rules of LS coupling. This
-    function reports how often a data set needed that, with one line for each rule. A transition
-    between two levels of the same parity stays forbidden by the Laporte rule, so the function
-    reports such transitions with their own line.
+    add_level_ids_forbidden() gives the rules. A large oscillator strength wins over the delta J rule
+    and the rules of LS coupling, but not over the Laporte rule. Each rule gets one line, and the
+    transitions between two levels of the same parity get their own line, because they stay forbidden.
 
     A data set that gives f can also have a strong line that breaks only the Laporte rule. A level
     name with a wrong parity is one cause. The last line reports those transitions.
-
-    CMFGEN's provisional F III set is the known example. It splits a term by a nominal 0.8 cm-1
-    and shares the term's f over all the J pairs. A delta J = 2 line can then carry f = 0.116.
     """
     hasf = "f" in dftransitions_ion.columns
     strengthcol = "f" if hasf else "A"
@@ -991,7 +975,6 @@ def write_phixs_data(
 def write_compositionfile(ion_handlers: list[tuple[int, list[tuple[int, str]]]], args: argparse.Namespace) -> None:
     """Write compositiondata.txt, which lists each element's contiguous range of ion stages."""
     print("Writing compositiondata.txt")
-    check_ion_stages_contiguous(ion_handlers)
     with (Path(args.output_folder) / "compositiondata.txt").open("w", encoding="utf-8") as fcomp:
         fcomp.write(f"{len(ion_handlers):d}\n")
         fcomp.write("0\n0\n")

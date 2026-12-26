@@ -34,10 +34,7 @@ def read_nahar_rrcfile(filename) -> list[RecombRow]:
     """Read a Nahar total recombination rate file (.rrc) as a table of temperature and rate."""
     header_row: list[str] = []
     with Path(filename).open(encoding="utf-8") as filein:
-        while True:
-            line = filein.readline()
-            if not line:  # end of file, otherwise a file without the marker would loop forever
-                break
+        while line := filein.readline():
             if line.strip().startswith("TOTAL RECOMBINATION RATE"):
                 filein.readline()
                 filein.readline()
@@ -77,9 +74,7 @@ def find_nahar_file(naharpath: Path, atomic_number: int, lowerionstage: int) -> 
     """Give the Nahar file of the recombination to the ion stage lowerionstage, or None if there is none.
 
     The glob also finds a copy that a sync client made, for example "fe2.rrc (1).txt". Such a copy
-    can have an earlier version of the data, so the function skips a name with a space or a
-    bracket, with a warning. If more than one file remains, the function takes the first name in
-    sorted order, with a warning.
+    can have an earlier version of the data, so the function skips it.
     """
     prefix = nahar_file_prefix(atomic_number, lowerionstage)
     name_regex = re.compile(rf"{re.escape(prefix)}\.rrc[A-Za-z0-9._-]*\.txt")
@@ -112,8 +107,7 @@ def find_chianti_trparams_file(atomic_number: int, upperionstage: int) -> Path |
     The name of the file is the ion before the recombination, as for each other file of CHIANTI.
     For example, fe_3.trparams holds the rates of the recombination from Fe III to Fe II.
 
-    The environment variable XUVTOP gives the folder of the CHIANTI database, as it does for
-    ChiantiPy. With no such variable, the function finds no file.
+    The environment variable XUVTOP gives the folder of the CHIANTI database, as for ChiantiPy.
 
     If the name is a link with no target or a folder, read_chianti_trparams() stops the run.
     """
@@ -132,9 +126,6 @@ def read_chianti_trparams(filename: Path) -> TotalRateTable:
     The first line gives the count of the rows. Each row gives a temperature in K and a rate
     coefficient in cm^3/s. A line with -1 ends the rows. The comment lines follow, to the next
     line with -1.
-
-    The function stops for a file with a different structure. The caller must not replace such a
-    file with the sum of the radiative and the dielectronic rate. The sum is a different data set.
     """
     with filename.open(encoding="utf-8", errors="replace") as filein:
         lines = [line.strip() for line in filein]
@@ -201,16 +192,9 @@ def interpolate_total_rates(table: TotalRateTable, arr_logT: np.ndarray) -> tupl
 def import_chianti_core(firstion: str) -> t.Any:
     """Import ChiantiPy.core, and name the missing module if the import fails.
 
-    The import is not at the top of the file. ChiantiPy takes 0.6 s to import and writes four
-    warning lines. A run with a Nahar file for every ion never calls this function.
-
-    ChiantiPy is in the optional chianti extra, so a checkout without that extra has no module
-    to resolve. import_module() keeps the checkers away from the name. A plain import statement
-    needs a suppression comment, and pyrefly then reports that comment as unused when the extra
-    is present.
-
-    ChiantiPy imports matplotlib and scipy at module level, so err.name names the module that is
-    absent. firstion names the first ion that has no Nahar file and no .trparams file.
+    ChiantiPy is in the optional extra chianti and is slow to import, so the import is here and not
+    at the top of the file. import_module() keeps the type checkers from a module that can be
+    absent. ChiantiPy imports matplotlib and scipy, so err.name can name one of them.
 
     ChiantiPy imports without XUVTOP, and ch.ion() then fails with a KeyError. The function therefore
     raises ValueError if XUVTOP is not set.
@@ -249,22 +233,15 @@ class ChiantiRates(t.NamedTuple):
 def chianti_total_rates(ch: t.Any, atomic_number: int, upperionstage: int, temperatures: np.ndarray) -> ChiantiRates:
     """Give the sum of the radiative and the dielectronic recombination rate of ChiantiPy at each temperature.
 
-    The result has no rates if ChiantiPy gives no radiative rate, and it then gives the reason.
     ARTIS scales the cross sections of the lower ion to this number. A sum of zero from an absent
     file would therefore remove each cross section.
 
     ChiantiPy sets RrParams only when it finds the file of the radiative parameters. With no file,
     rrRate() gives an array of zeros. For a fit type that ChiantiPy does not know, RrParams is
-    None, and rrRate() then fails. The function therefore tests RrParams before the call and
-    after it. DrParams and drRate() do the same for the dielectronic parameters.
+    None, and rrRate() then fails. DrParams and drRate() do the same for the dielectronic
+    parameters. A bare nucleus has no dielectronic recombination.
 
-    A bare nucleus has no dielectronic recombination. For each other ion, a result with no
-    dielectronic rate gives the reason, and its sum is the radiative rate only.
-
-    The sum is not the rate of a .trparams file. CHIANTI has such a file of total recombination
-    rates for fe_2 to fe_6, ni_3 and s_3. The CHIANTI routine recomb_rate.pro uses the file in
-    place of the sum, and ChiantiPy does not read it. main() therefore reads the file with
-    read_chianti_trparams(), and it calls this function only for an ion with no such file.
+    main() calls this function only for an ion with no .trparams file.
     """
     ion = ch.ion(f"{elsymbols[atomic_number].lower()}_{upperionstage}", temperature=temperatures)
     unknown_type = "ChiantiPy does not know the fit type of the {} recombination parameters"
@@ -413,10 +390,6 @@ def main():
                 write_rate_block(frecombrates, atomic_number, upperionstage, covered_logT, total)
                 sourcecounts["CHIANTI .trparams files"] += 1
             else:
-                if ch is None:
-                    # import_chianti_core() ran for the first ion with no file, so this cannot occur
-                    msg = "ChiantiPy is not imported, but an ion needs its rates"
-                    raise RuntimeError(msg)
                 rates = chianti_total_rates(ch, atomic_number, upperionstage, 10**arr_logT_e)
                 if rates.total is None:
                     print(

@@ -25,8 +25,6 @@ Use these terms and spellings in the prose. Identifiers, output-file formats and
 
 artisatomic converts published atomic data (for example CMFGEN, Kurucz, JPLT, DREAM, Floers+25, ADAS, MONS) into the ARTIS atomic database format. The output files are adata.txt, compositiondata.txt, transitiondata.txt, and phixsdata_v2.txt. The command `makeartisatomicfiles` starts the conversion.
 
-An ion handlers file in the JSON format selects the ions and their data sources. The option `-ionhandlersfile` names that file. With no such option, the program reads `artisatomicionhandlers.json` in the working directory, if it exists. With no file, the program uses the built-in ion selection. To change that selection, edit `artisatomic/ionhandlers.py`. The options `-minionstage` (default 1), `-maxionstage` (default 5) and `-maxatomicnumber` (no limit) limit the built-in ion selection. The program stops if one of those options comes with an ion handlers file, because that file selects the ions itself.
-
 The command-line scripts (`makeartisatomicfiles`, `makeartisrecombratefile`, `makeartischargetransferfile`, and `makeartisgammaspecfiles`) are the only callers of the package, and this repository holds all of them. Change a function signature or a module layout when you must.
 
 ## Setup

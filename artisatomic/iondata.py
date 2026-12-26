@@ -41,25 +41,18 @@ from artisatomic.phixs import resolve_phixs_channels
 
 @dataclass(slots=True)
 class IonData:
-    """Levels, transitions, and photoionisation data for a single ion, read from one of the source data sets.
-
-    A dataclass rather than a NamedTuple because resolve_photoion_targetfractions() fills in the
-    target fractions after the run reads the whole element.
-    """
+    """Levels, transitions, and photoionisation data for a single ion, read from one of the source data sets."""
 
     ion_stage: int
     handler: str
-    # The top ion has no upper ion, so it gets neither cross sections nor a phixs block. The read
-    # pass records it here, so the read, resolve and write passes cannot disagree about it.
+    # the top ion has no upper ion, so it gets neither cross sections nor a phixs block
     is_top_ion: bool
     ionization_energy_ev: float
     dfenergylevels: pl.DataFrame
     dftransitions: pl.DataFrame
     dfupsilon: pl.DataFrame  # see base.upsilon_schema
-    # None where a level has no photoionisation data (and None entirely if the reader read none).
-    # readhillierdata.get_photoiontargetfractions() matches these names to the upper ion's
-    # levels. It follows the CMFGEN conventions for a name. That reader therefore resolves
-    # this field for every handler, and returns an empty result when the field is None.
+    # None where a level has no photoionisation data, and None as a whole if the reader read none.
+    # The names follow the CMFGEN conventions, for readhillierdata.get_photoiontargetfractions().
     photoion_targetconfigs: list[list[tuple[str, float]] | None] | None
     photoionization_crosssections: npt.NDArray[np.float64]  # cross sections in Mb, indexed by level id
     photoionization_targetfractions: list[list[tuple[int, float]]]  # indexed by level id
@@ -78,10 +71,7 @@ class Handler:
 
     read_levels_and_transitions takes (atomic_number, ion_stage, flog), and args as well when
     reader_takes_args is set. It returns (ionization_energy_ev, energy_levels, transitions), with
-    a frame of upsilon values (see base.upsilon_schema) appended when returns_upsilons is set. The
-    writer counts the transitions of each level itself, from the final transition frame, so a
-    reader returns no counts. The shapes differ by design, so the Callable stays untyped in its
-    return.
+    a frame of upsilon values (see base.upsilon_schema) appended when returns_upsilons is set.
 
     get_level_valence_n is the handler's own level-name parser. The hydrogenic photoionisation
     estimate uses it. None leaves the ion without cross sections, and match_hydrogenic_phixs()
@@ -112,7 +102,6 @@ class Handler:
     description: str | Callable[[int, int], str]
     read_levels_and_transitions: Callable[..., tuple[t.Any, ...]]
     get_level_valence_n: Callable[..., int | None] | None = None
-    # the parser takes the keyword nelectrons, the count of electrons of the ion
     valence_n_takes_nelectrons: bool = False
     returns_upsilons: bool = False
     reader_takes_args: bool = False
@@ -225,10 +214,6 @@ handlers: dict[str, Handler] = {
         ),
     ),
 }
-
-# every handler name that read_ion_data() dispatches. parse_ion_handlers() checks a JSON file
-# against this before the run writes any output file.
-known_handlers: frozenset[str] = frozenset(handlers)
 
 
 def read_ion_data(

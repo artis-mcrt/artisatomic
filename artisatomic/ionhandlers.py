@@ -19,7 +19,7 @@ from artisatomic.base import elsymbols
 from artisatomic.base import sort_ion_handlers
 from artisatomic.base import TESTMODE
 from artisatomic.cli import defaulthandlersfilename
-from artisatomic.iondata import known_handlers
+from artisatomic.iondata import handlers
 
 # The file that holds a full ion selection, in the working directory. The option -ionhandlersfile
 # names a different file. main() rejects an ion limit that comes with such a file.
@@ -90,7 +90,6 @@ def read_handlers_file(handlersfile: Path) -> list[tuple[int, list[tuple[int, st
     try:
         loaded = json.loads(handlersfile.read_bytes())
     except (json.JSONDecodeError, UnicodeDecodeError) as error:
-        # the message holds the decode error, so a second traceback gives no information
         msg = f"The ion handlers file {handlersfile} does not hold valid JSON: {error}"
         raise ValueError(msg) from None
     return sort_ion_handlers(parse_ion_handlers(loaded, handlersfile))
@@ -103,7 +102,6 @@ def get_builtin_ion_handlers(
 
     A limit of None applies no limit.
     """
-    # Include every ion that has data.
     # The first call that adds an ion sets its handler, so the order of these calls matters.
     # readdreamdata, readfacdata, readmonsdata and groundstatesonlynist also offer extend_ion_list(). Add them to
     # this sequence to offer their ions too. A reader whose files start above the default -maxionstage needs a
@@ -119,7 +117,7 @@ def get_builtin_ion_handlers(
     ]
     ion_handlers = add_handlers_if_not_set(ion_handlers, kuruczions, "kurucz")
     ion_handlers = readhillierdata.extend_ion_list(ion_handlers)
-    ion_handlers = readfloers25data.extend_ion_list(ion_handlers, calibrated=True)
+    ion_handlers = readfloers25data.extend_ion_list(ion_handlers)
     ion_handlers = readtanakajpltdata.extend_ion_list(ion_handlers)
 
     ion_handlers = keep_ions_within_limits(ion_handlers, minionstage, maxionstage, maxatomicnumber)
@@ -146,8 +144,7 @@ def get_builtin_ion_handlers(
     return sort_ion_handlers(ion_handlers)
 
 
-# Old handler names and their new names. A file from before the rename still names the old one,
-# so this map keeps those files readable.
+# Old handler names in existing ion handlers files, and their new names.
 # Each old name gives the new name for an ion stage, and the key None gives the name for each
 # other ion stage. The old cobalt handler read QUB levels for stages 3 and 4, CMFGEN levels with
 # QUB cross sections for stage 2, and CMFGEN data for each other stage.
@@ -163,12 +160,9 @@ def parse_ion_handlers(
 ) -> list[tuple[int, list[tuple[int, str]]]]:
     """Convert the JSON form of an ion_handlers list into tuples, and reject a malformed entry.
 
-    json.load() gives nested lists. A hand-written file can carry a bare ion stage, a misspelt
-    handler name, or an entry of the wrong shape. A bare ion stage dates from when the handler was
-    optional. This function rejects all three before the run writes any output file. The function
-    read_ion_data() would reject the name only after the run wrote compositiondata.txt and the
-    earlier elements. An unpacking error several frames later would name neither the element nor
-    the file. filename is the name of the file in each message.
+    A malformed entry is a bare ion stage, an unknown handler name, or an entry of the wrong shape.
+    The rejection comes before the run writes any output file, and it names the element.
+    filename is the name of the file in each message.
     """
     if not isinstance(loaded, list):
         msg = f"{filename} does not hold a list of [atomic_number, [ions]] pairs."
@@ -206,10 +200,10 @@ def parse_ion_handlers(
                 raise ValueError(msg)
             newnames = renamed_handlers.get(str(handler), {None: str(handler)})
             handlername = newnames.get(ion_stage, newnames[None])
-            if handlername not in known_handlers:
+            if handlername not in handlers:
                 msg = (
                     f"Z={atomic_number} ion stage {ion_stage} in {filename} names the unknown"
-                    f" handler {handlername!r}. The handlers are: {', '.join(sorted(known_handlers))}."
+                    f" handler {handlername!r}. The handlers are: {', '.join(sorted(handlers))}."
                 )
                 raise ValueError(msg)
             ions.append((ion_stage, handlername))

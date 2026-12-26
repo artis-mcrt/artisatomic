@@ -94,14 +94,4 @@ Its section [Tab completion](https://artisatomic.readthedocs.io/en/latest/comman
 The project has no resources for support. An issue or a question can stay with no reply. The documentation, the help text of each command and the log file of a run are the sources of information.
 
 ## Development
-Install the development tools:
-```sh
-uv sync --frozen
-```
-
-Then install the pre-commit hooks one time:
-```sh
-prek install
-```
-
 With pip, the command is `python3 -m pip install --group dev -e .`. The page [Development](https://artisatomic.readthedocs.io/en/latest/development.html) gives the commands for the tests and the checks.

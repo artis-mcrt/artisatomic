@@ -245,8 +245,6 @@ def split_count_and_n(previousorbital: str, digits: str, orbital: str) -> int | 
     the previous orbital, and the valence orbital has l < n. So "5s111s1" (adf04, 5s1 11s1) gives
     11 and not 1. For two digits, the function falls back to a two-digit n. For three digits, it
     returns None when no reading is physical. A run of four or more digits gives None.
-
-    Every caller matches the run of digits with a pattern, so the run holds digits only.
     """
     if not previousorbital:
         return int(digits)

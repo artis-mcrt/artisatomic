@@ -1,8 +1,5 @@
 """Read levels and transitions from the Japan-Lithuania opacity database for kilonovae.
 
-The database papers are Tanaka, M., Kato, D., Gaigalas, G., Kawaguchi, K. (2020), MNRAS, 496,
-1369-1392, doi:10.1093/mnras/staa1576 (version 1) and Kato, D., Tanaka, M., Gaigalas, G.,
-Kitovienė, L., Rynkun, P. (2024), MNRAS, 535, 2670-2686, doi:10.1093/mnras/stae2504 (version 2).
 The second line of each data file names the paper of that ion.
 """
 
@@ -54,14 +51,8 @@ def extend_ion_list(ion_handlers):
 def read_levels_and_transitions(atomic_number, ion_stage, flog):
     """Read one ion from the Tanaka et al. Japan-Lithuania database.
 
-    The function returns the levels and the transitions as DataFrames. The file numbers levels
-    from one and quotes g_u * A rather than A. So the reader shifts the ids to the zero-based
-    convention in memory. It also divides the rate by the statistical weight of the upper level that
-    the file names.
-
-    Some rows name two levels that break a selection rule of an electric dipole transition.
-    correct_level_assignments() gives most of them a new level. Some of these rows name one level
-    two times. The reader drops such a row with a warning if it gets no new level.
+    The file numbers the levels from one and gives g_u * A. Some rows name one level two times. The
+    reader drops such a row if correct_level_assignments() finds no new level for it.
     """
     # the plain name, also for a compressed file, so the output files do not depend on the compression
     filename = f"{atomic_number}_{ion_stage}.txt"
@@ -72,7 +63,6 @@ def read_levels_and_transitions(atomic_number, ion_stage, flog):
     )
 
     def require(condition: bool, message: str) -> None:
-        # not an assert: input validation must survive python -O
         if not condition:
             msg = f"{filename}: {message}"
             raise ValueError(msg)
@@ -202,18 +192,11 @@ def read_levels_and_transitions(atomic_number, ion_stage, flog):
 
     # a level number outside the level section would vanish in the inner joins of
     # add_level_ids_forbidden() without a message, while adata.txt still counts the transition.
-    # Not an assert: input validation must survive python -O.
-    if not dftransitions.is_empty():
-        levelid_min, levelid_max = dftransitions.select(
-            levelid_min=pl.min_horizontal("lowerlevel", "upperlevel").min(),
-            levelid_max=pl.max_horizontal("lowerlevel", "upperlevel").max(),
-        ).row(0)
-        if levelid_min < 0 or levelid_max >= levelcount:
-            msg = (
-                f"The JPLT transitions of Z={atomic_number} ion_stage {ion_stage} name level numbers"
-                f" {levelid_min + 1} to {levelid_max + 1}, but the file has {levelcount} levels"
-            )
-            raise ValueError(msg)
+    levelids = pl.concat([dftransitions["lowerlevel"], dftransitions["upperlevel"]])
+    require(
+        levelids.is_between(0, levelcount - 1).all(),
+        f"a transition names a level number that is not from 1 to {levelcount}",
+    )
 
     # before the correction, which must not hide a transition list with wrong file indices
     check_wavelengths_against_levels(dftransitions, dflevels, filename)
@@ -530,8 +513,6 @@ def get_level_valence_n(levelname: str) -> int | None:
         # the name gives the LS term alone. No name of data_v2.1 has that shape
         return None
 
-    # the configuration column can glue two orbitals ("4p5s" is 4p 5s), so the last
-    # n-letter pair is the valence orbital, not the last underscore-separated token
     before_core = re.fullmatch(r"(.*\d(?:d\d?|f(?:\d|1[0-3])?))_(\d+)s2_\2p6", configuration[0])
     shells = re.findall(r"(\d+)[a-z]", before_core[1] if before_core else configuration[0])
     return int(shells[-1]) if shells else None

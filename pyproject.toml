@@ -20,7 +20,6 @@ classifiers = [
 ]
 requires-python = ">=3.13"
 license = "MIT"
-license-files = ["LICEN[CS]E*"]
 dynamic = ["version"]
 readme = { file = "README.md", content-type = 'text/markdown' }
 dependencies = [
@@ -29,23 +28,19 @@ dependencies = [
     "numpy>=2.2.6",
     "polars>=2.0.0",
     "requests>=2.34.0",
-    # download_gammaspec_betaminus_alpha imports urllib3 directly, for the retry policy
     "urllib3>=2.2.0",
     "xopen>=2.1.0",
 ]
 
 [project.optional-dependencies]
-# only makeartisrecombratefile imports ChiantiPy, and only for an ion with no Nahar file and no
-# CHIANTI .trparams file.
+# makeartisrecombratefile needs ChiantiPy for an ion with no Nahar file and no CHIANTI .trparams file.
 # chiantipy declares no dependencies but imports matplotlib and scipy at module level.
 chianti = ["chiantipy>=0.15.1", "matplotlib>=3.11.1", "scipy>=1.15.3"]
-# only artisatomic/hdf5_to_parquet.py and its tests import h5py. h5py 3.16 has no wheel for Python
-# 3.15, so on Python 3.15 uv builds h5py from source, which needs an HDF5 library
+# h5py 3.16 has no wheel for Python 3.15, so uv builds it from source there, which needs an HDF5 library
 hdf5 = ["h5py>=3.10.0"]
 
 [dependency-groups]
-# its own group so the workflow's combine job can install the coverage the lockfile pinned without
-# building the project and all of its dependencies to run one tool
+# a separate group, so the combine job of the workflow installs the locked coverage without the project
 coverage = ["coverage>=7.15.3"]
 dev = [
     { include-group = "coverage" },
@@ -66,7 +61,6 @@ docs = [
 [project.urls]
 Documentation = "https://artisatomic.readthedocs.io"
 Repository = "https://www.github.com/artis-mcrt/artisatomic"
-Source = "https://www.github.com/artis-mcrt/artisatomic"
 
 [project.scripts]
 makeartisatomicfiles = "artisatomic.cli:main"
@@ -78,16 +72,13 @@ makeartisgammaspecfiles = "artisatomic.download_gammaspec_betaminus_alpha:main"
 preset = "strict"
 
 [tool.pyrefly.errors]
-# these stay off because they fire in the hundreds on unannotated function parameters and
-# lambdas, which ruff's ANN001 also allows; everything else in the strict preset is enabled
-# and individual exceptions are suppressed at the line that needs them
+# many function parameters and some lambdas have no annotation, which the ruff settings also allow
 implicit-any-parameter = false
 implicit-any-lambda = false
 
 [tool.pytest.ini_options]
-# A test that gives a warning fails the run. "always" records each warning and raises none. An
-# error filter cannot work here, because polars gives some deprecations from its Rust core, and
-# polars hides an error that such a warning raises.
+# A test that gives a warning fails the run. An error filter cannot do this, because polars gives some
+# deprecations from its Rust core, and it hides an error that such a warning raises.
 filterwarnings = ["always"]
 max_warnings = "0"
 
@@ -95,14 +86,12 @@ max_warnings = "0"
 line-length = 120
 fix = true
 show-fixes = true
-extend-exclude = ["_version.py"]
 
 [tool.ruff.lint]
 preview = true
 select = ["ALL"]
 ignore = [
-    # every float comparison here is deliberate: a divide-by-zero guard, a validation of an exact
-    # value read from a data file, or a test for a cross section that is zero everywhere
+    # each float equality comparison here is deliberate, for example a divide-by-zero guard
     "float-equality-comparison",
     "unannotated-parameter",
     "missing-return-annotation-for-public-function",
@@ -111,8 +100,7 @@ ignore = [
     "missing-trailing-comma",
     "missing-copyright-notice",
     "line-too-long",
-    # a Google-style Returns:/Yields:/Raises: section is nearly always a restatement of the summary
-    # line for these functions, so say it once in prose instead
+    # a Returns:, Yields: or Raises: section repeats the summary line here, so say it in prose
     "missing-docstring-returns-section",
     "missing-docstring-yields-section",
     "undocumented-raised-exception",
@@ -132,7 +120,6 @@ ignore = [
     "magic-value-comparison",
     "print",
 ]
-fixable = ["ALL"]
 unfixable = [
     "unused-suppression-comment",
     "expr-or-true",
@@ -148,19 +135,14 @@ unfixable = [
 "artisatomic/test_*.py" = ["assert", "missing-return-annotation-for-private-function"]
 
 [tool.ruff.lint.pydocstyle]
-# Resolves the D203/D211 and D212/D213 conflicts that selecting the whole D group creates, and
-# leaves Args/Returns/Raises sections optional.
+# resolves the D203/D211 and D212/D213 conflicts of the whole D group. Args/Returns/Raises stay optional.
 convention = "pep257"
 
 [tool.ruff.lint.isort]
 force-single-line = true
 order-by-type = false
 
-[tool.setuptools]
-include-package-data = true
-
 [tool.setuptools.packages.find]
-where = ["."]
 include = ["artisatomic*"]
 
 [tool.setuptools_scm]
@@ -181,8 +163,6 @@ source = ["artisatomic"]
 omit = ["artisatomic/test_*.py"]
 # separate runners' paths only line up in the combined report if they are relative
 relative_files = true
-# parallel_map sends reduce_phixs_tables_worker to a spawn-context ProcessPoolExecutor, and a
-# spawned child starts with no tracer, so without this those lines are measured nowhere. Note this
-# also puts coverage in parallel mode always, so a local run needs `coverage combine` before
-# `coverage report` finds anything.
+# A spawned worker of parallel_map() starts with no tracer, so coverage measures it only with this setting.
+# The setting gives one data file for each process, so run `coverage combine` before `coverage report`.
 concurrency = ["multiprocessing"]
