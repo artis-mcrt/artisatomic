@@ -20,8 +20,11 @@ jobs:
         name: Format, lint, and type check
         runs-on: ubuntu-26.04-arm
         steps:
+            # setuptools_scm needs the full history and the tags to give the correct version
             - name: Checkout Code
               uses: actions/checkout@v7
+              with:
+                  fetch-depth: 0
 
             - name: Setup uv
               uses: astral-sh/setup-uv@v10.4.2
@@ -63,6 +66,8 @@ jobs:
         steps:
             - name: Checkout Code
               uses: actions/checkout@v7
+              with:
+                  fetch-depth: 0
 
             - name: Setup uv
               uses: astral-sh/setup-uv@v10.4.2
@@ -77,6 +82,8 @@ jobs:
         steps:
             - name: Checkout Code
               uses: actions/checkout@v7
+              with:
+                  fetch-depth: 0
 
             - name: Setup uv
               uses: astral-sh/setup-uv@v10.4.2
@@ -182,6 +189,8 @@ jobs:
         steps:
             - name: Checkout Code
               uses: actions/checkout@v7
+              with:
+                  fetch-depth: 0
 
             - name: Setup uv
               uses: astral-sh/setup-uv@v10.4.2
