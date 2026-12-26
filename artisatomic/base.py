@@ -315,15 +315,8 @@ def resolve_transition_levelid_columns(
 ) -> pl.DataFrame:
     """Resolve the integer file indices of the transitions to zero-based level ids, lower id first.
 
-    The result has the columns lowerlevel and upperlevel, in the row order of dflines. A reader can
-    re-sort its levels by energy. A transition can then name its two levels in either order, but
-    transitiondata.txt lists the lower id first.
-
-    The function raises on a file index that names no level, and the message names the first such
-    row. A reader whose transition file and level file disagree about the file indices (0-based or
-    1-based, for example) would otherwise drop every transition. It would then write an empty ion
-    without an error. The function also raises on a transition from a level to itself, before
-    adata.txt gets the ion.
+    The result has the columns lowerlevel and upperlevel, in the row order of dflines. The function
+    raises on a file index that names no level, and on a transition from a level to itself.
     """
     check_integer_columns(dflines, (lowercolumn, uppercolumn), sourcename)
 
