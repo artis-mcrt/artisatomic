@@ -35,6 +35,3 @@ repos:
       rev: 0.13.14
       hooks:
           - id: uv-lock
-          # the command of the Setup section of AGENTS.md: the project in editable mode, and no extra
-          - id: uv-sync
-            args: [--frozen]

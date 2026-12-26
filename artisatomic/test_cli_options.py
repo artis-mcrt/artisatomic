@@ -161,6 +161,22 @@ def test_cmfgen_selection_with_no_data_folder_names_the_setup_script(tmp_path, m
     assert not (tmp_path / "artis_files").exists()
 
 
+@pytest.mark.parametrize("arguments", [(), ("--listions",)])
+def test_absent_data_set_of_the_built_in_selection_gives_a_usage_error(tmp_path, monkeypatch, capsys, arguments):
+    """An absent data set gives one line that names its setup script, and no traceback."""
+
+    def get_builtin_ion_handlers(**_limits: object) -> None:
+        msg = "The folder does not exist. Run atomic-data-floers25/setup_floers25_data.sh."
+        raise FileNotFoundError(msg)
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(cli, "get_builtin_ion_handlers", get_builtin_ion_handlers)
+    with pytest.raises(SystemExit) as exit_info:
+        run_main(monkeypatch, *arguments)
+    assert exit_info.value.code == 2
+    assert "setup_floers25_data.sh" in capsys.readouterr().err.splitlines()[-1]
+
+
 def test_hydrogenic_tables_with_no_data_folder_name_the_setup_script(tmp_path, monkeypatch):
     """The hydrogenic estimate of an ion of a different handler reads the CMFGEN hydrogen tables."""
     monkeypatch.setattr(readhillierdata, "hillier_datadir", tmp_path / "atomic-data-hillier")

@@ -858,7 +858,7 @@ def read_levels_and_transitions(atomic_number: int, ion_stage: int, flog) -> tup
         "energyabovegsinpercm_upper",
         "j_upper",
         "loggf",
-        # kept only for the duplicate-line test below, and dropped by the final select
+        # for the J checks, the label keys, the parities and the level names. The final select drops them.
         "label_lower",
         "label_upper",
     ]
@@ -1085,26 +1085,26 @@ lowest_n_outside_core = {
 }
 
 
+def label_valence_word(levelname: str) -> str:
+    """Give the last configuration word of a Kurucz level name, with no parent term and no mark at its end."""
+    configurationwords, _ = label_words(levelname.split(",", maxsplit=1)[0])
+    if not configurationwords:
+        return ""
+    word = configurationwords[-1]
+    if word.endswith(")") and "(" in word:
+        word = word[: word.rfind("(")]
+    return word.rstrip("*'\"")
+
+
 def label_valence_letter(levelname: str) -> str | None:
     """Give the orbital letter of the valence orbital of a Kurucz level name, or None."""
-    namesplit = levelname.replace("  ", " ").split(" ")
-    if len(namesplit) < 2 or not (part := namesplit[-2]):
-        return None
-    if part.endswith(")") and "(" in part:
-        part = part[: part.rfind("(")]
-    letters = re.findall(r"[spdfgh]", part.rstrip("*'\""))
+    letters = re.findall(r"[spdfgh]", label_valence_word(levelname))
     return letters[-1] if letters else None
 
 
 def label_valence_n(levelname: str) -> int | None:
     """Give the n that a Kurucz level label writes for its valence orbital, or None (see get_level_valence_n())."""
-    namesplit = levelname.replace("  ", " ").split(" ")
-    if len(namesplit) < 2 or not (part := namesplit[-2]):
-        return None
-
-    if part.endswith(")") and "(" in part:
-        part = part[: part.rfind("(")]
-    part = part.rstrip("*'\"")
+    part = label_valence_word(levelname)
     if not part:
         return None
 

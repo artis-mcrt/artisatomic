@@ -195,8 +195,9 @@ def read_levels_and_transitions(atomic_number, ion_stage, flog):
     levelsfile = iondir / f"{elsym}{ion_stage_roman}_Levels.csv"
     log_comment(flog, ("adata",), f"The levels come from {path_for_log(levelsfile, relative_to=lisbonpath)}.")
     dfalllevels = read_levels_csv(levelsfile)
-    # a blank energy sorts before every number, so it would take level id 0 and shift every other id
-    check_no_nulls(dfalllevels.select("energy"), "The Lisbon levels file")
+    # A blank energy sorts before every number, so it would take level id 0 and shift every other id.
+    # A blank g gives no J and no statistical weight.
+    check_no_nulls(dfalllevels.select("energy", g="j"), "The Lisbon levels file")
 
     dflevels, fileindices_above_ionization = split_levels_above_ionization(
         dfalllevels, "energy", "fileindex", ionization_energy_in_ev, atomic_number, ion_stage, flog
