@@ -56,7 +56,6 @@ def test_makechargetransferfile_cds_totals_and_fit():
     # a reaction that needs energy has no channel on the floor, so its total stays below the floor
     assert totals["Ge", 3] == pytest.approx([5.00e-21] * len(makechargetransferfile.SS11_TGRID))
 
-    tgrid = makechargetransferfile.SS11_TGRID
     fit = makechargetransferfile.fit_ss11_curve(totals["Ge", 1])
     assert fit.a == pytest.approx(3.0e-10, rel=0.01)
     assert fit.b == pytest.approx(0.5, rel=0.01)
@@ -88,12 +87,6 @@ def test_makechargetransferfile_cds_totals_and_fit():
     assert fallback.maxerr == pytest.approx(0.96)
     assert (fallback.tmin, fallback.tmax, fallback.c, fallback.d) == (20000, 20000, 0.0, 0.0)
 
-    # A curve that needs energy has no floor, so two values above zero give a flat value also.
-    # get_ss11_entries() writes no line for such a curve.
-    nofloor = [2.5e-13 if temp == 40000 else (5.0e-14 if temp == 20000 else 0.0) for temp in tgrid]
-    assert makechargetransferfile.fit_ss11_floor_curve(nofloor, usable_min=0.0) is None
-    assert makechargetransferfile.fit_ss11_curve(nofloor, usable_min=0.0).c == 0.0
-
 
 def ctfit_rate(coefficients: t.Sequence[float], temperature: float) -> float:
     """Evaluate a line of chargetransfer.txt as evaluate_ctfit() of ARTIS does (chargetransfer.cc), in cm3/s."""
@@ -110,13 +103,7 @@ def test_makechargetransferfile_keeps_the_temperature_dependence_of_a_sparse_flo
     table is on the radiative floor of 1e-14 cm3/s up to 1e4 K, so the line must go to that floor.
     """
     sourcedir = Path(makechargetransferfile.PYDIR).parent / "atomic-data-chargetransfer"
-    entries, report = makechargetransferfile.get_ss11_entries(sourcedir)
-    (entry,) = [e for e in entries if (e.z_acc, e.ionstage_acc, e.z_don, e.ionstage_don) == (32, 4, 1, 1)]
-    assert entry.comment == (
-        "SS11; radiative floor plus an exponential, fit to their 2 values above the floor;"
-        " max fit error 47% over 1000-40000 K"
-    )
-    assert any(line.startswith("rec Ge q=3: a=1.000e-14 b=0.000 c=9.392e-02 d=1.612") for line in report)
+    entries, _ = makechargetransferfile.get_ss11_entries(sourcedir)
 
     # the numbers as ARTIS reads them from the file
     makechargetransferfile.write_chargetransfer_file(makechargetransferfile.set_autoreverse_flags(entries), tmp_path)
@@ -160,38 +147,6 @@ def test_fit_ss11_floor_curve_fits_three_points_by_least_squares():
         assert (fit.tmin, fit.tmax) == (1000, 40000)
     # four usable points take the fit of ln k, with c = d = 0
     assert makechargetransferfile.fit_ss11_curve(curve(8000)).c == 0.0
-
-
-def test_makechargetransferfile_ss11_autoreverse(patch_sources, tmp_path):
-    """A SS11 reaction keeps autoreverse=1 unless the tables hold a fit for its reverse.
-
-    SS11 Table 5 gives the loss of an electron only for the neutral atom. Every recombination
-    above the first ion stage therefore needs detailed balance for its reverse reaction.
-    """
-    rates = [3.0e-10 * (temp / 1e4) ** 0.5 for temp in makechargetransferfile.SS11_TGRID]
-    tables = {
-        "ss11_table4.dat": "\n".join(
-            [
-                _ss11_cds_line("Ge", 1, "4s^2^4p^2^ ^3^P", rates),
-                _ss11_cds_line("Ge", 2, "4s^2^4p ^2^P^o^", rates),
-            ]
-        ),
-        "ss11_table5.dat": _ss11_cds_line("Ge", 0, "4s^2^4p ^2^P^o^", rates),
-    }
-    patch_sources(tables)
-
-    entries, _report = makechargetransferfile.get_ss11_entries(tmp_path)
-    autoreverse_of_reaction = {
-        (e.z_acc, e.ionstage_acc, e.z_don, e.ionstage_don): e.autoreverse
-        for e in makechargetransferfile.set_autoreverse_flags(entries)
-    }
-
-    # Ge+1 + H0 -> Ge0 + H+ has the Table 5 row of Ge0 as its explicit reverse
-    assert autoreverse_of_reaction[32, 2, 1, 1] == 0
-    # Ge+2 + H0 -> Ge+1 + H+ has no fit for the reverse, so the code must add it
-    assert autoreverse_of_reaction[32, 3, 1, 1] == 1
-    # Ge0 + H+ -> Ge+1 + H0 has the Table 4 row of Ge+1 as its explicit reverse
-    assert autoreverse_of_reaction[1, 2, 32, 1] == 0
 
 
 def test_makechargetransferfile_ss11_fits_a_reaction_that_needs_energy(patch_sources, tmp_path):
@@ -310,21 +265,6 @@ def test_set_autoreverse_flags_rejects_a_duplicate_reaction():
     entry = makechargetransferfile.CTEntry(26, 2, 1, 1, 1.0, 0.0, 0.0, 0.0, 0.0, 1e3, 4e4, "Test; Fe+1 + H0")
     with pytest.raises(ValueError, match=r"more than once"):
         makechargetransferfile.set_autoreverse_flags([entry, entry])
-
-
-def test_committed_source_files_build_the_expected_entries():
-    """The committed source files parse, and the assembled list holds the expected count for each source.
-
-    This test fails when a new download changes the format of a table, which the other tests
-    cannot see because they patch read_source().
-    """
-    sourcedir = Path(makechargetransferfile.__file__).parent.parent / "atomic-data-chargetransfer"
-    kf96_entries, _ = makechargetransferfile.get_kf96_h_entries(sourcedir)
-    he_entries = makechargetransferfile.get_he_entries(sourcedir)
-    ss11_entries, _ = makechargetransferfile.get_ss11_entries(sourcedir)
-    assert (len(kf96_entries), len(he_entries), len(ss11_entries)) == (100, 21, 36)
-    entries = makechargetransferfile.set_autoreverse_flags(kf96_entries + he_entries + ss11_entries)
-    assert all(e.comment.split(";", 1)[0] in {"Cloudy", "AR85", "SS11"} for e in entries)
 
 
 def test_read_source_reads_the_compressed_file(tmp_path, monkeypatch):

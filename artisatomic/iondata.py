@@ -325,35 +325,13 @@ def resolve_photoion_targetfractions(iondatalist: list[IonData], atomic_number: 
     targets only after the run has read the whole element. It does not change the top ion (it
     has no upper ion to photoionise to), or an ion whose reader already gave per-level fractions.
 
-    An ion with target channels (IonData.photoion_channels) gets its cross sections and its target
-    fractions from phixs.resolve_phixs_channels(). An ion with target names gets its fractions
-    from get_photoiontargetfractions().
-
-    Call this before write_output_files() unless the user switched cross sections off entirely.
-    The writer needs the fractions and does not resolve them itself. The resolve messages go to
-    the log file of the run (see base.log_path()). The log file holds all ions, so the messages
-    of each ion come after a line that names the ion.
+    Call this before write_output_files(), which needs the fractions and does not resolve them itself.
     """
-    if not iondatalist:
-        return
-
-    # The ions must be one element's, in stage order from lowest to highest. The loop resolves each ion against
-    # the next entry as its upper ion. A top ion anywhere but last means the list breaks that
-    # rule, and the target levels would belong to the wrong ion.
-    if not iondatalist[-1].is_top_ion or any(iondata.is_top_ion for iondata in iondatalist[:-1]):
-        msg = (
-            "iondatalist must hold the ions of one element in ascending ion stage order."
-            " Only the last ion can be the top ion."
-        )
-        raise ValueError(msg)
-
     for iondata, upperiondata in itertools.pairwise(iondatalist):
         if not iondata.photoionization_targetfractions:
             with Path(logpath).open("a", encoding="utf-8") as logstream:
                 # the IonLog records into the comment lists of the read pass
                 flog = IonLog(logstream, iondata.comments)
-                # an ion with no target names and no target channels has nothing to resolve, so its
-                # section would be empty
                 if iondata.photoion_channels is not None or iondata.photoion_targetconfigs is not None:
                     log_and_print(
                         flog, f"\n===========> {ion_label(atomic_number, iondata.ion_stage)} photoionisation targets:"

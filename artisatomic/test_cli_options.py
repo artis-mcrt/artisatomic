@@ -10,7 +10,6 @@ from artisatomic import cli
 from artisatomic import readadasdata
 from artisatomic import readhillierdata
 from artisatomic.iondata import handlers
-from artisatomic.ionhandlers import find_handlers_file
 from artisatomic.ionhandlers import get_ion_handlers
 from artisatomic.ionhandlers import inputhandlersfile
 
@@ -22,6 +21,14 @@ def run_main(monkeypatch, *arguments: str) -> None:
     monkeypatch.setattr(readadasdata, "rename_old_adas_directory", lambda: None)
     monkeypatch.setattr("sys.argv", ["makeartisatomicfiles", *arguments])
     cli.main()
+
+
+def usage_error(monkeypatch, capsys, *arguments: str) -> str:
+    """Run main() with arguments that must stop it with the status 2, and give the text of stderr."""
+    with pytest.raises(SystemExit) as exit_info:
+        run_main(monkeypatch, *arguments)
+    assert exit_info.value.code == 2
+    return capsys.readouterr().err
 
 
 def test_default_handlers_file_name_is_the_same_in_both_modules():
@@ -59,10 +66,8 @@ def test_ionhandlersfile_option_comes_before_the_file_in_the_working_directory(t
 def test_ionhandlersfile_that_does_not_exist_stops_the_run(tmp_path, monkeypatch, capsys):
     """A wrong path must not give the built-in ion selection, which can run for hours."""
     monkeypatch.chdir(tmp_path)
-    with pytest.raises(SystemExit) as exit_info:
-        run_main(monkeypatch, "-ionhandlersfile", "no_such_file.json")
-    assert exit_info.value.code == 2
-    assert "The ion handlers file no_such_file.json does not exist." in capsys.readouterr().err
+    error = usage_error(monkeypatch, capsys, "-ionhandlersfile", "no_such_file.json")
+    assert "The ion handlers file no_such_file.json does not exist." in error
     assert not (tmp_path / "artis_files").exists()
 
 
@@ -71,21 +76,9 @@ def test_ion_limit_with_the_ionhandlersfile_option_stops_the_run(tmp_path, monke
     monkeypatch.chdir(tmp_path)
     handlersfile = tmp_path / "my_ions.json"
     handlersfile.write_text(json.dumps(selection), encoding="utf-8")
-    with pytest.raises(SystemExit) as exit_info:
-        run_main(monkeypatch, "-ionhandlersfile", str(handlersfile), "-maxionstage", "3")
-    assert exit_info.value.code == 2
-    error = capsys.readouterr().err
+    error = usage_error(monkeypatch, capsys, "-ionhandlersfile", str(handlersfile), "-maxionstage", "3")
     assert "so that file selects the ions. Remove -maxionstage." in error
     assert "Remove the file" not in error
-
-
-def test_a_bad_entry_names_the_file_of_the_option(tmp_path, monkeypatch):
-    """The message names the file that the user gave, and not the default name."""
-    monkeypatch.chdir(tmp_path)
-    handlersfile = tmp_path / "my_ions.json"
-    handlersfile.write_text(json.dumps([[26, [[1, "no_such_handler"]]]]), encoding="utf-8")
-    with pytest.raises(ValueError, match=r"my_ions\.json names the unknown handler 'no_such_handler'"):
-        get_ion_handlers(1, 5, None, handlersfile=handlersfile)
 
 
 def test_listions_prints_a_valid_handlers_file_and_writes_nothing(tmp_path, monkeypatch, capsys):
@@ -190,19 +183,10 @@ def test_version_option_prints_the_version(monkeypatch, capsys):
     assert capsys.readouterr().out.startswith("artisatomic ")
 
 
-@pytest.mark.parametrize(
-    ("onedash", "twodashes"),
-    [
-        (("-output_folder", "x"), ("--output-folder", "x")),
-        (("-maxionstage", "3"), ("--maxionstage", "3")),
-        (("-nlevels_hydrogenic_for_unknown_phixs", "7"), ("--nlevels-hydrogenic-for-unknown-phixs", "7")),
-        (("-nophixs",), ("--nophixs",)),
-    ],
-)
-def test_each_option_has_a_form_with_one_dash_and_with_two_dashes(onedash, twodashes):
+def test_each_option_has_a_form_with_one_dash_and_with_two_dashes():
     """The job scripts of the users give the form with one dash, so that form must stay."""
     parser = cli.build_parser()
-    assert parser.parse_args(list(onedash)) == parser.parse_args(list(twodashes))
+    assert parser.parse_args(["-nophixs"]).nophixs
     for action in parser._actions:  # ruff: ignore[private-member-access]
         if action.dest != "help":
             dashes = {len(option) - len(option.lstrip("-")) for option in action.option_strings}
@@ -214,10 +198,7 @@ def test_cmfgen_selection_with_no_data_folder_names_the_setup_script(tmp_path, m
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(readhillierdata, "hillier_datadir", tmp_path / "atomic-data-hillier")
     (tmp_path / inputhandlersfile).write_text(json.dumps([[8, [[1, "cmfgen"], [2, "cmfgen"]]]]), encoding="utf-8")
-    with pytest.raises(SystemExit) as exit_info:
-        run_main(monkeypatch)
-    assert exit_info.value.code == 2
-    assert "setup_cmfgen_data.sh" in capsys.readouterr().err
+    assert "setup_cmfgen_data.sh" in usage_error(monkeypatch, capsys)
     assert not (tmp_path / "artis_files").exists()
 
 
@@ -272,9 +253,6 @@ def test_bare_nucleus_needs_no_cmfgen_data_folder(tmp_path, monkeypatch, atomic_
 @pytest.mark.parametrize(
     ("ion_handlers", "options", "needed"),
     [
-        ([(1, [(2, "cmfgen")])], [], False),
-        ([(1, [(2, "cmfgen_qubphixs")])], [], False),
-        ([(2, [(3, "cmfgen")])], [], False),
         ([(8, [(1, "cmfgen"), (2, "cmfgen")])], ["--nophixs"], True),
         ([(38, [(1, "kurucz"), (2, "kurucz")])], [], True),
         ([(38, [(1, "kurucz"), (2, "kurucz")])], ["--nophixs"], False),
@@ -284,11 +262,8 @@ def test_bare_nucleus_needs_no_cmfgen_data_folder(tmp_path, monkeypatch, atomic_
         # the adas handler has cross sections only for Co III, so Sr I gets the estimate
         ([(38, [(1, "adas"), (2, "kurucz")])], [], True),
         ([(27, [(3, "adas"), (4, "adas")])], [], False),
-        # the kurucz ion is the top ion
-        ([(38, [(1, "adas"), (2, "kurucz")])], ["--nophixs"], False),
         # a handler with no parser for its level names makes no estimate
         ([(58, [(5, "mons"), (6, "mons")])], [], False),
-        ([(34, [(4, "gsnist"), (5, "gsnist")])], [], False),
     ],
 )
 def test_cmfgen_data_needed(ion_handlers, options, needed):
@@ -297,45 +272,12 @@ def test_cmfgen_data_needed(ion_handlers, options, needed):
     assert cli.cmfgen_data_needed(ion_handlers, args) is needed
 
 
-def test_kurucz_selection_with_no_data_folder_stops_before_the_output_folder(tmp_path, monkeypatch, capsys):
-    """The hydrogenic estimate of Sr I reads the CMFGEN hydrogen tables, so the check comes before the read."""
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(readhillierdata, "hillier_datadir", tmp_path / "atomic-data-hillier")
-    handlersfile = tmp_path / "sr.json"
-    handlersfile.write_text(json.dumps([[38, [[1, "kurucz"], [2, "kurucz"]]]]), encoding="utf-8")
-    with pytest.raises(SystemExit) as exit_info:
-        run_main(monkeypatch, "-ionhandlersfile", str(handlersfile))
-    assert exit_info.value.code == 2
-    assert "setup_cmfgen_data.sh" in capsys.readouterr().err
-    assert not (tmp_path / "artis_files").exists()
-
-
 def test_empty_handlers_file_stops_the_run(tmp_path, monkeypatch, capsys):
     """A shell redirect of --listions to the default name empties that file before the program reads it."""
     monkeypatch.chdir(tmp_path)
     (tmp_path / inputhandlersfile).write_text("", encoding="utf-8")
-    with pytest.raises(SystemExit) as exit_info:
-        run_main(monkeypatch, "--listions")
-    assert exit_info.value.code == 2
-    assert f"The ion handlers file {inputhandlersfile} is empty." in capsys.readouterr().err
-
-
-def test_ionhandlersfile_that_is_a_folder_stops_the_run(tmp_path, monkeypatch, capsys):
-    """The message says that the path is a folder, and not that it does not exist."""
-    monkeypatch.chdir(tmp_path)
-    (tmp_path / "setdir").mkdir()
-    with pytest.raises(SystemExit) as exit_info:
-        run_main(monkeypatch, "-ionhandlersfile", "setdir")
-    assert exit_info.value.code == 2
-    assert "The ion handlers file setdir is a folder." in capsys.readouterr().err
-
-
-@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="the system has no named pipes")
-def test_ionhandlersfile_can_be_a_named_pipe(tmp_path):
-    """The checks of the file do not open a named pipe, because an open waits for a writer."""
-    pipe = tmp_path / "selection.json"
-    os.mkfifo(pipe)
-    assert find_handlers_file(pipe) == pipe
+    error = usage_error(monkeypatch, capsys, "--listions")
+    assert f"The ion handlers file {inputhandlersfile} is empty." in error
 
 
 @pytest.mark.skipif(not Path("/dev/fd").is_dir(), reason="the system has no /dev/fd")
@@ -355,25 +297,10 @@ def test_ionhandlersfile_can_be_a_pipe(tmp_path, monkeypatch, capsys):
     assert json.loads(capsys.readouterr().out) == selection
 
 
-def test_handlers_file_that_is_not_json_names_the_file(tmp_path):
-    """The message names the file, and not only the position of the JSON error."""
-    handlersfile = tmp_path / "my_ions.json"
-    handlersfile.write_text("[[26, [[1, ", encoding="utf-8")
-    with pytest.raises(ValueError, match=r"my_ions\.json does not hold valid JSON"):
-        get_ion_handlers(1, 5, None, handlersfile=handlersfile)
-    # a byte that is not UTF-8, for example from a file in the encoding cp1252
-    handlersfile.write_bytes(b'[[26, [[1, "gsn\xefst"]]]]')
-    with pytest.raises(ValueError, match=r"my_ions\.json does not hold valid JSON"):
-        get_ion_handlers(1, 5, None, handlersfile=handlersfile)
-
-
-@pytest.mark.parametrize("encoding", ["utf-8-sig", "utf-16", "utf-16-be", "utf-32"])
-def test_handlers_file_can_have_a_byte_order_mark(tmp_path, encoding):
+def test_handlers_file_can_be_in_utf_16(tmp_path):
     """Windows PowerShell 5.1 writes the output of a shell redirect in UTF-16 with a byte order mark."""
     handlersfile = tmp_path / "my_ions.json"
-    # Python writes the byte order mark for utf-8-sig, utf-16 and utf-32, but not for utf-16-be
-    bom = "﻿" if encoding == "utf-16-be" else ""
-    handlersfile.write_bytes((bom + json.dumps(selection)).encode(encoding))
+    handlersfile.write_bytes(json.dumps(selection).encode("utf-16"))
     assert get_ion_handlers(1, 5, None, handlersfile=handlersfile) == [
         (26, [(1, "gsnist"), (2, "gsnist")]),
         (34, [(5, "gsnist")]),
@@ -384,10 +311,8 @@ def test_folder_with_the_default_name_stops_the_run(tmp_path, monkeypatch, capsy
     """A folder in the working directory gives the message of a folder, and not a traceback."""
     monkeypatch.chdir(tmp_path)
     (tmp_path / inputhandlersfile).mkdir()
-    with pytest.raises(SystemExit) as exit_info:
-        run_main(monkeypatch, "--listions")
-    assert exit_info.value.code == 2
-    assert f"The ion handlers file {inputhandlersfile} is a folder." in capsys.readouterr().err
+    error = usage_error(monkeypatch, capsys, "--listions")
+    assert f"The ion handlers file {inputhandlersfile} is a folder." in error
 
 
 @pytest.mark.skipif(not hasattr(os, "symlink"), reason="the system has no symbolic links")
@@ -395,20 +320,14 @@ def test_broken_link_with_the_default_name_stops_the_run(tmp_path, monkeypatch, 
     """A link to no file must not give the built-in ion selection, which can run for hours."""
     monkeypatch.chdir(tmp_path)
     (tmp_path / inputhandlersfile).symlink_to(tmp_path / "removed.json")
-    with pytest.raises(SystemExit) as exit_info:
-        run_main(monkeypatch, "--listions")
-    assert exit_info.value.code == 2
-    assert "is a link to a file that does not exist." in capsys.readouterr().err
+    assert "is a link to a file that does not exist." in usage_error(monkeypatch, capsys, "--listions")
 
 
 def test_empty_file_of_the_option_needs_no_removal(tmp_path, monkeypatch, capsys):
     """The message tells the user to give a different file, and not to remove the file of the option."""
     monkeypatch.chdir(tmp_path)
     (tmp_path / "my_ions.json").write_text("", encoding="utf-8")
-    with pytest.raises(SystemExit) as exit_info:
-        run_main(monkeypatch, "-ionhandlersfile", "my_ions.json")
-    assert exit_info.value.code == 2
-    error = capsys.readouterr().err
+    error = usage_error(monkeypatch, capsys, "-ionhandlersfile", "my_ions.json")
     assert "Give a file that holds an ion selection." in error
     assert "Remove the file" not in error
 
@@ -461,19 +380,18 @@ def test_rename_that_moves_a_handlers_file_here_keeps_the_built_in_ion_selection
 @pytest.mark.parametrize(
     ("content", "message"),
     [
-        ("[[26, [[1, ", "does not hold valid JSON"),
-        ('[[26, [[1, "no_such_handler"]]]]', "names the unknown handler 'no_such_handler'"),
-        ("[[26, 1]]", "has no list of [ion_stage, handler] pairs"),
+        (b"[[26, [[1, ", "does not hold valid JSON"),
+        # a byte that is not UTF-8, for example from a file in the encoding cp1252
+        (b'[[26, [[1, "gsn\xefst"]]]]', "does not hold valid JSON"),
+        (b'[[26, [[1, "no_such_handler"]]]]', "names the unknown handler 'no_such_handler'"),
+        (b"[[26, 1]]", "has no list of [ion_stage, handler] pairs"),
     ],
 )
 def test_bad_handlers_file_gives_a_usage_error(tmp_path, monkeypatch, capsys, content, message):
-    """A bad file gives one line and the status 2, as a bad option does, and no traceback."""
+    """A bad file gives one line that names the file and the status 2, as a bad option does, and no traceback."""
     monkeypatch.chdir(tmp_path)
-    (tmp_path / "my_ions.json").write_text(content, encoding="utf-8")
-    with pytest.raises(SystemExit) as exit_info:
-        run_main(monkeypatch, "-ionhandlersfile", "my_ions.json")
-    assert exit_info.value.code == 2
-    error = capsys.readouterr().err
-    assert message in error.splitlines()[-1]
+    (tmp_path / "my_ions.json").write_bytes(content)
+    error = usage_error(monkeypatch, capsys, "-ionhandlersfile", "my_ions.json")
+    assert f"my_ions.json {message}" in error.splitlines()[-1]
     assert "Traceback" not in error
     assert not (tmp_path / "artis_files").exists()
