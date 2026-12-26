@@ -14,8 +14,7 @@ The extendedatoms files come from the folder of each ion on the Kurucz web site,
 http://kurucz.harvard.edu/atoms/3801/. extendedatoms/url.txt gives the address of the parent
 folder. Download gfZZCC.lines, or gfZZCCz.lines if the folder has no gfZZCC.lines.
 
-The zztar files come from one tar file of 88 MB with 265 gfZZCC.all files. url.txt gives its
-address. Download the tar file:
+The zztar files come from one tar file of 88 MB with 265 gfZZCC.all files. Download the tar file:
 
     curl -o zztar.tar http://kurucz.harvard.edu/linelists/gfall/zztar
 

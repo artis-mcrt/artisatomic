@@ -8,10 +8,7 @@ Data set:
 Flörs, A. GSI Database for Kilonova Radiative Transfer. Zenodo.
 All versions (resolves to the latest): https://doi.org/10.5281/zenodo.15835360
 
-setup_floers25_data.sh downloads record 19335084, and url.txt gives its addresses.
-The earlier record 15835361 (DOI 10.5281/zenodo.15835361) is the same dataset, one version back.
-
-setup_floers25_data.sh creates OutputFiles from the Zenodo archives. The reader also looks for a
+setup_floers25_data.sh downloads record 19335084 into OutputFiles. The reader also looks for a
 private directory OutputFiles_withforbidden, which holds the newer data with forbidden transitions.
 Link it from the shared drive when you have access, e.g.
 ln -s "/path/to/Shared drives/Floers Forbidden Lines Prerelease do not share" OutputFiles_withforbidden

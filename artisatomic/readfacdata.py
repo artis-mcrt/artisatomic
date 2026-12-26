@@ -1,9 +1,6 @@
 """Read levels and transitions from FAC and cFAC output, an early version of the Floers+25 data.
 
-The Floers+25 paper is Flörs, A., da Silva, R. F., Marques, J. P., Sampaio, J. M., Martínez-Pinedo, G.
-(2026), Phys. Rev. D, 113, 063041, doi:10.1103/jxqw-7ynk. FAC is the Flexible Atomic Code of Gu, M. F.
-(2008), Can. J. Phys., 86, 675-689, doi:10.1139/p07-197. cFAC is its fork at
-https://github.com/fnevgeny/cfac.
+cFAC is a fork of the Flexible Atomic Code (FAC): https://github.com/fnevgeny/cfac
 """
 
 import os

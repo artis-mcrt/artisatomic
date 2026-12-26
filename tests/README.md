@@ -77,11 +77,9 @@ Add a separate set if the new ions are unrelated to the ions of an existing set.
 
 ## The charge transfer set
 
-`chargetransfer/` is not a matrix entry: the `chargetransfer` job of the workflow runs the module
-`artisatomic.makechargetransferfile` and checks `chargetransfer.txt` against
-`checksums.txt`. The source files are tracked in `atomic-data-chargetransfer`, so the job downloads
-nothing. The test `test_chargetransfer_output_matches_the_checksum` checks the same checksum under
-pytest. Regenerate the checksum with:
+`chargetransfer/` is not a matrix entry. The `chargetransfer` job of the workflow checks it, and the test
+`test_chargetransfer_output_matches_the_checksum` checks the same checksum under pytest. Regenerate the
+checksum with:
 
 ```bash
 uv run makeartischargetransferfile -output_folder tests/chargetransfer/output &&

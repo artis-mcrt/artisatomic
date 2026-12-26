@@ -18,8 +18,6 @@ extensions = [
     "sphinxcontrib.programoutput",
 ]
 
-# All pages are MyST Markdown. Sphinx reads no docstring, so the docs contain no reStructuredText.
-source_suffix = {".md": "markdown"}
 exclude_patterns = ["_build"]
 
 myst_heading_anchors = 3

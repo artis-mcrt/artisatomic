@@ -1,8 +1,4 @@
-"""Read helium levels and transitions from the Boyle AOIFE data set.
-
-The data set belongs to the helium work of Boyle, A., Sim, S. A., Hachinger, S., Kerzendorf, W.
-(2017), A&A, 599, A46, doi:10.1051/0004-6361/201629712.
-"""
+"""Read helium levels and transitions from the Boyle AOIFE data set."""
 
 from functools import cache
 
@@ -40,25 +36,25 @@ def read_aoife_table(tablename: str) -> pl.DataFrame:
     return pl.scan_parquet(path).filter(pl.col("atomic_number") == 2).collect()
 
 
-def read_ionization_data(atomic_number, ion_stage):
+def read_ionization_data(ion_stage):
     """Ionisation energy in eV of one ion, from the AOIFE ionization_data table.
 
     The ion_number of the table is the charge after the ionisation, so it is equal to ion_stage.
     He III is a bare nucleus, so the table has no row for it. The function uses a sentinel instead.
     """
-    if (atomic_number, ion_stage) == (2, 3):
+    if ion_stage == 3:
         return 999999.0
 
     # item() stops the run if the table has no row or more than one row for the ion
     return (
         read_aoife_table("ionization_data")
-        .filter((pl.col("atomic_number") == atomic_number) & (pl.col("ion_number") == ion_stage))
+        .filter(pl.col("ion_number") == ion_stage)
         .get_column("ionization_energy")
         .item()
     )
 
 
-def read_levels_data(atomic_number, ion_stage):
+def read_levels_data(ion_stage):
     """Read one ion's energy levels from the AOIFE levels_data table.
 
     The table numbers ion stages from zero, so the reader matches ion_stage against ion_number + 1.
@@ -66,9 +62,7 @@ def read_levels_data(atomic_number, ion_stage):
     function also gives the map from the file index of each level to its level id.
     """
     sourcename = "the AOIFE levels_data table"
-    dflevels = read_aoife_table("levels_data").filter(
-        (pl.col("atomic_number") == atomic_number) & (pl.col("ion_number") == ion_stage - 1)
-    )
+    dflevels = read_aoife_table("levels_data").filter(pl.col("ion_number") == ion_stage - 1)
     check_integer_columns(dflevels, ["level_number"], sourcename)
 
     energy_levels = [
@@ -78,10 +72,7 @@ def read_levels_data(atomic_number, ion_stage):
             # in polars: polars multiplies by the reciprocal, which changes the last bit of some energies
             energyabovegsinpercm=energy / hc_in_ev_cm,
             g=g,
-            # No parity: this data set supplies none. add_level_ids_forbidden() marks a transition
-            # forbidden when its two levels share one parity, and helium has many permitted ones. A
-            # null parity never matches another, here as in the other readers whose data set has
-            # no parities.
+            # the data set gives no parity. A null matches no other null, so no transition becomes forbidden
             parity=None,
         )
         for level_number, energy, g in dflevels.select("level_number", "energy", "g").iter_rows()
@@ -90,7 +81,7 @@ def read_levels_data(atomic_number, ion_stage):
     return energy_levels, levelid_of_fileindex_map(dflevels["level_number"], sourcename)
 
 
-def read_lines_data(atomic_number, ion_stage, levelid_of_fileindex, flog=None):
+def read_lines_data(ion_stage, levelid_of_fileindex, flog):
     """Read one ion's bound-bound transitions from the AOIFE lines_data table, with zero-based level ids.
 
     The table gives the file indices of the levels as floats. The table gives no collision
@@ -98,9 +89,7 @@ def read_lines_data(atomic_number, ion_stage, levelid_of_fileindex, flog=None):
     """
     sourcename = "the AOIFE lines_data table"
     levelcolumns = ["level_number_lower", "level_number_upper"]
-    dflines = read_aoife_table("lines_data").filter(
-        (pl.col("atomic_number") == atomic_number) & (pl.col("ion_number") == ion_stage - 1)
-    )
+    dflines = read_aoife_table("lines_data").filter(pl.col("ion_number") == ion_stage - 1)
 
     for column in levelcolumns:
         values = dflines[column]
@@ -109,11 +98,10 @@ def read_lines_data(atomic_number, ion_stage, levelid_of_fileindex, flog=None):
             msg = f"{sourcename} gives a file index in the column {column} that is not a whole number"
             raise ValueError(msg)
 
-    # The table lists two He I lines two times, with all values equal but line_id. ARTIS adds the A
-    # values of two rows of one level pair, so a repeated row would double the line.
+    # the table lists two He I lines two times, with all values equal but line_id
     nrows = dflines.height
     dflines = dflines.unique([*levelcolumns, "wavelength", "A_ul"], keep="first", maintain_order=True)
-    if dflines.height < nrows and flog is not None:
+    if dflines.height < nrows:
         log_comment(
             flog,
             ("transitiondata",),
@@ -133,9 +121,6 @@ def read_lines_data(atomic_number, ion_stage, levelid_of_fileindex, flog=None):
 
 def read_levels_and_transitions(atomic_number, ion_stage, flog):
     """Read one ion for the "boyle" handler, which covers helium only."""
-    # not an assert: a handlers file can name this handler for any element, and the check must
-    # survive python -O. Without it, the read gives no levels and fails later in a polars call
-    # that names neither the handler nor the element.
     if atomic_number != 2:
         msg = f"The boyle handler reads helium (Z=2) only, not Z={atomic_number}"
         raise ValueError(msg)
@@ -145,10 +130,10 @@ def read_levels_and_transitions(atomic_number, ion_stage, flog):
         ("adata", "transitiondata"),
         f"The levels and the transitions come from {path_in_data_folder(hdf5path, boylefolder)}.",
     )
-    energy_levels, levelid_of_fileindex = read_levels_data(atomic_number, ion_stage)
+    energy_levels, levelid_of_fileindex = read_levels_data(ion_stage)
 
-    transitions = read_lines_data(atomic_number, ion_stage, levelid_of_fileindex, flog)
+    transitions = read_lines_data(ion_stage, levelid_of_fileindex, flog)
 
-    ionization_energy_in_ev = read_ionization_data(atomic_number, ion_stage)
+    ionization_energy_in_ev = read_ionization_data(ion_stage)
 
     return ionization_energy_in_ev, energy_levels, transitions
