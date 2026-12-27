@@ -41,7 +41,7 @@ source. With Python 3.14, uv installs a wheel: `uv sync --frozen --python 3.14 -
 
 Some readers require large external data sets. The `atomic-data-*` directories contain download scripts (for example `atomic-data-hillier/setup_cmfgen_data.sh`) but not the data itself. Run the applicable script before you run tests that read that data.
 
-The Kurucz, ADAS, MONS and Floers+25 tests read committed samples. The full test suite therefore needs the CMFGEN download, the JPLT download (`atomic-data-tanaka-jplt/setup_jplt_data.sh`) and the extracted Floers+25 sample (`tar -xJf testdata.tar.xz` in `atomic-data-floers25`). Without the JPLT download, the two tests of the full Gd II and Nd II files skip. The charge transfer source files in `atomic-data-chargetransfer` are small and tracked.
+The Kurucz, ADAS, MONS and Floers+25 tests read committed samples. Extract the Floers+25 sample first (`tar -xJf testdata.tar.xz` in `atomic-data-floers25`). The full test suite also needs the CMFGEN download and the JPLT download (`atomic-data-tanaka-jplt/setup_jplt_data.sh`). Without the JPLT download, the two tests of the full Gd II and Nd II files skip. The charge transfer source files in `atomic-data-chargetransfer` are small and tracked.
 
 ## Commands
 
@@ -77,7 +77,8 @@ When a change alters the output on purpose, verify the new values, then regenera
 - `artisatomic/levelnames.py` parses the parts of a level name that more than one reader needs, for example the parity of a configuration.
 - Give each new option a form with one dash and a form with two dashes. Report a bad option with `ValueError` in `check_arguments()` of `cli.py`.
 - `docs/` holds the Sphinx documentation, which readthedocs.org builds from `.readthedocs.yaml`. All pages use MyST Markdown. Do not add a reStructuredText page. Sphinx reads no docstring, so the docs have no module reference. `.github/workflows/linkcheck.yml` checks the links of the docs each week.
-- `docs/index.md` includes README.md, and `docs/tests.md` includes tests/README.md. `docs/development.md` includes this file from the section "Setup" to the end. Write each link in those sections as an absolute address. `docs/datasources.md` holds a table of the handlers. Update it when you add a handler.
+- The documentation is for users and must stay minimal. Add only text that a user needs and that the help texts and the output files do not give. Text for contributors belongs in this file or in tests/README.md.
+- `docs/index.md` includes README.md, so write each link in README.md as an absolute address. `docs/datasources.md` holds a table of the handlers. Update it when you add a handler.
 
 ## Code style
 
