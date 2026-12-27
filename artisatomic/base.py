@@ -212,8 +212,10 @@ def phixs_nu_cubed_tail[EnergyType: (float, npt.NDArray[np.float64])](
 # The two cuts are empirical and not a law of physics, and neither lies in a gap of the data. In
 # gfall, the electric quadrupole (E2) line of C IV from 2s 2S to 3d 2D has f = 1.8e-5 and
 # A = 6.3e5 s^-1. In the Co III data of Queen's University Belfast, the lines between two levels of
-# the same parity (M1 or E2) reach A = 1050 s^-1. A line near a cut can thus get the wrong flag, and
-# that is the accepted cost.
+# the same parity (M1 or E2) reach A = 1050 s^-1. In the CMFGEN data of F III and O II, 55 lines break
+# the delta J rule between two levels of opposite parity. Their f values go from 4.7e-6 to 0.69, on
+# both sides of the cut. A weak E1 line can lie well below either cut, for example an
+# intercombination line. A line near a cut can thus get the wrong flag, and that is the accepted cost.
 min_f_asserts_e1 = 1e-4
 min_a_asserts_e1 = 1e5
 
@@ -1013,6 +1015,7 @@ def get_worker_pool() -> ProcessPoolExecutor | ThreadPoolExecutor:
     The pool has threads on a free-threading Python, and processes otherwise. A new process pool
     takes about 0.6 s to start, because each spawned worker imports this package again.
     """
+    # mp.set_start_method() would change the default of the whole process, so the pool gets its own context
     has_gil = sys._is_gil_enabled()  # ruff: ignore[private-member-access]
     pool = ProcessPoolExecutor(mp_context=mp.get_context("spawn")) if has_gil else ThreadPoolExecutor()
     atexit.register(pool.shutdown, wait=False, cancel_futures=True)

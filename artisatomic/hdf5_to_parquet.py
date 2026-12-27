@@ -42,7 +42,8 @@ import json
 import math
 import numbers
 
-# the pandas "fixed" format holds a block of Python objects as a pickle
+# the pandas "fixed" format holds a block of Python objects as a pickle, so this script must unpickle
+# it. ArrayUnpickler permits only the names of numpy arrays.
 import pickle  # ruff: ignore[suspicious-pickle-import]
 import shutil
 import string
@@ -112,7 +113,9 @@ class ArrayUnpickler(pickle.Unpickler):  # ruff: ignore[suspicious-pickle-usage]
 def checked_scalar(scalar):
     """Give a version of numpy scalar() that refuses a numpy type that holds Python objects.
 
-    With this check, the script does not depend on how a numpy version reads the data of such a type.
+    numpy scalar() can unpickle the data of such a type with pickle.loads(). That inner unpickle does
+    not use ArrayUnpickler, so it could call any function. With this check, the script does not
+    depend on how a numpy version reads the data of such a type.
     """
 
     def scalar_of_no_objects(dtype: object, *args: object) -> object:

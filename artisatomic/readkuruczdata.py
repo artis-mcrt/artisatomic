@@ -768,14 +768,18 @@ def drop_parities_that_strong_lines_contradict(dflevels: pl.DataFrame, transitio
     Such a line has f above min_f_asserts_e1, obeys the delta J rule, and joins two levels of the
     same label parity. The function takes it as an electric dipole line, which changes the parity.
     One of the two labels then gives a wrong parity, and the line does not show which one. So a
-    level with a correct label loses its parity also.
+    level with a correct label loses its parity also. Without this function, the Laporte rule of
+    add_level_ids_forbidden() makes such a strong line forbidden.
 
     O I writes the odd 2p3 3s as "3s", with no core electrons, and Lu II marks the even 6s 7s as
     "s7s *3S". The electric quadrupole line of Hg II at 281.5 nm has a guessed f of 5.0e-4, but it
-    breaks the delta J rule, so its two even levels keep their parity.
+    breaks the delta J rule, so its two even levels keep their parity. A wrong gf value has the same
+    effect as a wrong label, if the line obeys the delta J rule. The C II line from 4f 2F to 6h 2H at
+    645.5 nm has a guessed f of 0.0125, so its two odd levels lose their parity.
 
-    The test uses f and not A (see min_f_asserts_e1). Si I has an electric dipole line from "p3d 3F"
-    to "10f 3G" with f = 3.5e-4 and A = 4.2e4 s^-1.
+    The test uses f and not A, because A also depends on the wavelength (see min_f_asserts_e1). Si I has
+    an electric dipole line from "p3d 3F" to "10f 3G" with f = 3.5e-4 and A = 4.2e4 s^-1. The label
+    "10f 3G" leaves out the 3p core.
     """
     parityof = dict(zip(dflevels["levelid"].to_list(), dflevels["parity"].to_list(), strict=True))
     jof = dict(zip(dflevels["levelid"].to_list(), dflevels["j"].to_list(), strict=True))
@@ -839,7 +843,9 @@ def read_levels_and_transitions(atomic_number: int, ion_stage: int, flog) -> tup
     ]
     # The levels and the transitions come from the same rows, so read those rows once. Each
     # collect() of the lazy frame reads and parses the file again, and the file can be 150 MB.
-    # combine_line_components() needs the predicted flags and the isotope fields.
+    # combine_line_components() needs the predicted flags and the isotope fields. The reader reads no
+    # other field. gfall08oct17 writes F = 10 as "A" in the hyperfine F fields, so a read of those
+    # fields stops the read of V I, Mn I, Co I and Nb I-II.
     dfgfall = gfall.select(
         [
             *transition_columns,

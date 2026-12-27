@@ -20,7 +20,8 @@ def subshell_capacity(l: int) -> int:
 # CMFGEN names a level that merges the high-l orbitals of one n with one of these letters, whatever
 # the n. '3s2_18w_2W' has g = 648 = 2 x 18^2, the whole n = 18 shell, and '3s2_7z_2Z' merges the
 # l >= 6 orbitals. No CMFGEN file names a single orbital of l = 17 (w) or l = 20 (z). Such a
-# level spans both parities, so it has none.
+# level spans both parities, so it has none. The test l >= n does not find each of these names: in
+# '18w', l = 17 is below n = 18.
 merged_orbital_letters = frozenset("wz")
 
 

@@ -271,7 +271,8 @@ def add_level_ids_forbidden(dfenergylevels_ion: pl.DataFrame, dftransitions_ion:
     strength_asserts_e1() judges it. The forbidden collision approximation would be worse for such a
     line than its wrong label. An example is CMFGEN's provisional F III set. It splits a term by a
     nominal 0.8 cm-1 and shares the term's f over all the J pairs, so it lists delta J = 2 lines
-    with f as large as 0.116. log_deltaj_contradictions() reports those lines.
+    with f as large as 0.116. Such a line of O II reaches f = 0.695. log_deltaj_contradictions() reports
+    those lines.
 
     A null parity means the level has no definite parity. Either the level merges sub-levels of
     both parities (CMFGEN's '1___' and '2s2_13w_2W'), or the reader found no clear parity for it.
@@ -528,6 +529,8 @@ def write_output_files(atomic_number: int, iondatalist: list[IonData], args: arg
                     dfupsilon, on=["lowerlevel", "upperlevel"], how="left", maintain_order="left"
                 ).pipe(resolve_coll_str)
 
+            # The counts come from the final frame. So they include the transitions with a collision strength
+            # only, and agree with transitiondata.txt.
             transition_counts = transition_count_of_level(dftransitions_ion, dfenergylevels_ion.height)
             with (outdir / "adata.txt").open("a", encoding="utf-8") as fatommodels:
                 write_adata(

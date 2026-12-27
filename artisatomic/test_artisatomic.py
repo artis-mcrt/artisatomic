@@ -2317,7 +2317,7 @@ def test_split_element_ionstage_str():
     assert split_element_ionstage_str("FeII") == (26, 2)
     assert split_element_ionstage_str("HI") == (1, 1)
 
-    # the symbols V and I are also Roman numerals
+    # the symbols V and I are also Roman numerals, so rstrip("IVX") would leave no symbol
     assert split_element_ionstage_str("VI") == (23, 1)  # vanadium I, not "V" as a numeral
     assert split_element_ionstage_str("VIII") == (23, 3)  # vanadium III
     assert split_element_ionstage_str("IV") == (53, 5)  # iodine V

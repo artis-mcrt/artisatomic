@@ -144,6 +144,7 @@ def read_levels_and_transitions(atomic_number, ion_stage, flog):
     dflevels = level_frame(dfiondata)
     energy_levels = read_levels_data(dflevels)
 
+    # a join on the key columns, and not a Python loop over the lines: an ion has 10^5 lines
     for prefix in ("Lower", "Upper"):
         dfiondata = dfiondata.join(
             dflevels.select(

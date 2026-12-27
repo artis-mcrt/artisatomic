@@ -165,6 +165,8 @@ def match_hydrogenic_phixs(
 
 
 # Every multi-route target of the CMFGEN test sets is above 3%, so the value only acts on the QUB Co data.
+# ARTIS reads the printed fraction, and stops for a target fraction that is not above zero. The cut removes
+# each target whose fraction would print as zero.
 PHIXS_TARGET_FRACTION_CUT = 0.02
 
 

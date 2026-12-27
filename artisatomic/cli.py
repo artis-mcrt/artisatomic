@@ -383,7 +383,8 @@ def main() -> None:
             raise
 
         # A signal waits until the end of the cleanup. Between the last move and the cleanup, no handler
-        # could tell a full install from a part install.
+        # could tell a full install from a part install. Two runs into one output folder can end at the
+        # same time. The lock lets only one run change the files, so the folder holds the files of one run.
         with signals_held(), output_folder_lock(outputfolder):
             try:
                 earlierfolder = install_files(workfolder, outputfolder)
@@ -414,12 +415,17 @@ def signals_to_take_over(names: tuple[str, ...]) -> list[int]:
     """
     signums = [getattr(signal, name) for name in names if hasattr(signal, name)]
     handlers = {signum: signal.getsignal(signum) for signum in signums}
+    # by identity: a handler can be an object with no hash, which a membership test cannot take
     return [signum for signum, handler in handlers.items() if handler is not signal.SIG_IGN and handler is not None]
 
 
 @contextmanager
 def stop_signals_as_exit() -> Generator[None]:
-    """Turn SIGTERM and SIGHUP into SystemExit, so that the cleanup of a failed run runs for them also."""
+    """Turn SIGTERM and SIGHUP into SystemExit, so that the cleanup of a failed run runs for them also.
+
+    A batch system sends SIGTERM at the end of the time of a job. Without this function, Python stops
+    at such a signal with no cleanup, and the work folder stays in the output folder.
+    """
     signums = signals_to_take_over(("SIGTERM", "SIGHUP"))
 
     def raise_exit(signum: int, _frame: object) -> None:
@@ -606,7 +612,8 @@ def write_files(ion_handlers: list[tuple[int, list[tuple[int, str]]]], args: arg
 
     # The name of the record differs from the file that find_handlers_file() finds. A run into the
     # working directory, or a later run from inside an output folder, must not take the record of an
-    # earlier run as its ion selection.
+    # earlier run as its ion selection. Give the record to -ionhandlersfile to repeat a run exactly. It
+    # holds the ions that the limits kept, so the repeat run must not give a limit again.
     with Path(args.output_folder, handlersrecordname).open("w", encoding="utf-8") as f:
         json.dump(obj=ion_handlers, fp=f)
     write_compositionfile(ion_handlers, args)

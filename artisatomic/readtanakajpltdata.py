@@ -259,7 +259,8 @@ wavelength_unit_nm = 0.001
 min_rows_for_wavelength_scale = 100
 # A level can replace a named level only if it is this near to it [cm^-1]. Each new level in the
 # 14 files is less than 0.36 cm^-1 from the named level. A level farther away fits the wavelength
-# only by chance.
+# only by chance, for example a level on the other side of the partner level. Without the limit, 3107 rows
+# that now get a new level have more than one candidate, and 3 rows get such a level.
 replacement_level_limit_percm = 1.0
 
 
@@ -276,7 +277,8 @@ def correct_level_assignments(dftransitions: pl.DataFrame, dflevels: pl.DataFram
 
     The file lists electric dipole transitions only. 14 GRASP files of the lanthanides have rows
     whose two levels break a selection rule (1.7% of the transitions of data_v2.1). In such a row,
-    one named level is wrong.
+    one named level is wrong. It is near the correct level, so the wavelength often fits the named pair
+    also. The selection rules then decide, so the function examines only the rows that break a rule.
 
     For such a row, the function looks for candidates. A candidate is a level that can replace
     one of the two named levels. The new pair must obey the selection rules, and its energy

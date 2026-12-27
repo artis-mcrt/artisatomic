@@ -107,7 +107,8 @@ def get_nearest_level_indices(sorted_energies: np.ndarray, energies: np.ndarray)
     """Find the closest and the second closest level for each energy.
 
     The transition file gives the lower level energy and the wavelength, so the reader finds both
-    levels of a transition by their energy. A tie goes to the lower index.
+    levels of a transition by their energy. A tie goes to the lower index. The search is binary, so the
+    full data set (up to 45 million transitions per ion) needs no distance matrix.
     """
     nearest = nearest_index(sorted_energies, energies)
 

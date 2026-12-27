@@ -821,6 +821,7 @@ def get_upperion_levels_for_targets(
     if ionfiles is None or not ionfiles.levelstransitionsfilename:
         return None
 
+    # a log buffer of its own, because these lines belong to the upper ion and not to the ion of the run
     _ionisation_energy_ev, dflevels, _dftransitions = read_levels_and_transitions(
         atomic_number, ion_stage, io.StringIO()
     )
@@ -1185,7 +1186,8 @@ class PhotFileReader:
             self.level_has_rows = False
             self.ignoring_rest_of_level = False
             # Without J splitting, more than one level can match, and the first one counts. The index -1 of
-            # a name with no level gives no table.
+            # a name with no level gives no table. That is not an error, because the phot files can cover levels
+            # that the oscillator file does not have.
             self.lowerlevelindex = (
                 self.levelindices_of_levelname if self.j_splitting_on else self.levelindices_of_levelnamenoJ
             ).get(self.lowerlevelname, [-1])[0]
@@ -1196,7 +1198,9 @@ class PhotFileReader:
                 raise ValueError(msg)
 
         if len(row) >= 2 and " ".join(row[1:]).startswith("!Excitation energy of final state"):
-            # only the fallback of resolve_excitation_energy() reads this value
+            # Only the fallback of resolve_excitation_energy() reads this value, which is not reliable (see
+            # excitation_energy_ev_of_target()). CMFGEN discards it for the first file of an ion, and prefers
+            # the levels of the ion above for a later file.
             self.excitation_header_ev = excitation_energy_ev_of_header_value(row[0])
 
         if len(row) >= 2 and " ".join(row[-3:]) == "!Screened nuclear charge":
@@ -1930,7 +1934,8 @@ def read_phixs_tables(atomic_number, ion_stage, dfenergy_levels: pl.DataFrame, a
                     f" {PHIXS_TARGET_FRACTION_CUT:.0%} of the total. Another target has a larger sum.",
                 )
         # The threshold stays NaN. phixs_thresholds_ev() in output.py gives the edge to the first target
-        # from the ionisation energy and the level energies.
+        # from the ionisation energy and the level energies. Lam(A) is not that edge: it gives the edge to
+        # the ground level of the upper ion. For a level above the limit, it gives the distance above it.
         for levelindex in levelindices:
             photoionization_crosssections[levelindex] = combined.table
             photoionization_targetconfig_fractions[levelindex] = combined.fractions
@@ -2056,7 +2061,8 @@ def get_seaton_phixstable(lambda_angstrom, sigmat, beta, s, nu_o=0.0, *, grid_en
 
 # The points of the CMFGEN hydrogenic tables are 10% apart, and the downsample joins them with straight
 # lines. With 10 intervals of equal ratio for each table interval, the error of such a line decreases
-# from 1.4% to 1.4e-4 for a cross section near nu^-3.
+# from 1.4% to 1.4e-4 for a cross section near nu^-3. A steeper table has a larger error. The largest is
+# 1.2%, far above the threshold of (n, l) = (30, 29), where the table falls as nu^-32.
 hydrogenic_subintervals_per_interval = 10
 
 
