@@ -27,7 +27,6 @@ from artisatomic.base import xopen_check_extension
 # the count of provenance lines at the top of every Lisbon CSV, before the header row
 PROVENANCE_LINES = 8
 
-# the "source:" line of the comment blocks in the output files (see Handler.description in iondata.py)
 description = "the Lisbon Atomic Group data set"
 
 
@@ -76,11 +75,8 @@ def read_levels_csv(filename: Path | str) -> pl.DataFrame:
 
     The column names come from Andreas Floers' code in git.gsi.de:nucastro/opacities.git.
 
-    The first column of the CSV numbers the levels. The lines name their levels by their file
-    index, which is the row position in the levels file. So the reader writes that position into a
-    column of its own. It does not use the CSV column as a key. The file index stays with the
-    level through the drop of the levels above the ionisation energy and through the sort by
-    energy.
+    The lines name a level by its file index, which is its row position in the levels file. The first
+    column of the CSV numbers the levels, but it is not the key.
     """
     return (
         read_csv_past_provenance(
@@ -116,9 +112,8 @@ def read_lines_csv(filename: Path | str) -> pl.DataFrame:
 def get_levelname(row, fileindex: int):
     """Name a Lisbon level from its label, J and file index.
 
-    The label alone is not unique, and neither is the label with J. In Nd II, most levels share
-    their relativistic configuration and J with another level. The file index makes the name
-    unique, as the FAC and Floers+25 readers do with theirs.
+    The label is not unique, and neither is the label with J. In Nd II, most levels share their
+    relativistic configuration and J with another level. The file index makes the name unique.
     """
     return f"{row['label']}, j={row['j']}, index={fileindex}"
 
@@ -179,8 +174,7 @@ def read_lines_data(energy_levels, dflines, levelid_of_fileindex) -> pl.DataFram
     # last bit. So Python squares the wavelengths, as in the formula of the docstring.
     wavelength_squared = pl.Series([wavelength**2 for wavelength in dflines["wavelength"].to_list()], dtype=pl.Float64)
     A = dflines["gf"] / (gf_to_a_coefficient * g_upper * wavelength_squared)
-    # not an assert: the writer would write an A that is not finite. An infinite wavelength gives
-    # A = 0, so the check also tests the wavelength.
+    # an infinite wavelength gives A = 0, so the check also tests the wavelength
     isbad = ~(A.is_finite() & dflines["wavelength"].is_finite())
     if isbad.any():
         fileindex_lower, fileindex_upper = dflines.select("level_index_lower", "level_index_upper").row(
@@ -214,8 +208,6 @@ def read_levels_and_transitions(atomic_number, ion_stage, flog):
     elsym = elsymbols[atomic_number]
     ion_stage_roman = roman_numerals[ion_stage]
 
-    # not an assert: the reader knows the file layout of these ions only, and the check must
-    # survive python -O. A different element or stage would give a confusing file-not-found error
     if elsym not in {"Nd", "U"}:
         msg = f"The Lisbon data set holds Nd and U only, not {elsym} (Z={atomic_number})"
         raise ValueError(msg)
@@ -252,8 +244,6 @@ def read_levels_and_transitions(atomic_number, ion_stage, flog):
     # nor the row. This runs before the drop below, which keeps such a level but cannot see it
     check_no_nulls(dfalllevels.select("energy", g="j"), "The Lisbon levels file")
 
-    # drop the levels above the ionisation energy, as the FAC reader does, but keep their file
-    # indices. With them, the filter below knows whether a line names a dropped level
     dflevels, fileindices_above_ionization = split_levels_above_ionization(
         dfalllevels, "energy", "fileindex", ionization_energy_in_ev, atomic_number, ion_stage, flog
     )
@@ -268,7 +258,6 @@ def read_levels_and_transitions(atomic_number, ion_stage, flog):
     )
     dfalllines = read_lines_csv(linesfile)
 
-    # a line that names a dropped level goes with it, because that level has no level id
     dflines = drop_transitions_of_levels(
         dfalllines,
         "level_index_lower",

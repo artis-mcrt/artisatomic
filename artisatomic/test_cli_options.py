@@ -1,5 +1,6 @@
 """Check the options of makeartisatomicfiles that give information or select the ion handlers file."""
 
+import importlib.metadata
 import json
 import os
 from pathlib import Path
@@ -10,8 +11,9 @@ from artisatomic import cli
 from artisatomic import readadasdata
 from artisatomic import readhillierdata
 from artisatomic.iondata import handlers
-from artisatomic.ionhandlers import get_ion_handlers
+from artisatomic.ionhandlers import find_handlers_file
 from artisatomic.ionhandlers import inputhandlersfile
+from artisatomic.ionhandlers import read_handlers_file
 
 selection = [[26, [[1, "gsnist"], [2, "gsnist"]]], [34, [[5, "gsnist"]]]]
 
@@ -57,7 +59,8 @@ def test_ionhandlersfile_option_comes_before_the_file_in_the_working_directory(t
     (tmp_path / inputhandlersfile).write_text(json.dumps([[8, [[1, "cmfgen"]]]]), encoding="utf-8")
     handlersfile = tmp_path / "my_ions.json"
     handlersfile.write_text(json.dumps(selection), encoding="utf-8")
-    assert get_ion_handlers(1, 5, None, handlersfile=handlersfile) == [
+    assert find_handlers_file(handlersfile) == handlersfile
+    assert read_handlers_file(handlersfile) == [
         (26, [(1, "gsnist"), (2, "gsnist")]),
         (34, [(5, "gsnist")]),
     ]
@@ -95,7 +98,7 @@ def test_listions_prints_a_valid_handlers_file_and_writes_nothing(tmp_path, monk
 
     listfile = tmp_path / "listed.json"
     listfile.write_text(captured.out, encoding="utf-8")
-    assert get_ion_handlers(1, 5, None, handlersfile=listfile) == get_ion_handlers(1, 5, None)
+    assert read_handlers_file(listfile) == read_handlers_file(inputhandlersfile)
 
 
 def test_listhandlers_prints_each_handler_with_its_source(tmp_path, monkeypatch, capsys):
@@ -181,6 +184,22 @@ def test_version_option_prints_the_version(monkeypatch, capsys):
         run_main(monkeypatch, "--version", "-maxionstage", "0")
     assert exit_info.value.code == 0
     assert capsys.readouterr().out.startswith("artisatomic ")
+
+
+def test_command_starts_without_metadata_of_the_package(monkeypatch, capsys):
+    """A source tree that is not installed has no version, and each other option must still work."""
+
+    def no_metadata(name: str) -> str:
+        raise importlib.metadata.PackageNotFoundError(name)
+
+    monkeypatch.setattr(importlib.metadata, "version", no_metadata)
+    run_main(monkeypatch, "--listhandlers")
+    assert "cmfgen" in capsys.readouterr().out
+    with pytest.raises(SystemExit) as exit_info:
+        run_main(monkeypatch, "--version")
+    assert exit_info.value.code == 0
+    # argparse breaks the text into lines
+    assert " ".join(capsys.readouterr().out.split()).startswith("artisatomic has no version")
 
 
 def test_each_option_has_a_form_with_one_dash_and_with_two_dashes():
@@ -301,7 +320,7 @@ def test_handlers_file_can_be_in_utf_16(tmp_path):
     """Windows PowerShell 5.1 writes the output of a shell redirect in UTF-16 with a byte order mark."""
     handlersfile = tmp_path / "my_ions.json"
     handlersfile.write_bytes(json.dumps(selection).encode("utf-16"))
-    assert get_ion_handlers(1, 5, None, handlersfile=handlersfile) == [
+    assert read_handlers_file(handlersfile) == [
         (26, [(1, "gsnist"), (2, "gsnist")]),
         (34, [(5, "gsnist")]),
     ]

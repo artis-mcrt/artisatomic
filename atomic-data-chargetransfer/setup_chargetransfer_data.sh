@@ -1,8 +1,7 @@
-#!/usr/bin/env zsh
+#!/usr/bin/env bash
 
-# Download the source files of makeartischargetransferfile. The repository tracks the files, so the
-# script is for an update. It skips a file that exists in plain or compressed form. To download
-# a file again, delete it first.
+# Download the source files of makeartischargetransferfile. The script skips a file that exists in
+# plain or compressed form.
 
 set -e
 cd "$(dirname "$0")"

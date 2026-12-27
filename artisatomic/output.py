@@ -384,9 +384,7 @@ def add_level_ids_forbidden(dfenergylevels_ion: pl.DataFrame, dftransitions_ion:
                 ).fill_null(False)
             ).drop("lower_lsl", "upper_lsl", "lower_lss", "upper_lss")
             breaksrule |= pl.col("breakslsrule")
-        # Each rule gets fill_null(False) on its own, before the or. A null would otherwise spread
-        # and make forbidden itself null, which "{forbidden:d}" cannot format. A level with no J
-        # would also undo what the two parities had already settled.
+        # each rule gets fill_null(False) before the or, so a level with no J does not undo the parity rule
         dftransitions_ion = dftransitions_ion.with_columns(
             forbidden=(pl.col("lower_parity") == pl.col("upper_parity")).fill_null(False) | (breaksrule & ~assertse1)
         ).drop("lower_j", "upper_j")
@@ -469,9 +467,6 @@ def resolve_coll_str(dftransitions_ion: pl.DataFrame) -> pl.DataFrame:
     doi:10.1086/147445) would give an oscillator strength of zero, which is no collisional coupling
     at all. The -2 asks instead for the approximation of Axelrod (1980, PhD thesis, University of
     California, Santa Cruz).
-
-    coll_str then repeats what the flag says: -2 forbidden, -1 unknown. Only a missing upsilon
-    reaches the -1, because a negative one has already made the flag true.
     """
     return (
         dftransitions_ion.with_columns(forbidden=pl.col("forbidden") | (pl.col("upsilon") < 0.0).fill_null(False))
@@ -591,8 +586,8 @@ def write_output_files(atomic_number: int, iondatalist: list[IonData], args: arg
                     )
                 ).pipe(resolve_coll_str)
 
-            # the counts come from the final transition frame, so they include the upsilon-only
-            # rows and agree with transitiondata.txt whatever the reader counted
+            # The counts come from the final frame. So they include the transitions with a collision strength
+            # only, and agree with transitiondata.txt.
             transition_counts = transition_count_of_level(dftransitions_ion, dfenergylevels_ion.height)
             with (outdir / "adata.txt").open("a", encoding="utf-8") as fatommodels:
                 write_adata(
@@ -606,10 +601,8 @@ def write_output_files(atomic_number: int, iondatalist: list[IonData], args: arg
                     titlelines,
                 )
 
-            # maintain_order: a reader can give one level pair several rows with different A
-            # values (readkuruczdata keeps the distinct lines that share a pair). The default
-            # sort places tied rows in an unspecified order that can change with the polars
-            # version. The checksum tests compare the whole file.
+            # maintain_order: a reader can give one level pair several rows with different A values, and
+            # their order must not change with the polars version
             dftransitions_ion = (
                 dftransitions_ion
                 if dftransitions_ion.is_empty()
@@ -665,8 +658,6 @@ def write_comment_block(fout, table: str, titlelines: Iterable[str], flog) -> No
     line of a table (get_noncommentline() in input.h). Inside the data of an ion ARTIS counts the
     lines, so a comment there would move every later line. A writer must therefore call this
     function directly before it writes such a data header line, and at no other position.
-
-    The function writes only the title lines for a log that is not an IonLog.
     """
     if not isinstance(flog, IonLog):
         fout.writelines(comment_lines(titlelines))
@@ -696,8 +687,7 @@ def write_adata(
     Level ids are zero-based in memory but numbered from one in the output. transition_counts has
     one entry for each level id, in id order. Each level line ends with the level's name as free
     text. The artistools package reads it back as everything after the fourth field, so the writer
-    must not pad it. The comment block of the ion comes before the header line (see
-    write_comment_block()).
+    must not pad it.
 
     ARTIS takes the first level of an ion as its ground level (input.cc). The photoionisation
     targets of the ion below also name level id 0 as the ground state (see match_hydrogenic_phixs()
@@ -844,8 +834,7 @@ transition_rows_for_the_pool = 50_000
 def format_transition_rows(columns: tuple[np.ndarray, ...]) -> str:
     """Give the transition lines of transitiondata.txt for the columns lower, upper, A, coll_str and forbidden.
 
-    One %-format over Python lists, and not an f-string for each row. The two forms give the same bytes
-    for every value, and this form is faster.
+    The %-format is faster than an f-string for each row, and gives the same bytes.
     """
     return "".join(map("%4d %4d %11.5e %9.2e %d\n".__mod__, zip(*(column.tolist() for column in columns), strict=True)))
 
@@ -860,9 +849,7 @@ def write_transition_data(
 ) -> None:
     """Append one ion's transitions to transitiondata.txt.
 
-    Level ids are zero-based in memory but numbered from one in the output. The writer lists the
-    lower id of every transition first. The comment block of the ion comes before the header line
-    (see write_comment_block()).
+    The writer lists the lower id of every transition first.
 
     The function stops the run for an A value that is not a finite number of 0 or more, and for a
     collision strength that is not a finite number. ARTIS stops when it reads "nan" or "inf".
@@ -870,9 +857,7 @@ def write_transition_data(
     log_and_print(flog, f"artisatomic writes {dftransitions_ion.height} transitions to transitiondata.txt.")
 
     # ARTIS reads the two ids as lower then upper, so a reversed pair would be a different
-    # transition. The check runs over the whole frame before the header goes out. A bad row
-    # therefore fails before the writer writes any row, and no block has a count that overstates
-    # its rows. Not an assert: this guards written output and must survive python -O.
+    # transition. The checks run before the header goes out, so no block is incomplete.
     if not dftransitions_ion.is_empty():
         misordered = dftransitions_ion.filter(pl.col("lowerlevel") >= pl.col("upperlevel"))
         if not misordered.is_empty():
@@ -924,7 +909,6 @@ def write_transition_data(
     ftransitiondata.write(f"{atomic_number:7d}{ion_stage:7d}{dftransitions_ion.height:12d}\n")
 
     if not dftransitions_ion.is_empty():
-        # Level ids are zero-based in memory, but the output format numbers them from one.
         columns = (
             (dftransitions_ion["lowerlevel"] + 1).to_numpy(),
             (dftransitions_ion["upperlevel"] + 1).to_numpy(),
@@ -933,8 +917,7 @@ def write_transition_data(
             dftransitions_ion["forbidden"].to_numpy(),
         )
         nrows = dftransitions_ion.height
-        # The format of the rows was 60% of the time of a default run (474 ns for each row). The
-        # pool does a large ion in chunks. A small ion stays here, because the IPC costs more.
+        # a small ion stays in this process, because the IPC costs more than the format
         if nrows < transition_rows_for_the_pool:
             ftransitiondata.write(format_transition_rows(columns))
         else:
@@ -1082,11 +1065,9 @@ def write_phixs_data(
         log_and_print(flog, f"ERROR: {msg}")
         raise ValueError(msg)
 
-    # ARTIS gives each entry of a target list its own target level and fraction (input.cc). A
-    # repeated target level would get two fractions of the same recombination, and a bad
-    # fraction sum would change the recombination total. The checks run over every level before
-    # the first write, so a bad level fails before part of the ion goes out. Not an assert:
-    # this guards written output and must survive python -O.
+    # ARTIS gives each entry of a target list its own target level and fraction (input.cc), so a
+    # repeated target would get two fractions. The checks run over every level before the first
+    # write, so a bad level fails before part of the ion goes out.
     for lowerlevelid in levelids_to_write:
         targetlist = photoionization_targetfractions[lowerlevelid]
         targetcounts = Counter(upperionlevelid for upperionlevelid, _ in targetlist)
@@ -1155,8 +1136,7 @@ def write_phixs_data(
                 for upperionlevelid, targetprobability in targetlist
             )
 
-        # One write() for each table with a %-format over the points, not a generator for each
-        # point. There are nphixspoints lines for each level, 1.5M of them for the cmfgen set.
+        # the %-format is faster than an f-string for each point, and gives the same bytes
         fphixs.write("".join(map("%16.8E\n".__mod__, photoionization_crosssections[lowerlevelid].tolist())))
 
 

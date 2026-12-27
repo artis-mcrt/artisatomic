@@ -57,33 +57,17 @@ It needs the CMFGEN data set. The download is 363 MiB, and the data set uses 2.6
 For the tools that the download script needs, see [Data sources](https://artisatomic.readthedocs.io/en/latest/datasources.html).
 
 ```sh
-(cd atomic-data-hillier && . ./setup_cmfgen_data.sh)
+atomic-data-hillier/setup_cmfgen_data.sh
 makeartisatomicfiles -ionhandlersfile tests/cmfgen_lowz/artisatomicionhandlers.json
 ```
 
-The ion handlers file selects ions of six elements. The run writes the following files to `artis_files`.
-
-- `adata.txt` contains the levels.
-- `compositiondata.txt` lists the elements and their ion stages.
-- `transitiondata.txt` contains the transitions.
-- `phixsdata_v2.txt` contains the photoionisation tables.
-
-Copy these four files to the folder of an ARTIS model.
-The output folder also contains the log `artisatomiclog.txt` and the selection record `artisatomicionhandlers_used.json`.
+The ion handlers file selects ions of six elements. Copy `adata.txt`, `compositiondata.txt`, `transitiondata.txt` and
+`phixsdata_v2.txt` from `artis_files` to the folder of an ARTIS model.
+The page [Output files](https://artisatomic.readthedocs.io/en/latest/outputfiles.html) describes each output file.
 
 ## Usage
-`makeartisatomicfiles` writes the four output files. An ion handlers file selects the ions and the handler that reads each ion. This example selects O I–III and Ca III:
-
-```json
-[
-    [8, [[1, "cmfgen"], [2, "cmfgen"], [3, "cmfgen"]]],
-    [20, [[3, "adas"]]]
-]
-```
-
-The example needs only the CMFGEN data set. The `adas` handler reads Ca III from a file that Git tracks.
-
-Give the file with `-ionhandlersfile`. With no such option, the program reads `artisatomicionhandlers.json` in the working directory, if that file exists. With no file, the program uses the built-in ion selection. The built-in ion selection needs the CMFGEN data set, the Floers+25 data set and the Kurucz line lists. The options `-minionstage` (default 1), `-maxionstage` (default 5) and `-maxatomicnumber` (no limit) limit the built-in ion selection. The page [Ion selection](https://artisatomic.readthedocs.io/en/latest/ionselection.html) gives the rules.
+An ion handlers file selects the ions and the handler that reads each ion. Without it, the program uses the built-in ion selection.
+The page [Ion selection](https://artisatomic.readthedocs.io/en/latest/ionselection.html) gives the format of the file and the rules.
 
 These commands give information and write no output file:
 
@@ -99,13 +83,9 @@ Each option has a form with one dash and a form with two dashes, for example `-m
 ### Other commands
 The package installs three more commands:
 
-- `makeartisrecombratefile` writes recombrates.txt into the output folder, from the Nahar recombination rate files. It reads compositiondata.txt in the output folder. Run `makeartisatomicfiles` before this command. The repository does not hold the Nahar files. The command looks for them in the folder `atomic-data-nahar` in the repository root.
-
-  An ion with no Nahar file takes the CHIANTI rates if its atomic number is 30 or less. The command reads the CHIANTI file of total recombination rates (`.trparams`) of the ion, if the CHIANTI database has one. Each other ion takes the sum of the radiative and the dielectronic rate of ChiantiPy. The ChiantiPy rates need the `chianti` extra (`uv sync --frozen --extra chianti`). The environment variable `XUVTOP` gives the folder of the CHIANTI database. For each ion in recombrates.txt, the command prints the source in the terminal.
-
-  recombrates.txt has no rates for an ion with an atomic number above 30 and no Nahar file, and ARTIS uses its own rates for it. The same applies to an ion for which CHIANTI has no radiative recombination parameters and no `.trparams` file. For such an ion, the command gives a warning that names the ion.
-- `makeartischargetransferfile` writes chargetransfer.txt, the charge transfer rate file. The default output folder is `artis_files/data` in the repository, and not in the working directory.
-- `makeartisgammaspecfiles` downloads the NuDat3 decay tables and writes a gamma spectrum for each nuclide that has gamma lines. It needs a network connection. It writes the files into `artis_files/data` in the repository. The option `-decaydatafolder` gives the folder of the decay files that list the nuclides.
+- `makeartisrecombratefile` writes recombrates.txt from the Nahar files and the CHIANTI database. Run it after `makeartisatomicfiles`.
+- `makeartischargetransferfile` writes chargetransfer.txt into `artis_files/data` in the repository.
+- `makeartisgammaspecfiles` downloads the NuDat3 decay tables and writes gamma spectra into `artis_files/data` in the repository.
 
 The page [Commands](https://artisatomic.readthedocs.io/en/latest/commands.html) gives the details of each command.
 Its section [Tab completion](https://artisatomic.readthedocs.io/en/latest/commands.html#tab-completion) explains how to complete the options of all four commands in bash and zsh.

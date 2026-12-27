@@ -223,10 +223,7 @@ handlers: dict[str, Handler] = {
 def read_ion_data(
     atomic_number: int, ion_stage_entry: tuple[int, str], is_top_ion: bool, args: argparse.Namespace
 ) -> IonData:
-    """Read a single ion's data from its source data set.
-
-    Every ion names the handler that reads it; there is no default per element.
-    """
+    """Read a single ion's data from its source data set."""
     ion_stage, handler = ion_stage_entry
     handlerspec = handlers.get(handler)
     if handlerspec is None:
@@ -267,7 +264,6 @@ def read_ion_data(
             dfcoldata = handlerspec.read_coldata(atomic_number, ion_stage, dfenergylevels, args, flog)
             dfupsilon = pl.concat([dfupsilon.join(dfcoldata, on=["lowerlevel", "upperlevel"], how="anti"), dfcoldata])
 
-        # the top ion has no upper ion to photoionise to, so it gets no cross sections
         if not is_top_ion and not args.nophixs and handlerspec.read_phixs is not None:
             phixs = handlerspec.read_phixs(atomic_number, ion_stage, dfenergylevels, args, flog)
             photoionization_crosssections = phixs.crosssections
@@ -276,9 +272,7 @@ def read_ion_data(
             photoionization_targetfractions = phixs.targetfractions or []
             photoion_channels = phixs.channels
 
-        # The len() == 0 test limits the estimate to the ions for which the handler gave nothing.
-        # An ion with even one cross section table keeps its data, so the estimate never replaces
-        # it. The top ion gets no estimate because it has no upper ion to photoionise to.
+        # an ion with even one cross section table keeps its data and gets no estimate
         if (
             not is_top_ion
             and not args.nophixs

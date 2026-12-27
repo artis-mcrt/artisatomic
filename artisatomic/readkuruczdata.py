@@ -32,7 +32,6 @@ kuruczdatapath = kuruczfolder.resolve()
 if TESTMODE:
     kuruczdatapath /= "test_sample"
 
-# the "source:" line of the comment blocks in the output files (see Handler.description in iondata.py)
 description = (
     "the Kurucz gfall line lists, http://kurucz.harvard.edu/linelists/gfall/. Kurucz, R. L. (2017), Can. J. Phys., 95,"
     " 825-827, doi:10.1139/cjp-2016-0794"
@@ -797,10 +796,6 @@ def level_parities(dfgfall: pl.DataFrame) -> pl.DataFrame:
     if kurucz_label_parity() gives the same parity for each of its labels. A label with no clear
     parity, or two labels with different parities, give a null. A null parity matches no other
     parity, so the parity of such a level makes none of its lines forbidden.
-
-    kurucz_label_parity() reads the odd-parity mark "*" in the term, and for a label with no mark
-    it reads the orbitals of the configuration. In a file with marks, the function accepts only
-    an even parity from the orbitals.
     """
     levellabels = pl.concat(
         dfgfall.select(
@@ -812,15 +807,11 @@ def level_parities(dfgfall: pl.DataFrame) -> pl.DataFrame:
         for side in ("lower", "upper")
     ).unique(maintain_order=True)
     labels = levellabels["label"].unique().to_list()
-    # Most files that mark an odd level with "*" mark each odd level. In such a file, an odd parity
-    # from the orbitals of a label with no mark is often wrong. Such a label leaves out core
-    # electrons. Ne I writes the even 2p5 3p as "3p". A few files mark some odd levels with "*" and
-    # the others with a letter before the term, as W I "s6p z7F". Those other levels get a null.
-    #
-    # The reader reads the mark in the term of a label only. The "*" of the Y II label "*(2P)3D 93"
-    # is not a mark of the level. Some labels have the mark in a different place, as Mo I "*47" and
-    # Si III "s6h * H". Such a level gets a null parity, and its label does not make the file a
-    # file with marks.
+    # In a file that marks the odd levels with "*", an odd parity from the orbitals of a label with no
+    # mark is often wrong: Ne I writes the even 2p5 3p as "3p". W I marks some odd levels with a letter
+    # before the term ("s6p z7F"), and these get a null. Only a mark in the term counts. The "*" of the
+    # Y II label "*(2P)3D 93" is not a mark of the level. Mo I "*47" and Si III "s6h * H" have the mark
+    # in a different place, so such a level gets a null and does not make the file a file with marks.
     hasmark = {label: "*" in label_words(label)[1] for label in labels}
     parities = {label: kurucz_label_parity(label) for label in labels}
     if any(hasmark.values()):
@@ -843,25 +834,19 @@ def drop_parities_that_strong_lines_contradict(dflevels: pl.DataFrame, transitio
     transitions has the columns lowerlevel, upperlevel and f, the absorption oscillator strength.
     Such a line has f above min_f_asserts_e1, obeys the delta J rule, and joins two levels of the
     same label parity. The function takes it as an electric dipole line, which changes the parity.
-    One of the two labels then gives a wrong parity, and the line does not show which one.
+    One of the two labels then gives a wrong parity, and the line does not show which one. So a
+    level with a correct label loses its parity also. Without this function, the Laporte rule of
+    add_level_ids_forbidden() makes such a strong line forbidden.
 
-    The labels of some ions leave out the core electrons, and gfall has some wrong odd-parity
-    marks. O I writes the odd 2p3 3s as "3s", and Lu II marks the even 6s 7s as "s7s *3S". Without
-    this step, the Laporte rule of add_level_ids_forbidden() makes such a strong line forbidden.
+    O I writes the odd 2p3 3s as "3s", with no core electrons, and Lu II marks the even 6s 7s as
+    "s7s *3S". The electric quadrupole line of Hg II at 281.5 nm has a guessed f of 5.0e-4, but it
+    breaks the delta J rule, so its two even levels keep their parity. A wrong gf value has the same
+    effect as a wrong label, if the line obeys the delta J rule. The C II line from 4f 2F to 6h 2H at
+    645.5 nm has a guessed f of 0.0125, so its two odd levels lose their parity.
 
-    A line that breaks the delta J rule is not an electric dipole line, so the function ignores it.
-    gfall gives the electric quadrupole line of Hg II at 281.5 nm, from J = 1/2 to J = 5/2, a
-    guessed f of 5.0e-4. Its two even levels keep their parity, which makes the line forbidden.
-
-    A level with a correct label loses its parity also, if the label of its partner level is
-    wrong. A wrong gf value has the same effect, if the line obeys the delta J rule. gfall gives
-    the C II line from 4f 2F to 6h 2H at 645.5 nm a guessed f of 0.0125. Its two odd levels thus
-    lose their parity.
-
-    The test uses f and not A, because A is proportional to f divided by the square of the
-    wavelength. Si I has an electric dipole line from "p3d 3F" to "10f 3G" with f = 3.5e-4 and
-    A = 4.2e4 s^-1. The label "10f 3G" leaves out the 3p core. C IV has an electric quadrupole
-    line from 2s 2S to 3d 2D with f = 1.8e-5 and A = 6.3e5 s^-1.
+    The test uses f and not A, because A also depends on the wavelength (see min_f_asserts_e1). Si I has
+    an electric dipole line from "p3d 3F" to "10f 3G" with f = 3.5e-4 and A = 4.2e4 s^-1. The label
+    "10f 3G" leaves out the 3p core.
     """
     parityof = dict(zip(dflevels["levelid"].to_list(), dflevels["parity"].to_list(), strict=True))
     jof = dict(zip(dflevels["levelid"].to_list(), dflevels["j"].to_list(), strict=True))
@@ -934,9 +919,9 @@ def read_levels_and_transitions(atomic_number: int, ion_stage: int, flog) -> tup
     ]
     # The levels and the transitions come from the same rows, so read those rows once. Each
     # collect() of the lazy frame reads and parses the file again, and the file can be 150 MB.
-    # combine_line_components() needs the predicted flags and the isotope fields. The reader reads
-    # no other field. gfall08oct17 writes F = 10 as "A" in the hyperfine F fields, so a read of
-    # those fields stops the read of V I, Mn I, Co I and Nb I-II.
+    # combine_line_components() needs the predicted flags and the isotope fields. The reader reads no
+    # other field. gfall08oct17 writes F = 10 as "A" in the hyperfine F fields, so a read of those
+    # fields stops the read of V I, Mn I, Co I and Nb I-II.
     dfgfall = gfall.select(
         [
             *transition_columns,
@@ -1133,29 +1118,22 @@ def read_levels_and_transitions(atomic_number: int, ion_stage: int, flog) -> tup
 def get_level_valence_n(levelname: str, nelectrons: int | None = None) -> int | None:
     """Principal quantum number of the valence electron, read from a Kurucz level label.
 
-    nelectrons is the count of electrons of the ion. With it, the function finds a label that gives
-    electron counts and no n (Co I "d7s2"), and an n that is a count read as n (Ca V "s2p4").
-    iondata.py gives it, because the handler registry marks this parser as one that takes it.
+    With nelectrons, the count of electrons of the ion, the function finds a count read as n (Ca V "s2p4").
 
-    Returns None for a label that it cannot parse. The caller, match_hydrogenic_phixs(), then
-    gives the level no estimate and writes a warning to the log file. A guessed n would give the
-    level a cross section of the wrong size without a trace in the output.
+    Returns None for a label that it cannot parse. A guessed n would give the level a cross section
+    of the wrong size without a trace in the output.
 
     A label can end in a parent term ("6s6p*(3P*)"), an odd-parity mark ("*"), or a prime that
     marks a second series ("d5p'"). All come after the valence orbital, so the parser removes
     them before it reads the orbital.
-
-    Kept separate from the other readers' versions. Each data source names its levels
-    differently, so a shared parser would have to guess the convention of each name.
     """
     n = label_valence_n(levelname)
     if nelectrons is None:
         return n
 
-    # The label of a level often gives no n at all, only the electron counts: Co I "d7s2" is
-    # 3d7 4s2, and Co III "d7" is 3d7. The parser then reads a count as n. If the counts of the
-    # configuration words sum to the electrons outside the noble gas core of the ion, the label
-    # gives no n, and the valence orbital takes its lowest n outside the core.
+    # If the counts of the configuration words sum to the electrons outside the noble gas core of the
+    # ion, the label gives no n, and the valence orbital takes its lowest n outside the core. For
+    # example, Co I "d7s2" is 3d7 4s2.
     label = levelname.split(",", maxsplit=1)[0]
     configurationwords, _ = label_words(label)
     core = max(corecount for corecount in noble_gas_cores if corecount < nelectrons)

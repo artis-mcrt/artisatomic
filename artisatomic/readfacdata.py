@@ -55,10 +55,8 @@ def description_of_ion(atomic_number: int, ion_stage: int) -> str:
 def get_basepath() -> Path:
     """Return the directory that holds the OptimizedFAC lanthanide data.
 
-    The data is not part of this repository. ARTISATOMIC_FAC_PATH overrides the directory that
-    this function searches, as ARTISATOMIC_LISBON_PATH does for the Lisbon files. The default is
-    the Google Drive mount path. That is where the shared drive appears on the machine of the
-    original author.
+    ARTISATOMIC_FAC_PATH overrides the directory that this function searches. The default is the
+    mount path of the shared Google Drive.
     """
     calibstr = "_calibrated" if USE_CALIBRATED else ""
     default = Path.home() / "Google Drive/Shared drives/Atomic Data Group/OptimizedFACdata"
@@ -74,19 +72,14 @@ def parse_fixed_width(
     and its type. The table starts after skip_lines lines that hold text.
 
     The count of skip_lines does not include a blank line. FAC writes one in the header of every
-    file, and another after the last row of a table. A line of spaces counts as blank, because
-    the columns of such a line are all empty.
-
-    See scan_file_lines() for why this repository cuts fixed-width columns this way.
+    file, and another after the last row of a table.
     """
     return (
         scan_file_lines(filename)
-        # keep a line that holds a character other than a space. A blank line gives null here,
-        # which the filter drops
+        # a blank line gives null here, and the filter drops it
         .filter(pl.col("line").str.contains(r"\S"))
         .slice(skip_lines)
         .select(
-            # a blank field, and a line too short to reach the field, both give a null
             null_if_blank(fixed_width_column(start, end - start)).cast(dtype).alias(name)
             for name, start, end, dtype in columns
         )
@@ -129,9 +122,7 @@ def finish_levels(levels: pl.DataFrame) -> pl.DataFrame:
     check_no_nulls(levels, "The FAC levels file")
 
     # remove only a lone occupation of 1 ("6s1" -> "6s"); occupations of 10-14 keep their digits.
-    # The pattern acts after an s, p, d, f or g letter only.
-    # The regex engine of polars supports no lookaround, so this runs in Python. A level table
-    # holds a few thousand rows, so the cost is small
+    # The regex engine of polars supports no lookaround, so this runs in Python.
     lone_occupation_1 = re.compile(r"(?<=[spdfg])1(?![0-9])")
     return levels.select(
         pl.col("Ilev"),
@@ -187,8 +178,6 @@ def GetLines_FAC(filename: Path | str) -> pl.DataFrame:
 
     FAC writes one row with "%6d %2d %6d %2d %13.6E %13.6E %13.6E %13.6E". The fields are the
     upper level, its 2J, the lower level, its 2J, the transition energy, gf, A, and the monopole.
-    The format string gives the character windows below. Every field keeps its own window, so a
-    negative value never reaches the field on its left.
     """
     columns: list[tuple[str, int, int, type[pl.DataType]]] = [
         ("Upper", 0, 6, pl.Int64),
@@ -236,8 +225,6 @@ def extend_ion_list(
 ):
     """Add every ion with an FAC data file to ion_handlers under the "fac" handler."""
     basepath = get_basepath()
-    # not an assert: this reports a missing data directory and must survive python -O. It also
-    # names the environment variable, which a silent failure of the glob would not
     if not basepath.is_dir():
         msg = (
             f"FAC data directory {basepath} not found."
@@ -245,7 +232,6 @@ def extend_ion_list(
         )
         raise FileNotFoundError(msg)
 
-    # GetLevels() opens a compressed form of a file also, so the discovery finds those forms
     facions = set()
     for extension in compression_extensions:
         for path in basepath.glob(f"**/*.lev.asc{extension}"):
@@ -258,12 +244,7 @@ def extend_ion_list(
                 # for example a copy of a file that a sync program makes, "58CeIII_calib (1).lev.asc"
                 print(f"WARNING: the FAC discovery skips {path}, because its name gives no ion")
 
-    # add_handlers_if_not_set() keeps the list sorted by atomic number, matching the other readers
-    return add_handlers_if_not_set(
-        ion_handlers,
-        sorted(facions),
-        "fac",
-    )
+    return add_handlers_if_not_set(ion_handlers, sorted(facions), "fac")
 
 
 def read_levels_data(dflevels):
@@ -272,8 +253,7 @@ def read_levels_data(dflevels):
     Also returns the map from the file's Ilev to the zero-based level id, which read_lines_data()
     needs because the sort by energy reorders the levels.
     """
-    # sort by energy, so the level order is now the frame's order alone. The sort is stable, so
-    # levels of one energy keep the file's order. Their ids then do not depend on the sort algorithm
+    # the sort is stable, so levels of one energy keep the order of the file
     dflevels = dflevels.sort("energypercm", maintain_order=True)
 
     energy_levels = [
@@ -294,11 +274,7 @@ def read_levels_data(dflevels):
 def read_lines_data(dflines, ilev_enlevelindex_map) -> pl.DataFrame:
     """Convert FAC lines to transitions referencing zero-based level ids.
 
-    A line that names an Ilev that the level file does not have is an error. The two files then
-    disagree about the numbering, and a skip would empty the ion without a message. The reader
-    orders the two levels with the lower id first.
-
-    The caller removes the lines that name a level above the ionisation energy first.
+    A line that names an Ilev that the level file does not have stops the run. The lower id comes first.
     """
     return resolve_transition_levelid_columns(
         dflines, "Lower", "Upper", ilev_enlevelindex_map, "the FAC transitions file"
@@ -334,11 +310,7 @@ def read_levels_and_transitions(atomic_number, ion_stage, flog):
 
     ionization_energy_in_ev = nist_ionization_energy_ev(atomic_number, ion_stage, flog)
 
-    # GetLevels() and GetLines() open the plain file or a compressed form of it. When no form
-    # exists, they stop the run with the names of the forms.
     dfalllevels = GetLevels(filename=levels_file)
-    # drop the levels above the ionisation energy, but keep their Ilev values. With them, the
-    # filter below knows whether a transition names a dropped level or an unknown level
     dflevels, ilevs_above_ionization = split_levels_above_ionization(
         dfalllevels, "energypercm", "Ilev", ionization_energy_in_ev, atomic_number, ion_stage, flog
     )
@@ -349,7 +321,6 @@ def read_levels_and_transitions(atomic_number, ion_stage, flog):
 
     dfalllines = GetLines(filename=lines_file)
 
-    # a line that names a dropped level goes with it, because that level has no level id
     dflines = drop_transitions_of_levels(
         dfalllines, "Lower", "Upper", ilevs_above_ionization, "The FAC transitions file", flog
     )
@@ -362,14 +333,7 @@ def read_levels_and_transitions(atomic_number, ion_stage, flog):
 
 
 def get_level_valence_n(levelname: str) -> int | None:
-    """Principal quantum number of the valence electron, read from an FAC level name.
-
-    Returns None for a name that it cannot parse. The caller, match_hydrogenic_phixs(), then
-    gives the level no estimate and writes a warning to the log file.
-
-    Kept separate from the other readers' versions. Each data source names its levels
-    differently, so a shared parser would have to guess the convention of each name.
-    """
+    """Principal quantum number of the valence electron in an FAC level name, or None if the name gives no n."""
     # level names are "<configuration> Ilev=<index>", and the configuration itself contains
     # spaces. Drop the index suffix first, then take the last orbital
     part = levelname.split(" Ilev=", maxsplit=1)[0].rsplit(" ", maxsplit=1)[-1]

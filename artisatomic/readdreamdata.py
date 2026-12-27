@@ -21,7 +21,6 @@ dreamhdf5path = dreamfolder / "DREAM_atomic_data_20241106-1325.h5"
 # artisatomic/hdf5_to_parquet.py writes this file from the HDF5 file
 dreamdatapath = dreamhdf5path.with_suffix("") / "atomic_data.parquet"
 
-# the "source:" line of the comment blocks in the output files (see Handler.description in iondata.py)
 description = (
     "the DREAM database (Database on Rare Earths At Mons university) of Z >= 57. Quinet, P., Palmeri, P. (2020),"
     " Atoms, 8, 18, doi:10.3390/atoms8020018"
@@ -38,20 +37,14 @@ def read_dreamdata() -> pl.DataFrame:
     )
 
 
-def extend_ion_list(
-    ion_handlers,
-):
+def extend_ion_list(ion_handlers):
     """Add every ion in the DREAM line list to ion_handlers under the "dream" handler."""
     dreamions = [
         (atomic_number, charge + 1)
         for atomic_number, charge in read_dreamdata().select("Z", "C").unique(maintain_order=True).iter_rows()
     ]
 
-    return add_handlers_if_not_set(
-        ion_handlers,
-        dreamions,
-        "dream",
-    )
+    return add_handlers_if_not_set(ion_handlers, dreamions, "dream")
 
 
 def energytuple(energy, leveltype, g) -> EnergyLevel:
@@ -96,8 +89,7 @@ def level_frame(dflines: pl.DataFrame) -> pl.DataFrame:
 
     Each line carries both of its levels inline, so the levels are the distinct lower and upper
     levels over all lines, sorted by energy. The frame holds the key columns of each level, with
-    the values of the line list, and its zero-based level id. read_levels_and_transitions() joins
-    the lines to the frame on the key columns, so the join needs no Python loop over the lines.
+    the values of the line list, and its zero-based level id.
     """
     check_level_keys(dflines)
     keys = pl.concat(
@@ -161,7 +153,7 @@ def read_levels_and_transitions(atomic_number, ion_stage, flog):
     dflevels = level_frame(dfiondata)
     energy_levels = read_levels_data(dflevels)
 
-    # a join on the key columns, not a Python loop over the lines: an ion has 10^5 lines
+    # a join on the key columns, and not a Python loop over the lines: an ion has 10^5 lines
     for prefix in ("Lower", "Upper"):
         dfiondata = dfiondata.join(
             dflevels.select(

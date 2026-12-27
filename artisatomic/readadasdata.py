@@ -13,7 +13,6 @@ import numpy.typing as npt
 import polars as pl
 
 # the "cmfgen_qubphixs" handler takes the CMFGEN phot files for an ion with no QUB cross sections.
-# readhillierdata imports nothing from this module, so the import is not circular.
 from artisatomic import readhillierdata
 from artisatomic.base import add_handlers_if_not_set
 from artisatomic.base import check_no_nulls
@@ -119,7 +118,6 @@ def rename_old_adas_directory() -> None:
 # not resolved below the data folder: a link there must not put its target into a comment line
 tyndall_co3_path = adaspath / ("co_tyndall_test_sample" if TESTMODE else "co_tyndall")
 
-# the "source:" line of the comment blocks in the output files (see Handler.description in iondata.py)
 description = (
     "files in the ADAS adf04 format, in the folder atomic-data-adas of the artisatomic repository (see its README.txt)"
 )
@@ -151,7 +149,6 @@ ion_origins: dict[tuple[int, int | None], str] = {
 }
 qub_cobalt_phixs_description = "the Co cross sections of Queen's University Belfast (private communication)"
 
-# the name of a data file, e.g. 26_2.adf04 or 26_2.adf04.zst
 adas_filename_pattern = ion_filename_pattern(".adf04")
 
 
@@ -176,20 +173,12 @@ class ADASEnergyLevel(t.NamedTuple):
 ions_not_offered = frozenset({(20, 3)})
 
 
-def extend_ion_list(
-    ion_handlers,
-):
+def extend_ion_list(ion_handlers):
     """Add every ion with an ADAS adf04 file to ion_handlers under the "adas" handler."""
-    # the files ship compressed or plain, so match every form of the name that a reader accepts
     adasfiles = [f for ext in compression_extensions for f in adaspath.glob(f"*_*.adf04{ext}")]
-    # each name holds the atomic number and the ion stage, e.g. 26_2.adf04
     adasions = [ion for ion in ions_from_filenames(adasfiles, adas_filename_pattern) if ion not in ions_not_offered]
 
-    return add_handlers_if_not_set(
-        ion_handlers,
-        adasions,
-        "adas",
-    )
+    return add_handlers_if_not_set(ion_handlers, adasions, "adas")
 
 
 adf04_section_end = "-1"
@@ -473,7 +462,8 @@ def _standardise_config(config: str, *, eissner_order: str | None) -> str:
     if eissner_order is not None and is_eissner_config(config, eissner_order):
         return convert_eissner_to_standard(config, eissner_order)
 
-    # Each term in parentheses stays in upper case, e.g. "3D6(5D)4DA" becomes "3d6(5D)4d10".
+    # Each term in parentheses stays in upper case, e.g. "3D6(5D)4DA" becomes "3d6(5D)4d10". The
+    # column of the configuration has 18 characters, so a term can have no closing parenthesis.
     return "".join(
         part if is_term else expand_standard_config(part.lower()) for part, is_term in _split_at_terms(config)
     )
@@ -1258,20 +1248,11 @@ def _read_qub_phixs(fill_arrays, atomic_number, ion_stage, levelcount: int, args
 
 
 def get_level_valence_n(levelname: str) -> int | None:
-    """Principal quantum number of the valence electron, read from an ADAS level name.
-
-    Returns None for a name that it cannot parse. The caller, match_hydrogenic_phixs(), then
-    gives the level no estimate and writes a warning to the log file.
-
-    Kept separate from the other readers' versions. Each data source names its levels
-    differently, so a shared parser would have to guess the convention of each name.
-    """
+    """Principal quantum number of the valence electron in an ADAS level name, or None if the name gives no n."""
     namesplit = levelname.split("_")
-    # lower(): adf04 writes some orbitals in upper case ('3S2 3P6 3D5 4P1'), and the orbital
-    # tests below compare against the lower-case orbital letters only
+    # adf04 writes some orbitals in upper case ('3S2 3P6 3D5 4P1')
     part = namesplit[0].strip().lower()
-    # `part` is empty for a name that starts with '_'. The removal of a parent term at the end of
-    # the name below can empty it too. So test it again before every part[-1], which prevents an IndexError.
+    # part is empty for a name that starts with '_'
     if len(namesplit) < 2 or not part:
         return None
 
@@ -1298,10 +1279,9 @@ def get_level_valence_n(levelname: str) -> int | None:
     if nmatch is None:
         return None
 
-    # a lower-case orbital letter before the number means that the number is an electron count
-    # of the previous orbital, then n. For example, the '24' in '3d24s' is two electrons and
-    # n=4. The same rule as readkuruczdata applies, and it also reads '5s111s1' (5s1 11s1) as
-    # n = 11. A space in front of the run separates two shells, so the run holds n alone
+    # A lower-case orbital letter before the digits means that they hold the electron count of the
+    # previous orbital, then n: the '24' of '3d24s' is two electrons and n = 4. After a space they
+    # hold n alone.
     return (
         split_count_and_n(nmatch[1], nmatch[2], valenceorbital)
         if nmatch[1] and nmatch[1] in lchars_lower

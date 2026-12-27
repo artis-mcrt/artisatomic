@@ -1,7 +1,6 @@
 artis_files*
 *.pdf
 __pycache__
-.eggs
 *.pyc
 .cache
 Icon?
@@ -9,14 +8,11 @@ Icon?
 *.tmp
 *.egg-info
 .pytest_cache
-output.txt
 
 *.nosync
 
 .DS_Store
 .idea
-.tags*
-testoutput
 # written by the checksum verification runs in tests/*/
 tests/*/output/
 # an ion handlers file in the root, which controls each run there with no -ionhandlersfile, and its sync copies

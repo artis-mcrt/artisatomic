@@ -29,7 +29,6 @@ if TESTMODE:
 levels_archive = "outglv_Ln_V--VII.zip"
 transitions_archive = "outggf_Ln_V--VII.zip"
 
-# the "source:" line of the comment blocks in the output files (see Handler.description in iondata.py)
 description = (
     "the University of Mons data set of the lanthanides V-VII. Carvajal Gallego, H., Deprince, J., Maison, L.,"
     " Palmeri, P., Quinet, P. (2024), A&A, 685, A91, doi:10.1051/0004-6361/202347723. Data set:"
@@ -78,9 +77,7 @@ def read_csv_columns(archivename: str, membername: str, columncount: int) -> lis
     return [dfcolumns[name].to_numpy() for name in columnnames]
 
 
-def extend_ion_list(
-    ion_handlers,
-):
+def extend_ion_list(ion_handlers):
     """Add every ion with a MONS level file to ion_handlers.
 
     The archive holds La-Lu (Z=57-71) in the ion stages V-VII. The list comes from the archive
@@ -107,8 +104,8 @@ def get_nearest_level_indices(sorted_energies: np.ndarray, energies: np.ndarray)
     """Find the closest and the second closest level for each energy.
 
     The transition file gives the lower level energy and the wavelength, so the reader finds both
-    levels of a transition by their energy. The search is binary, so the full data set (up to 45
-    million transitions per ion) needs no distance matrix. A tie goes to the lower index.
+    levels of a transition by their energy. A tie goes to the lower index. The search is binary, so the
+    full data set (up to 45 million transitions per ion) needs no distance matrix.
     """
     if len(sorted_energies) < 2:
         return np.zeros(len(energies), dtype=np.int64), np.zeros(len(energies), dtype=np.int64)
@@ -174,11 +171,9 @@ def read_levels_and_transitions(atomic_number: int, ion_stage: int, flog):
 
     The level file gives the energy (in 1000 cm^-1) and J of each level, in no particular order.
     The transition file gives the wavelength, the lower level energy and the weighted oscillator
-    strength of each E1 transition. The reader finds the levels of a transition by their tagged
-    energy (see tagged_level_energies()). The upper level energy is the lower level energy plus the
-    photon energy. Each level name is
-    the energy plus the zero-based level id, so two levels with one energy keep separate names.
-    NIST supplies the ionisation energy.
+    strength of each E1 transition. The upper level energy is the lower level energy plus the photon
+    energy. Each level name is the energy plus the zero-based level id, so two levels with one energy
+    keep separate names. NIST supplies the ionisation energy.
     """
     # the path of the archive, then the name of its member
     levelspath = path_in_data_folder(datafilepath / levels_archive, monsfolder)
@@ -194,7 +189,6 @@ def read_levels_and_transitions(atomic_number: int, ion_stage: int, flog):
 
     dflevels = pl.DataFrame(
         {
-            # the id makes the name unique: two levels with one energy would otherwise share a name
             "levelname": [f"{energy},id={levelid}" for levelid, energy in enumerate(energiesabovegsinpercm)],
             "energyabovegsinpercm": energiesabovegsinpercm,
             "g": g_arr,
@@ -250,8 +244,7 @@ def read_levels_and_transitions(atomic_number: int, ion_stage: int, flog):
         )
         raise ValueError(msg)
 
-    # A match without a tag is a guess where a second level is inside the match tolerance. The reader
-    # keeps the closest level, and the count says how much of the ion depends on that choice.
+    # a match without a tag is a guess where a second level is inside the match tolerance
     ambiguouscount = int(
         (
             np.abs(energy_levels_lower_percm[lower_untagged] - energiesabovegsinpercm[lowerlevels_second])

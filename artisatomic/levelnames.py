@@ -21,7 +21,8 @@ def subshell_capacity(l: int) -> int:
 # CMFGEN names a level that merges the high-l orbitals of one n with one of these letters, whatever
 # the n. '3s2_18w_2W' has g = 648 = 2 x 18^2, the whole n = 18 shell, and '3s2_7z_2Z' merges the
 # l >= 6 orbitals. No CMFGEN file names a single orbital of l = 17 (w) or l = 20 (z). Such a
-# level spans both parities, so it has none.
+# level spans both parities, so it has none. The test l >= n does not find each of these names: in
+# '18w', l = 17 is below n = 18.
 merged_orbital_letters = frozenset("wz")
 
 
@@ -202,15 +203,10 @@ def _iter_occupied_orbitals(
 ) -> Iterator[tuple[int, int, bool]]:
     """Walk the occupied orbitals of a configuration and yield (l, number of electrons, merged).
 
-    Parent terms in parentheses are not occupied orbitals, and the walk skips them. An orbital
-    must satisfy l <= n - 1. CMFGEN's merged high-l levels ('2s2_13w_2W', '2s2_2p3(4So)5z_5Z')
-    fail this test, because the letter is a merge marker that spans several l and not one
-    orbital. A w or a z is such a marker at any n. '3s2_18w_2W' merges the whole n = 18 shell, and
-    l = 17 < 18 would pass the test. The walk yields those with merged=True, so callers can tell
-    the two cases apart.
+    The walk skips the parent terms in parentheses. It yields a merge marker with merged=True: a w or
+    a z (see merged_orbital_letters), or a letter with l >= n.
 
-    One token can hold more than one orbital, because _split_orbitals() keeps a
-    digit-letter-letter run together. '4sp(3P)_7Po' gives '4sp', which is 4s and 4p with one
+    One token can hold more than one orbital: '4sp(3P)_7Po' gives '4sp', which is 4s and 4p with one
     shared principal quantum number. The walk therefore takes each letter in turn, with the
     digits that follow it as its occupation and 1 where it has none.
     """
@@ -227,12 +223,9 @@ def _iter_occupied_orbitals(
         pos = nend
         foundorbital = False
         while pos < len(orbitalstr):
-            # Only a name with a term gets a case-sensitive read. CMFGEN writes orbitals in lower
-            # case and keeps upper case for terms. An upper-case letter there is a term symbol or
-            # a parent term, not an orbital. To read '8SNG' (He I's merged singlets) as an 8s
-            # orbital would be wrong, as would the mangled '3H' of '3d4(3H)s44p_x3Io' as a merge
-            # marker. A bare configuration has no term to confuse it with, and adf04 writes its
-            # orbitals in upper case ('3S2 3P6 3D5 4P1'). There the letter is unambiguous.
+            # A name with a term has its orbitals in lower case, so an upper-case letter is a term, as
+            # in '8SNG' and in the '3H' of '3d4(3H)s44p_x3Io'. adf04 files give a configuration with
+            # no term, in upper case.
             orbitalchar = orbitalstr[pos] if hasterm else orbitalstr[pos].lower()
             if orbitalchar not in lchars_lower:
                 pos += 1

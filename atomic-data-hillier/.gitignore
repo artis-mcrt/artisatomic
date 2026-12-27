@@ -1,6 +1,2 @@
 atomic*/
-!atomic_diff
-*.tar.gz
 *.tar.xz
-!*.md5
-*.conversion_failed.txt

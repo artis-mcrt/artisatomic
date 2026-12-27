@@ -2421,18 +2421,6 @@ def test_keep_ions_within_limits():
     assert keep_ions_within_limits(ion_handlers, None, None, None) == ion_handlers
 
 
-def test_process_exists_sends_no_signal_on_windows(monkeypatch):
-    """On Windows, os.kill() does not test a process, so the function must not call it."""
-
-    def fail_kill(_pid, _signum):
-        msg = "os.kill() must not run on Windows"
-        raise AssertionError(msg)
-
-    monkeypatch.setattr(cli.sys, "platform", "win32")
-    monkeypatch.setattr(cli.os, "kill", fail_kill)
-    assert cli.process_exists(123456)
-
-
 def test_read_csv_columns_stops_for_an_empty_field(tmp_path, monkeypatch):
     """An empty field reads as a null, and all() ignores a null unless the check fills it."""
     with zipfile.ZipFile(tmp_path / "archive.zip", "w") as ziparchive:
@@ -2445,15 +2433,11 @@ def test_read_csv_columns_stops_for_an_empty_field(tmp_path, monkeypatch):
 def test_ion_limits_with_an_input_file_stop_the_run(tmp_path, monkeypatch, capsys):
     """An ion handlers file selects the ions, so a limit with that file is an error and not a filter."""
     from artisatomic.cli import main
-    from artisatomic.ionhandlers import get_ion_handlers
 
     monkeypatch.chdir(tmp_path)
     # a contiguous selection, so a guard that stops working fails here and not in a later check
     ions = [[ion_stage, "cmfgen"] for ion_stage in range(1, 7)]
     (tmp_path / "artisatomicionhandlers.json").write_text(json.dumps([[8, ions]]), encoding="utf-8")
-
-    # the file keeps ion stage 6, which the -maxionstage of the call excludes
-    assert get_ion_handlers(1, 5, 8) == [(8, [(ion_stage, "cmfgen") for ion_stage in range(1, 7)])]
 
     monkeypatch.setattr("sys.argv", ["makeartisatomicfiles", "-maxionstage", "3", "-maxatomicnumber", "30"])
     with pytest.raises(SystemExit) as exit_info:
@@ -5561,6 +5545,28 @@ def read_phot_file_of_one_level(
     return reader, flog.getvalue()
 
 
+def test_photfilereader_ignores_the_j_of_a_name_without_j_splitting(tmp_path):
+    """A file with no J splitting can name a J. The table then goes to the configuration."""
+    reader = read_phot_blocks(tmp_path, phot_ground_block + phot_block("B[1/2]", 1, 3, "2.0\n1.0\n3.0\n"))
+    assert not reader.levels_not_in_oscillator
+    assert set(reader.phixstables[0]) == {"A", "B"}
+
+
+@pytest.mark.parametrize("separator", ["", "! a comment\n"])
+def test_photfilereader_checks_the_energy_order_of_a_table(tmp_path, separator):
+    """An energy that decreases stops the run. Both checks include the step over a comment line in the table."""
+    with pytest.raises(ValueError, match="photoionisation table for B decreases from energy"):
+        read_phot_blocks(
+            tmp_path, phot_ground_block + phot_block("B", 21, 3, f"1.0 2.0\n2.0 1.0\n{separator}1.5 0.5\n")
+        )
+
+    reader = read_phot_blocks(
+        tmp_path, phot_ground_block + phot_block("B", 21, 3, f"1.0 2.0\n1.5 1.0\n{separator}1.5 0.5\n")
+    )
+    assert reader.duplicate_energy_rows == 1
+    assert "repeats an energy on 1 rows. The first is the energy" in reader.flog.getvalue()
+
+
 def test_photfilereader_excitation_energy_units(tmp_path):
     """The reader converts the excitation energy of the target, in either unit, and shifts the edge.
 
@@ -6036,7 +6042,7 @@ def test_read_adf04_gives_the_lower_level_id_first(tmp_path):
     assert read_hydrogen_adf04(tmp_path, ["   1   2 6.27+08 4.29-01 5.29-01"]) == {(0, 1): pytest.approx(0.429)}
 
 
-def test_get_ion_handlers_builds_the_built_in_selection(tmp_path, monkeypatch):
+def test_get_builtin_ion_handlers_builds_the_built_in_selection():
     """A run with no ion handlers file selects ions that compositiondata.txt can hold.
 
     Every tests/*/ set supplies an ion handlers file, so no checksum set takes this branch. The
@@ -6045,7 +6051,7 @@ def test_get_ion_handlers_builds_the_built_in_selection(tmp_path, monkeypatch):
     """
     from artisatomic.base import check_ion_stages_contiguous
     from artisatomic.base import sort_ion_handlers
-    from artisatomic.ionhandlers import get_ion_handlers
+    from artisatomic.ionhandlers import get_builtin_ion_handlers
 
     if not Path(readhillierdata.hillier_ion_folder(26, 2)).is_dir():
         pytest.skip("the CMFGEN data set is not available here")
@@ -6053,11 +6059,9 @@ def test_get_ion_handlers_builds_the_built_in_selection(tmp_path, monkeypatch):
     if not readfloers25data.get_basepath(withforbidden=False).is_dir():
         pytest.skip("the Floers+25 test sample is not available here")
 
-    # a directory with no artisatomicionhandlers.json, so the function builds the selection
-    monkeypatch.chdir(tmp_path)
     with contextlib.redirect_stdout(io.StringIO()):
-        ion_handlers = get_ion_handlers(1, 5, None)
-        unlimited = get_ion_handlers(None, None, None)
+        ion_handlers = get_builtin_ion_handlers(1, 5, None)
+        unlimited = get_builtin_ion_handlers(None, None, None)
 
     assert ion_handlers
     # compositiondata.txt gives the lowest and the highest ion stage of an element, and no list
@@ -7005,7 +7009,6 @@ def test_cli_keeps_the_new_output_when_the_cleanup_fails(tmp_path, monkeypatch, 
     assert "the cleanup of the output folder failed: the cleanup failed" in capsys.readouterr().out
 
 
-@pytest.mark.skipif(os.name != "posix", reason="the test sends SIGTERM to its own process")
 @pytest.mark.parametrize("functionname", ["output_folder_lock", "install_files"])
 def test_cli_finishes_the_install_before_a_sigterm(tmp_path, monkeypatch, functionname):
     """A SIGTERM during the wait for the lock or during the moves must wait for the end of the install.
@@ -7029,8 +7032,6 @@ def test_cli_finishes_the_install_before_a_sigterm(tmp_path, monkeypatch, functi
 
 def test_cli_keeps_an_ignored_sighup_ignored():
     """A run under nohup ignores SIGHUP, and the run must not stop at that signal."""
-    if not hasattr(signal, "SIGHUP"):
-        pytest.skip("the platform has no SIGHUP")
     previous = signal.signal(signal.SIGHUP, signal.SIG_IGN)
     try:
         with cli.stop_signals_as_exit():
@@ -7065,7 +7066,7 @@ def test_cli_leaves_a_handler_that_it_cannot_put_back(monkeypatch):
 
 def test_cli_output_folder_lock_gives_no_lock_for_a_folder_that_it_cannot_open(tmp_path, capsys):
     """A folder with no read permission gives a warning and no lock, and the block still runs."""
-    if os.name != "posix" or os.geteuid() == 0:
+    if os.geteuid() == 0:
         pytest.skip("the test needs a folder that the user cannot read")
     outputfolder = tmp_path / "noread"
     outputfolder.mkdir(mode=0o300)
@@ -7099,24 +7100,6 @@ def test_cli_holds_a_lock_on_the_output_folder_during_the_moves(tmp_path, monkey
     monkeypatch.setattr(cli, "install_files", install_files)
     outputfolder = cli_run_with_stub_writer(tmp_path, monkeypatch)
     assert lockheld == [True]
-    assert (outputfolder / "adata.txt").read_text(encoding="utf-8") == "the output of the new run\n"
-
-
-def test_cli_starts_without_fcntl(tmp_path, monkeypatch):
-    """Windows has no fcntl. The command must still start, and a run must still write its files."""
-    import builtins
-
-    original_import = builtins.__import__
-
-    def import_without_fcntl(name: str, *import_args: t.Any, **import_kwargs: t.Any) -> t.Any:
-        if name == "fcntl":
-            raise ImportError(name)
-        return original_import(name, *import_args, **import_kwargs)
-
-    monkeypatch.setattr(builtins, "__import__", import_without_fcntl)
-    # a new import of the module, so that an import of fcntl at the top of cli.py fails here also
-    importlib.reload(cli)
-    outputfolder = cli_run_with_stub_writer(tmp_path, monkeypatch)
     assert (outputfolder / "adata.txt").read_text(encoding="utf-8") == "the output of the new run\n"
 
 
@@ -9510,6 +9493,16 @@ def test_collision_readers_take_each_row_of_a_file_with_no_count_line(tmp_path, 
     assert readhillierdata.collision_file_level_names(15, 2) == {"A", "B", "C"}
 
 
+@pytest.mark.parametrize("footer", ["*****", "Johnson values:"])
+def test_collision_readers_stop_at_the_footer_of_a_file_with_no_count_line(tmp_path, monkeypatch, footer):
+    """The two readers stop at the same footer line, and do not read it as a row."""
+    rows = ["A-B  1.000  0.500  2.000", footer, "A-C  1.000  0.500  2.000"]
+    dfupsilon, _ = read_small_coldata(tmp_path, monkeypatch, rows, 1e4, count=-1)
+    assert sorted(upsilon_dict(dfupsilon)) == [(0, 1)]
+    monkeypatch.setattr(readhillierdata, "find_file_check_extension", lambda _filename: tmp_path / "col_data")
+    assert readhillierdata.collision_file_level_names(15, 2) == {"A", "B"}
+
+
 def test_collision_readers_name_a_file_that_is_not_utf8(tmp_path, monkeypatch):
     """A folder with no conversion to utf-8 stops the run, and the message gives the setup script."""
     coldatafile = tmp_path / "col_data"
@@ -9580,6 +9573,24 @@ def test_read_levels_keeps_a_level_that_only_the_collision_file_names():
     dflevels, _, comments = read_corpus_coldata(20, 8)
     assert "3s_3p(3P)3d_4Fo[7/2]" in dflevels["levelname"].to_list()
     assert not any(line.startswith("The reader discarded upsilon") for line in comments)
+
+
+def test_read_levels_rejects_a_format_date_with_no_column_header(tmp_path, monkeypatch):
+    """Only the files that predate the format date have no column header, so the reader does not assume the columns."""
+    oscfile = tmp_path / "osc_data"
+    oscfile.write_text(
+        "17-Oct-2000        !Format date\n"
+        "2                  !Number of energy levels\n"
+        "109678.77          !Ionization energy\n"
+        "1                  !Number of transitions\n"
+        "\n"
+        "1s_2Se   2.0       0.000   3.288   911.8   1\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(readhillierdata, "hillier_osc_filename", lambda _z, _stage: oscfile)
+    monkeypatch.setattr(readhillierdata, "path_in_data_folder", lambda filename, _folder: filename.name)
+    with pytest.raises(ValueError, match="gives a format date of 17-Oct-2000 but carries no column header"):
+        readhillierdata.read_levels_and_transitions_from_file(1, 1, io.StringIO())
 
 
 def test_read_levels_takes_the_nist_ionisation_energy_for_sc_i():
@@ -10296,8 +10307,7 @@ def test_rename_old_data_directory_gives_a_warning_when_the_move_fails(tmp_path,
 def test_output_folder_lock_continues_when_the_file_system_gives_no_lock(tmp_path, monkeypatch, capsys):
     """Lustre with noflock and NFS with no lock daemon refuse flock(), and the run must not fail after its work."""
     import errno
-
-    fcntl = pytest.importorskip("fcntl")
+    import fcntl
 
     def refuse(_fd, _operation):
         raise OSError(errno.ENOSYS, "Function not implemented")

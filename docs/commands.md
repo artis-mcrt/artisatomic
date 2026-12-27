@@ -60,10 +60,8 @@ is a letter, a digit, a period, a hyphen or an underscore. The command skips a n
 character there, for example a space or a bracket, and gives a warning. If two names remain for one
 ion, the command uses the first name in sorted order and gives a warning.
 
-An ion with no Nahar file and an atomic number of 30 or less takes its rates from the CHIANTI
-database. The CHIANTI database is a different download. The environment variable `XUVTOP` gives the
-folder of the database to the command and to ChiantiPy. For each ion in recombrates.txt, the
-command prints the source in the terminal. It also prints the count of the ions from each source.
+The CHIANTI database is a different download from the Nahar files. At its end, the command prints the
+count of the ions from each source.
 
 CHIANTI has a file of total recombination rates (`.trparams`) for some ions. The name of the file
 is the ion before the recombination. For example, `fe_3.trparams` holds the rates of the
@@ -107,9 +105,7 @@ of a unified calculation of the radiative and the dielectronic recombination:
 
 ## makeartischargetransferfile
 
-`makeartischargetransferfile` writes chargetransfer.txt. The default output folder is
-`artis_files/data` in the repository, and not in the working directory. Git tracks the source files
-in `atomic-data-chargetransfer`, so the command needs no download.
+`makeartischargetransferfile` writes chargetransfer.txt. The default output folder is not in the working directory.
 
 ```{program-output} makeartischargetransferfile --help
 ```
@@ -117,11 +113,8 @@ in `atomic-data-chargetransfer`, so the command needs no download.
 ## makeartisgammaspecfiles
 
 `makeartisgammaspecfiles` downloads the NuDat3 decay tables and writes a gamma spectrum for each nuclide that has gamma lines.
-The command needs a network connection. It reads the nuclides from `betaminusdecays.txt` and
-`alphadecays.txt`, and it adds scandium-44, which neither file holds. It writes no file for the other nuclides
-with hard-coded decay data in ARTIS, for example nickel-56 and cobalt-56. The default folder
-of the two files is the data folder of artistools. Those files can be older than the files of ARTIS.
-Give the `data` folder of an ARTIS checkout with `-decaydatafolder` to use the nuclides of ARTIS.
+The command needs a network connection. It writes no file for the nuclides with hard-coded decay data in ARTIS
+other than scandium-44, for example nickel-56 and cobalt-56.
 The command writes each file `gamma_<nuclide>.txt` into `artis_files/data` in the repository, and no
 option changes that folder.
 

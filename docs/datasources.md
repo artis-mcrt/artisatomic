@@ -1,6 +1,6 @@
 # Data sources
 
-A handler reads the data of one ion from one data source. The repository holds a data folder for each data source, except FAC and Lisbon. Two more data folders have no handler: `atomic-data-chargetransfer` holds the source files of `makeartischargetransferfile`. `atomic-data-storey` holds Co II collision strengths for a comparison, and no code reads them. Each data folder holds a README file. Some data folders also hold a download script. Most data folders do not hold the data itself.
+A handler reads the data of one ion from one data source. The repository holds a data folder for each data source, except FAC and Lisbon. One more data folder has no handler: `atomic-data-chargetransfer` holds the source files of `makeartischargetransferfile`. Each data folder holds a README file. Some data folders also hold a download script. Most data folders do not hold the data itself.
 
 `makeartisatomicfiles --listhandlers` prints each handler with its data source, and with the reference where the repository holds one.
 
@@ -35,7 +35,7 @@ Run each command in the data folder of the handler, unless the step names a diff
 |---|---|---|
 | `adas` | Git tracks the Ca III file and the Sr I file. Git also tracks a Co sample in the folder `co_tyndall_test_sample`. The reader uses that sample only in the test mode. The repository does not hold the full Co data set (the folder `co_tyndall`) or the Fe files. ARTIS members get them from the shared drive of the collaboration. | |
 | `boyle` | The repository does not hold the data set, and no public link to it is known. `README.txt` of the folder gives the paper of its authors. Save the data set as `aoife.hdf5`. Then run `uv run --python 3.14 artisatomic/hdf5_to_parquet.py atomic-data-helium-boyle/aoife.hdf5` in the repository root. | |
-| `cmfgen` | `. ./setup_cmfgen_data.sh` | 363 MiB download, 2.6 GiB after the extraction |
+| `cmfgen` | `./setup_cmfgen_data.sh` | 363 MiB download, 2.6 GiB after the extraction |
 | `cmfgen_qubphixs` | Do the step of `cmfgen`. Then get the full Co data set of `atomic-data-adas`, as the row of `adas` says. | |
 | `dream` | Make the HDF5 file as `README.md` of the folder says. Then run `uv run --python 3.14 artisatomic/hdf5_to_parquet.py` on that file in the repository root. | |
 | `fac` | Set `ARTISATOMIC_FAC_PATH` to the folder that holds the folder `OptimizedFAC_lanthanides_calibrated`. U II and U III also need the folder `Paper_Nd_U` beside the folder that `ARTISATOMIC_FAC_PATH` names. The repository does not hold the data. | |
@@ -45,11 +45,9 @@ Run each command in the data folder of the handler, unless the step names a diff
 | `kurucz` | Download the zztar files with the `curl` and `tar` commands in `README.txt` of the folder. The built-in ion selection also needs Sr III and Zr III. Download `gf3802.lines` and `gf4002.lines` into `extendedatoms`, as `README.txt` says. | 84 MiB download, and 26 MiB for the two files of `extendedatoms` |
 | `lisbon` | Put the two files of each ion into `atomic-data-lisbon`. For Nd II, the paths in that folder are `Nd/NdII/NdII_Levels.csv` and `Nd/NdII/NdII_Transitions.csv`. As an alternative, set `ARTISATOMIC_LISBON_PATH` to a different folder with the same layout. The repository does not hold the data. | |
 | `mons` | `./setup_mons_data.sh` | 20.2 GiB download |
-| `tanakajplt` | `. ./setup_jplt_data.sh` | 1.4 GiB download, 0.7 GiB after the extraction |
+| `tanakajplt` | `./setup_jplt_data.sh` | 1.4 GiB download, 0.7 GiB after the extraction |
 
-Each download script starts with `#!/usr/bin/env zsh`. On a computer with no zsh, run `setup_floers25_data.sh`, `setup_mons_data.sh` and `setup_chargetransfer_data.sh` with bash. For example: `bash setup_floers25_data.sh`. A command that starts with `. ` runs in the current shell, so it needs no zsh.
-
-Each download script calls these tools. Install them before you run the script.
+Each download script runs in bash and calls these tools. Install them before you run the script.
 
 | script | tools |
 |---|---|

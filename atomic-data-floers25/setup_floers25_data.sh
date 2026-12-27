@@ -1,4 +1,4 @@
-#!/usr/bin/env zsh
+#!/usr/bin/env bash
 
 # Download the public Floers+25 data (Zenodo record 19335084) into OutputFiles, and compress each
 # table with zstd. The floers25calib handler reads the calibrated files, and floers25uncalib reads
