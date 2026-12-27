@@ -524,6 +524,7 @@ def read_levels_and_transitions_from_file(
     linesread = 0
     expected_energy_levels = -1
     expected_transitions = -1
+    format_date: str | None = None
     row_format_energy_level = None
     # threads=0 decompresses in this process. The default starts a process that writes into a
     # pipe. That process reports a broken pipe when the reader stops at the end of the level table.
@@ -559,12 +560,18 @@ def read_levels_and_transitions_from_file(
                 # column of the level table has four significant figures only.
                 hillier_ionization_energy_ev = fortran_float(row[0]) * hc_in_ev_cm
                 log_and_print(flog, f"The file header gives an ionisation energy of {row[0]} cm^-1.")
+            elif len(row) == 3 and row[1:] == ["!Format", "date"]:
+                format_date = row[0]
 
             if expected_energy_levels >= 0 and not row:
                 break
             prev_line = line.strip()
 
         if not row_format_energy_level:
+            # the files that predate the header also predate the format date line
+            if format_date is not None:
+                msg = f"{filename} gives a format date of {format_date} but has no column header"
+                raise ValueError(msg)
             row_format_energy_level = hillier_rowformat_noheader
             print("The file has no column header. The reader assumes these columns:")
             print(f"  {row_format_energy_level}")
@@ -1508,11 +1515,22 @@ class PhotFileReader:
                     " Ry.",
                 )
         energyryd = x * self.thresholdenergyryd
-        steps = np.diff(energyryd)
+        # the order test includes the last point of the block read so far
+        allenergy = (
+            energyryd if not self.pending_energyryd else np.concatenate(([self.pending_energyryd[-1][-1]], energyryd))
+        )
+        steps = np.diff(allenergy)
+        decreasing = np.flatnonzero(steps < 0)
+        if len(decreasing) > 0:
+            msg = (
+                f"the first column of the photoionisation table for {self.lowerlevelname} decreases"
+                f" from energy {allenergy[decreasing[0]]} to {allenergy[decreasing[0] + 1]}"
+            )
+            raise ValueError(msg)
         duplicates = np.flatnonzero(steps == 0)
         if len(duplicates) > 0:
             if self.duplicate_energy_first is None:
-                self.duplicate_energy_first = (self.lowerlevelname, float(energyryd[duplicates[0]]))
+                self.duplicate_energy_first = (self.lowerlevelname, float(allenergy[duplicates[0]]))
             self.duplicate_energy_rows += len(duplicates)
         self.pending_energyryd.append(energyryd)
         self.pending_sigma.append(seg_f1[ispoint])

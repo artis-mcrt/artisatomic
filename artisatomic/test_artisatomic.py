@@ -4915,6 +4915,21 @@ def test_photfilereader_reads_a_block_with_blank_lines(tmp_path):
     assert read_phot_blocks(tmp_path, blocks).phixstables[0]["B"][:, 1].tolist() == [8.0, 4.0]
 
 
+@pytest.mark.parametrize("separator", ["", "! a comment\n"])
+def test_photfilereader_checks_the_energy_order_of_a_table(tmp_path, separator):
+    """An energy that decreases stops the run. Both checks include the step over a comment line in the table."""
+    with pytest.raises(ValueError, match="photoionisation table for B decreases from energy"):
+        read_phot_blocks(
+            tmp_path, phot_ground_block + phot_block("B", 21, 3, f"1.0 2.0\n2.0 1.0\n{separator}1.5 0.5\n")
+        )
+
+    reader = read_phot_blocks(
+        tmp_path, phot_ground_block + phot_block("B", 21, 3, f"1.0 2.0\n1.5 1.0\n{separator}1.5 0.5\n")
+    )
+    assert reader.duplicate_energy_rows == 1
+    assert "repeats an energy on 1 rows. The first is the energy" in reader.flog.getvalue()
+
+
 def test_photfilereader_gives_the_comment_block_no_warning_about_a_level_that_is_not_in_the_output(tmp_path):
     """The log file gets a warning about a level that the oscillator file lacks, and the comment block does not."""
 
@@ -9162,6 +9177,24 @@ def test_read_coldata_names_the_ion_of_the_fluorine_collision_file(ion_stage, ot
     assert dfupsilon.is_empty()
     (comment,) = flog.comments["transitiondata"]
     assert comment.endswith(f"holds the values of {otherion}.")
+
+
+def test_read_levels_rejects_a_format_date_with_no_column_header(tmp_path, monkeypatch):
+    """Only the files that predate the format date have no column header, so the reader does not assume the columns."""
+    oscfile = tmp_path / "osc_data"
+    oscfile.write_text(
+        "17-Oct-2000        !Format date\n"
+        "2                  !Number of energy levels\n"
+        "109678.77          !Ionization energy\n"
+        "1                  !Number of transitions\n"
+        "\n"
+        "1s_2Se   2.0       0.000   3.288   911.8   1\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(readhillierdata, "hillier_osc_filename", lambda _z, _stage: oscfile)
+    monkeypatch.setattr(readhillierdata, "path_in_data_folder", lambda filename, _folder: filename.name)
+    with pytest.raises(ValueError, match="gives a format date of 17-Oct-2000 but has no column header"):
+        readhillierdata.read_levels_and_transitions_from_file(1, 1, io.StringIO())
 
 
 def test_read_levels_keeps_a_level_that_only_the_collision_file_names():
