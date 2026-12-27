@@ -129,7 +129,7 @@ jobs:
     upload-coverage-python:
         # The report needs only the pytest job to pass. The status function in "if" disables the implicit
         # success() over all of needs, so the report continues after a failed set.
-        needs: [pytest, tests]
+        needs: [pytest, tests, chargetransfer]
         if: ${{ !cancelled() && needs.pytest.result == 'success' }}
         runs-on: ubuntu-26.04-arm
         permissions:
@@ -263,3 +263,40 @@ jobs:
               with:
                   name: artis_files_${{ matrix.testname }}
                   path: tests/${{ matrix.testname }}/output
+
+    # a repository ruleset requires a check with the name of this job
+    chargetransfer:
+        name: test chargetransfer
+        runs-on: ubuntu-26.04-arm
+        timeout-minutes: 15
+        steps:
+            - name: Checkout Code
+              uses: actions/checkout@v7
+              with:
+                  fetch-depth: 0
+
+            - name: Setup uv
+              uses: astral-sh/setup-uv@v10.4.2
+
+            - name: Install artisatomic
+              run: uv sync --compile-bytecode
+
+            # the source files are tracked in atomic-data-chargetransfer, so this job downloads nothing
+            - name: Generate the charge transfer file
+              run: uv run coverage run -p -m artisatomic.makechargetransferfile -output_folder tests/chargetransfer/output
+
+            - name: Checksum the output file
+              working-directory: tests/chargetransfer/output
+              run: |
+                  head -70 *.txt
+                  echo
+                  md5sum *.txt
+                  md5sum --strict -c ../checksums.txt
+
+            - name: Upload coverage data
+              uses: actions/upload-artifact@v7
+              with:
+                  name: coverage-data-chargetransfer
+                  path: .coverage.*
+                  include-hidden-files: true
+                  if-no-files-found: error

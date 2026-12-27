@@ -1,7 +1,7 @@
 # Output checksum test sets
 
 The test workflow runs each atomic data set with its own ion handlers file. It checks the four output files against
-`checksums.txt`. [Test workflow](https://github.com/artis-mcrt/artisatomic/blob/main/.github/workflows/test.yml)
+`checksums.txt`. The charge transfer set has a separate job. [Test workflow](https://github.com/artis-mcrt/artisatomic/blob/main/.github/workflows/test.yml)
 
 Each MD5 checksum covers one complete file, including its comments.
 
@@ -67,8 +67,9 @@ Add a separate set if the new ions are unrelated to the ions of an existing set.
 
 ## The charge transfer set
 
-`chargetransfer/` is not a matrix entry. The test `test_chargetransfer_output_matches_the_checksum` checks
-`chargetransfer.txt` against `checksums.txt`. Regenerate the checksum with:
+`chargetransfer/` is not a matrix entry. The `chargetransfer` job of the workflow checks it, and the test
+`test_chargetransfer_output_matches_the_checksum` checks the same checksum under pytest. Regenerate the
+checksum with:
 
 ```bash
 uv run makeartischargetransferfile -output_folder tests/chargetransfer/output &&
