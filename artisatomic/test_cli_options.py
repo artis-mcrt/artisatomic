@@ -1,8 +1,8 @@
 """Check the options of makeartisatomicfiles that give information or select the ion handlers file."""
 
+import importlib.metadata
 import json
 import os
-from importlib.metadata import PackageNotFoundError
 from pathlib import Path
 
 import pytest
@@ -33,6 +33,11 @@ def usage_error(monkeypatch, capsys, *arguments: str) -> str:
     return capsys.readouterr().err
 
 
+def test_default_handlers_file_name_is_the_same_in_both_modules():
+    """The parser names the file in its help text with no import of ionhandlers."""
+    assert Path(cli.defaulthandlersfilename) == inputhandlersfile
+
+
 @pytest.mark.parametrize("option", ["-ionhandlersfile", "--ionhandlersfile"])
 def test_ionhandlersfile_option_selects_the_ions(tmp_path, monkeypatch, option):
     """The option reads a file of a different name, and a file in the working directory is not necessary."""
@@ -55,6 +60,10 @@ def test_ionhandlersfile_option_comes_before_the_file_in_the_working_directory(t
     handlersfile = tmp_path / "my_ions.json"
     handlersfile.write_text(json.dumps(selection), encoding="utf-8")
     assert find_handlers_file(handlersfile) == handlersfile
+    assert read_handlers_file(handlersfile) == [
+        (26, [(1, "gsnist"), (2, "gsnist")]),
+        (34, [(5, "gsnist")]),
+    ]
 
 
 def test_ionhandlersfile_that_does_not_exist_stops_the_run(tmp_path, monkeypatch, capsys):
@@ -181,9 +190,9 @@ def test_command_starts_without_metadata_of_the_package(monkeypatch, capsys):
     """A source tree that is not installed has no version, and each other option must still work."""
 
     def no_metadata(name: str) -> str:
-        raise PackageNotFoundError(name)
+        raise importlib.metadata.PackageNotFoundError(name)
 
-    monkeypatch.setattr(cli, "version", no_metadata)
+    monkeypatch.setattr(importlib.metadata, "version", no_metadata)
     run_main(monkeypatch, "--listhandlers")
     assert "cmfgen" in capsys.readouterr().out
     with pytest.raises(SystemExit) as exit_info:
@@ -333,12 +342,13 @@ def test_broken_link_with_the_default_name_stops_the_run(tmp_path, monkeypatch, 
     assert "is a link to a file that does not exist." in usage_error(monkeypatch, capsys, "--listions")
 
 
-def test_empty_file_of_the_option_stops_the_run(tmp_path, monkeypatch, capsys):
-    """The message tells the user to give a file with an ion selection."""
+def test_empty_file_of_the_option_needs_no_removal(tmp_path, monkeypatch, capsys):
+    """The message tells the user to give a different file, and not to remove the file of the option."""
     monkeypatch.chdir(tmp_path)
     (tmp_path / "my_ions.json").write_text("", encoding="utf-8")
     error = usage_error(monkeypatch, capsys, "-ionhandlersfile", "my_ions.json")
-    assert "Give a file that holds an ion selection" in error
+    assert "Give a file that holds an ion selection." in error
+    assert "Remove the file" not in error
 
 
 def test_run_keeps_its_handlers_file_in_the_old_log_folder(tmp_path, monkeypatch):

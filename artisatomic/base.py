@@ -5,6 +5,7 @@ import datetime as dt
 import hashlib
 import io
 import itertools
+import math
 import multiprocessing as mp
 import operator
 import os
@@ -40,11 +41,14 @@ def _read_atomic_properties() -> tuple[list[str], list[float]]:
     with (PYDIR / "atomic_properties.txt").open(encoding="utf-8") as fproperties:
         rows = [line.split() for line in fproperties if line.strip() and not line.startswith("#")]
     columns = rows[0]
-    symbolcolumn, masscolumn = columns.index("symbol"), columns.index("mass")
+    symbolcolumn, numbercolumn, masscolumn = columns.index("symbol"), columns.index("number"), columns.index("mass")
     symbols = [row[symbolcolumn] for row in rows[1:]]
     # every element has a mass: an element with no stable isotope has the mass number of its
     # longest-lived isotope. compositiondata.txt gives the mass, and ARTIS divides by it.
     masses = [float(row[masscolumn]) for row in rows[1:]]
+    if [int(row[numbercolumn]) for row in rows[1:]] != list(range(1, len(rows))):
+        msg = "atomic_properties.txt must list the elements in the order of the atomic number, from Z = 1"
+        raise ValueError(msg)
     return symbols, masses
 
 
@@ -140,6 +144,14 @@ class EnergyLevel(t.NamedTuple):
     parity: int | None  # None where the data set gives no parity
 
 
+class Transition(t.NamedTuple):
+    """One bound-bound transition, keyed by zero-based level id."""
+
+    lowerlevel: int
+    upperlevel: int
+    A: float
+
+
 class PhixsChannels(t.NamedTuple):
     """The cross sections of one ion by target channel, for a data source that gives each target its quantum numbers.
 
@@ -177,6 +189,7 @@ class PhixsData(t.NamedTuple):
     """
 
     crosssections: npt.NDArray[np.float64]  # (levelcount, nphixspoints), in Mb
+    thresholds_ev: npt.NDArray[np.float64]  # (levelcount,)
     targetconfigs: list[list[tuple[str, float]] | None] | None = None
     targetfractions: list[list[tuple[int, float]]] | None = None
     # the third form of the targets (see PhixsChannels). The cross sections are then zero until
@@ -511,6 +524,24 @@ ascii_replacements = str.maketrans(
         "\u2013": "-",  # en dash
         "\u2014": "-",  # em dash
         "\u2212": "-",  # minus sign
+        "\u00d7": "x",  # multiplication sign
+        "\u00b0": " deg",  # degree sign
+        "\u00b5": "u",  # micro sign
+        "\u03bc": "u",  # Greek letter mu
+        "\u2264": "<=",
+        "\u2265": ">=",
+        "\u2192": "->",
+        "\u2018": "'",
+        "\u2019": "'",
+        "\u201c": '"',
+        "\u201d": '"',
+        "\u00df": "ss",
+        "\u00f8": "o",
+        "\u00d8": "O",
+        "\u00e6": "ae",
+        "\u00c6": "AE",
+        "\u0142": "l",
+        "\u0141": "L",
     }
 )
 
@@ -583,13 +614,16 @@ def path_in_data_folder(filepath: str | Path, datafolder: Path) -> str:
     no extension of a compression (see without_compression_extension()).
     """
     filepath = without_compression_extension(str(filepath))
-    # a reader can hold the path of the file before or after resolve() of the data folder
-    for folder in (datafolder, datafolder.resolve()):
-        logpath = path_for_log(filepath, relative_to=folder)
-        if not Path(logpath).is_absolute():
-            return f"{datafolder.name}/{logpath}"
+    resolvedfolder = datafolder.resolve()
+    # the lexical form first and then the form with each link followed, as path_for_log() does
+    for normalise in (os.path.abspath, os.path.realpath):
+        try:
+            # as_posix(): the same separator on each system, so the output files do not depend on it
+            return f"{datafolder.name}/{Path(normalise(filepath)).relative_to(normalise(resolvedfolder)).as_posix()}"
+        except ValueError:
+            continue
     # a file outside the data folder keeps its own path
-    return logpath
+    return path_for_log(filepath)
 
 
 # The date is from the provenance lines of artisatomic/nist_ionization.txt.zst. The export does
@@ -608,18 +642,38 @@ def nist_ionization_energy_ev(atomic_number: int, ion_stage: int, flog) -> float
     return ionization_energy_ev
 
 
-def path_for_log(filepath: str | Path, relative_to: Path) -> str:
-    """Render an input data path for a log file, relative to a data folder.
+def path_for_log(filepath: str | Path, relative_to: Path | None = None) -> str:
+    """Render an input data path for a log file, relative to a directory.
 
-    A path outside that folder comes back unchanged. The function compares the lexical forms of the
-    two paths first, and the forms with every symbolic link followed second. A data folder is often
-    a symbolic link to another disk, and only the lexical form keeps such a path short.
+    The log file must not depend on the location of the repository checkout, so an absolute
+    path would be wrong there. The default directory is the repository root. A reader whose files
+    all sit under one data folder passes that folder, which keeps the logged path short.
+
+    The function compares the two paths lexically first, and with every symbolic link followed
+    second. A data folder is often a symbolic link to another disk, and only the lexical form
+    keeps such a path short. The two forms of a path are the same where no link is involved.
+
+    The function falls back to the repository root, and then to the path itself. Some readers load
+    data from outside the repository, and such a path comes back unchanged.
     """
-    for normalise in (os.path.abspath, os.path.realpath):
-        try:
-            return Path(normalise(filepath)).relative_to(normalise(relative_to)).as_posix()
-        except ValueError:
-            continue
+
+    def lexical(path: str | Path) -> Path:
+        # abspath removes a ".." without a look at the disk. Path.resolve(), which the ruff rule
+        # asks for, follows every symbolic link, and this function must not do that here
+        return Path(os.path.abspath(path))  # ruff: ignore[os-path-abspath]
+
+    def followlinks(path: str | Path) -> Path:
+        return Path(path).resolve()
+
+    bases = [PYDIR.parent] if relative_to is None else [relative_to, PYDIR.parent]
+    for normalise in (lexical, followlinks):
+        for base in bases:
+            try:
+                # as_posix(): the same separator on each system, so the output files do not depend on it
+                return normalise(filepath).relative_to(normalise(base)).as_posix()
+            except ValueError:
+                continue
+
     return Path(filepath).as_posix()
 
 
@@ -641,6 +695,21 @@ def fortran_float(text: str) -> float:
         return float(f"{match[1]}E{match[2]}")
 
 
+def isfloat(value: t.Any) -> bool:
+    """Whether a string parses as a float, with Fortran's D exponent (1.5D-3) permitted.
+
+    The CMFGEN oscillator reader calls this once for each field of each level line (about 186000
+    times for the cmfgen test set). The function calls replace() only when the field contains a D,
+    which avoids a copy of every field.
+    """
+    try:
+        float(value.replace("D", "E") if "D" in value else value)
+    except ValueError:
+        return False
+
+    return True
+
+
 def split_levels_above_ionization(
     dflevels: pl.DataFrame,
     energycolumn: str,
@@ -652,11 +721,17 @@ def split_levels_above_ionization(
 ) -> tuple[pl.DataFrame, set[int]]:
     """Split a level table into the bound levels and the file indices of the levels above the ionisation energy.
 
-    With the file indices, the reader knows whether a transition names a dropped level or an unknown
-    level. The function stops the run when no bound level is left. The callers must reject a level
-    with no energy first, because a null energy would leave the level out of both results.
+    A level above the ionisation energy is not a bound level of the ion, so the reader drops it.
+    The function also returns the file index of every dropped level. With those indices, the
+    reader knows whether a transition names a dropped level or an unknown level.
+
+    The function stops the run when no bound level is left. Such an ion would go to the output
+    with no level.
+
+    The callers reject a level with no energy before they call this function. fill_null(False) is
+    a safety net, because a null compares as null and would leave the level in both results.
     """
-    above_ionization = pl.col(energycolumn) > (ionization_energy_in_ev / hc_in_ev_cm)
+    above_ionization = (pl.col(energycolumn) > (ionization_energy_in_ev / hc_in_ev_cm)).fill_null(False)
     fileindices_above_ionization = {int(fileindex) for fileindex in dflevels.filter(above_ionization)[indexcolumn]}
     if fileindices_above_ionization:
         log_comment(
@@ -732,7 +807,8 @@ def drop_transitions_of_levels(
     names_a_dropped_level = pl.col(lowercolumn).is_in(fileindices_dropped) | pl.col(uppercolumn).is_in(
         fileindices_dropped
     )
-    dfkeptlines = dflines.filter(~names_a_dropped_level)
+    # fill_null(False) is a safety net: the check above rejects a null file index first
+    dfkeptlines = dflines.filter(~names_a_dropped_level.fill_null(False))
 
     skipped_count = dflines.height - dfkeptlines.height
     if dfkeptlines.is_empty() and skipped_count > 0:
@@ -972,14 +1048,17 @@ def scan_file_lines(filename: str | Path, skip_lines: int = 0) -> pl.LazyFrame:
 NIST_IONIZATION_PATH = PYDIR / "nist_ionization.txt.zst"
 
 
-def parse_nist_ionization_table(text: str) -> dict[tuple[int, int], float]:
-    """Parse the tab-separated NIST table of ionisation energies, keyed by (atomic_number, ion_stage).
+def parse_nist_ionization_table(text: str) -> tuple[list[str], dict[tuple[int, int], float]]:
+    """Parse the tab-separated NIST table of ionisation energies.
 
-    A line that starts with "#" is a comment. The footnotes of the table follow the data rows, after
-    a line that starts with "Notes:". A blank energy means that NIST lists none, so the ion gets no
-    entry.
+    The result holds the provenance lines at the top of the table (the lines that start with "#")
+    and the energies, keyed by (atomic_number, ion_stage). The footnotes of the table follow the
+    data rows, after a line that starts with "Notes:". A blank energy means that NIST lists none,
+    so the ion gets no entry. Any other row that does not parse raises a ValueError.
     """
-    datalines = [line for line in text.splitlines() if not line.startswith("#")]
+    lines = text.splitlines()
+    provenance = [line.removeprefix("#").strip() for line in lines if line.startswith("#")]
+    datalines = [line for line in lines if not line.startswith("#")]
     for index, line in enumerate(datalines):
         if line.startswith("Notes:"):
             datalines = datalines[:index]
@@ -995,46 +1074,91 @@ def parse_nist_ionization_table(text: str) -> dict[tuple[int, int], float]:
     for atomic_number, ion_charge, ioniz_ev in dfnist.iter_rows():
         if not ioniz_ev:
             continue  # a blank energy means that NIST lists none
-        energies[int(atomic_number), int(ion_charge) + 1] = float(ioniz_ev)
-    return energies
+        try:
+            key = (int(atomic_number), int(ion_charge) + 1)
+            energy_ev = float(ioniz_ev)
+        except ValueError as err:
+            msg = f"The NIST table has a row that does not parse: {atomic_number!r} {ion_charge!r} {ioniz_ev!r}"
+            raise ValueError(msg) from err
+        if not math.isfinite(energy_ev):
+            msg = f"The NIST table has a non-finite energy for Z={atomic_number} charge {ion_charge}"
+            raise ValueError(msg)
+        energies[key] = energy_ev
+    return provenance, energies
 
 
 @lru_cache(maxsize=1)
-def get_nist_ionization_energies_ev() -> dict[tuple[int, int], float]:
-    """Get a dictionary where dictioniz[(atomic_number, ion_stage)] = ionization_energy_ev."""
+def _read_nist_ionization_table() -> tuple[list[str], dict[tuple[int, int], float]]:
+    """Read the NIST table that the package ships, artisatomic/nist_ionization.txt.zst."""
     from xopen import xopen
 
     with xopen(NIST_IONIZATION_PATH, encoding="utf-8") as fnist:
         return parse_nist_ionization_table(fnist.read())
 
 
-@lru_cache(maxsize=1)
-def get_worker_pool() -> ProcessPoolExecutor | ThreadPoolExecutor:
-    """Get the one worker pool for the whole run, and create it on the first use.
+def get_nist_ionization_energies_ev() -> dict[tuple[int, int], float]:
+    """Get a dictionary where dictioniz[(atomic_number, ion_stage)] = ionization_energy_ev."""
+    return _read_nist_ionization_table()[1]
 
-    The pool has threads on a free-threading Python, and processes otherwise. A new process pool
-    takes about 0.6 s to start, because each spawned worker imports this package again.
+
+@lru_cache(maxsize=1)
+def get_process_pool() -> ProcessPoolExecutor:
+    """Get the one process pool for the whole run, and create it on the first use.
+
+    A new pool costs about 0.6 s however small the batch, because "spawn" makes every worker
+    re-import this package and its numpy and polars dependencies. A build calls parallel_map()
+    for each ion and for each photoionisation file. A new pool for each call would spend most of
+    its time in startup. The peak memory does not change (the same workers, alive for longer).
     """
-    # mp.set_start_method() would change the default of the whole process, so the pool gets its own context
-    has_gil = sys._is_gil_enabled()  # ruff: ignore[private-member-access]
-    pool = ProcessPoolExecutor(mp_context=mp.get_context("spawn")) if has_gil else ThreadPoolExecutor()
+    # an explicit spawn context rather than mp.set_start_method(force=True), which reached
+    # outside this function to change the default for the whole process
+    pool = ProcessPoolExecutor(mp_context=mp.get_context("spawn"))
     atexit.register(pool.shutdown, wait=False, cancel_futures=True)
     return pool
 
 
-def parallel_map[ResultType](fn: Callable[..., ResultType], *iterables: Iterable[t.Any]) -> list[ResultType]:
-    """Execute a parallel map in the pool of get_worker_pool(), and give the results in the input order."""
-    lists = [list(iterable) for iterable in iterables]
-    nitems = len(lists[0])
+def parallel_map[ResultType](
+    fn: Callable[..., ResultType],
+    *iterables: Iterable[t.Any],
+    chunksize: int | None = None,
+) -> list[ResultType]:
+    """Execute a parallel map, with threads on a free-threading python and processes otherwise.
 
-    # A small batch costs more in IPC than in work, so this process does it.
+    Every iterable must have the same length. Executor.map() stops at the shortest iterable, as
+    zip() does. A short iterable would therefore drop the tail of the work without an error, and
+    the three paths below would not drop the same items.
+
+    The signature accepts no other keywords. A call cannot give its own pool settings, such as
+    max_workers, because the processes come from the run-wide pool of get_process_pool().
+    """
+    # use a thread pool if we have no GIL (free threading)
+    use_multiprocessing = sys._is_gil_enabled()  # ruff: ignore[private-member-access]
+
+    # Materialise the iterables to measure the work. The chunk size and the serial cutoff below
+    # both need a length, and the callers pass views and generators.
+    lists = [list(iterable) for iterable in iterables]
+    lengths = [len(x) for x in lists]
+    # not an assert: this check decides how much of the work runs, so it must survive python -O
+    if len(set(lengths)) > 1:
+        msg = f"parallel_map() received iterables of different lengths: {lengths}"
+        raise ValueError(msg)
+    nitems = lengths[0] if lengths else 0
+
+    # Even with the pool already up, a handful of items costs more in IPC than the work itself.
+    # This path does them here (readadasdata reduces four cross section tables at a time).
     if nitems <= 32:
         return list(itertools.starmap(fn, zip(*lists, strict=True)))
 
-    # Without a chunk size, items go to the workers one at a time, and the IPC for each item
-    # costs more than the work.
-    chunksize = max(1, nitems // ((os.process_cpu_count() or 1) * 4))
-    return list(get_worker_pool().map(fn, *lists, chunksize=chunksize))
+    if use_multiprocessing:
+        if chunksize is None:
+            # Without a chunk size, items go to the workers one at a time, and the IPC for each item
+            # costs more than the work.
+            chunksize = max(1, nitems // ((os.process_cpu_count() or 1) * 4))
+        return list(get_process_pool().map(fn, *lists, chunksize=chunksize))
+
+    # ThreadPoolExecutor.map() ignores a chunk size
+    with ThreadPoolExecutor() as executor:
+        return list(executor.map(fn, *lists))
 
 
 def map_chunks[ItemType, ResultType](
@@ -1046,7 +1170,11 @@ def map_chunks[ItemType, ResultType](
     more in IPC than in work. A chunk here is large, so each chunk goes to the pool. The results
     come one at a time, so a caller can write each result and release it before the next one.
     """
-    yield from get_worker_pool().map(fn, chunks)
+    if not sys._is_gil_enabled():  # ruff: ignore[private-member-access]
+        with ThreadPoolExecutor() as executor:
+            yield from executor.map(fn, chunks)
+        return
+    yield from get_process_pool().map(fn, chunks)
 
 
 def drop_handlers(list_ions: list[tuple[int, str]]) -> list[int]:
@@ -1102,7 +1230,7 @@ def sort_ion_handlers(
 
 def add_handlers_if_not_set(
     ion_handlers: list[tuple[int, list[tuple[int, str]]]],
-    ions: Iterable[tuple[int, int]],
+    ions: Iterable[tuple[int | str, int | str]],
     handler: str,
 ) -> list[tuple[int, list[tuple[int, str]]]]:
     """Return a new sorted ion_handlers list with the handler added to each (atomic_number, ion_stage) of ions.
@@ -1110,10 +1238,25 @@ def add_handlers_if_not_set(
     An ion that the list already holds keeps the handler that it has. The function does not modify
     the input list, so the caller must use the return value.
     """
-    handlers_of_element = {atomic_number: dict(listions) for atomic_number, listions in ion_handlers}
-    for atomic_number, ion_stage in ions:
-        handlers_of_element.setdefault(atomic_number, {}).setdefault(ion_stage, handler)
+    ion_handlers_out: list[tuple[int, list[tuple[int, str]]]] = [
+        (atomic_number, list(list_ions_handlers)) for atomic_number, list_ions_handlers in ion_handlers
+    ]
+    # a duplicated element keeps only its last entry here, and sort_ion_handlers() rejects the list
+    list_ions_of_element = dict(ion_handlers_out)
 
-    return sort_ion_handlers(
-        [(atomic_number, list(handlers.items())) for atomic_number, handlers in handlers_of_element.items()]
-    )
+    for ion in ions:
+        # Readers derive these from numpy data, and json.dump() in write_files() cannot serialise numpy
+        # integers. Normalise them here and not in each caller.
+        atomic_number = int(ion[0])
+        ion_stage = int(ion[1])
+
+        list_ions_handlers_out = list_ions_of_element.get(atomic_number)
+        if list_ions_handlers_out is None:
+            list_ions_handlers_out = []
+            list_ions_of_element[atomic_number] = list_ions_handlers_out
+            ion_handlers_out.append((atomic_number, list_ions_handlers_out))
+
+        if ion_stage not in drop_handlers(list_ions_handlers_out):
+            list_ions_handlers_out.append((ion_stage, handler))
+
+    return sort_ion_handlers(ion_handlers_out)

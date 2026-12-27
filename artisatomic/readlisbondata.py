@@ -14,6 +14,7 @@ from artisatomic.base import elsymbols
 from artisatomic.base import find_file_check_extension_or_raise
 from artisatomic.base import gf_to_a_coefficient
 from artisatomic.base import levelid_of_fileindex_map
+from artisatomic.base import log_and_print
 from artisatomic.base import log_comment
 from artisatomic.base import nist_ionization_energy_ev
 from artisatomic.base import path_for_log
@@ -108,26 +109,50 @@ def read_lines_csv(filename: Path | str) -> pl.DataFrame:
     )
 
 
-def read_levels_data(dflevels: pl.DataFrame) -> tuple[pl.DataFrame, dict[int, int]]:
-    """Give the levels sorted by energy, and the map from the file index to the zero-based level id.
+def get_levelname(row, fileindex: int):
+    """Name a Lisbon level from its label, J and file index.
 
     The label is not unique, and neither is the label with J. In Nd II, most levels share their
     relativistic configuration and J with another level. The file index makes the name unique.
     """
-    # the sort is stable, so levels of one energy keep the order of the file
+    return f"{row['label']}, j={row['j']}, index={fileindex}"
+
+
+def read_levels_data(dflevels):
+    """Convert the Lisbon level table to level tuples, sorted by energy.
+
+    Also returns the map from the file index to the zero-based level id, which
+    read_lines_data() needs because the sort by energy reorders the levels.
+
+    The lines name their levels by their file index, which is the row position in the levels file.
+    read_levels_csv() writes that index into the fileindex column, and the index keys the map.
+    Without it, the map would depend on a levels CSV whose numbers happen to start at zero.
+
+    This data set supplies no parities, so every level's parity is null and the Laporte rule
+    never fires. It does supply J, which is part of each level name, so the delta J rule alone
+    decides whether a transition is forbidden here.
+
+    read_levels_and_transitions() rejects a level with no energy or no g before it calls this function.
+    """
+    # each level carries its file index through the sort. The sort is stable, so levels of one
+    # energy keep the order of the file
     dflevels = dflevels.sort("energy", maintain_order=True)
-    dfsortedlevels = dflevels.select(
-        levelname=pl.format("{}, j={}, index={}", pl.col("label").fill_null("None"), "j", "fileindex"),
-        energyabovegsinpercm="energy",
-        g=2 * pl.col("j") + 1,
-        # the data set gives no parity, so the delta J rule alone decides whether a transition is forbidden
-        parity=pl.lit(None, dtype=pl.Int64),
-        j="j",
-    )
-    return dfsortedlevels, levelid_of_fileindex_map(dflevels["fileindex"], "the Lisbon levels file")
+
+    energy_levels = [
+        EnergyLevelTuple(
+            levelname=get_levelname(row, row["fileindex"]),
+            parity=None,  # no parity in this data set, so the Laporte rule cannot fire
+            j=float(row["j"]),
+            g=2 * row["j"] + 1,
+            energyabovegsinpercm=float(row["energy"]),
+        )
+        for row in dflevels.iter_rows(named=True)
+    ]
+
+    return energy_levels, levelid_of_fileindex_map(dflevels["fileindex"], "the Lisbon levels file")
 
 
-def read_lines_data(dflevels, dflines, levelid_of_fileindex) -> pl.DataFrame:
+def read_lines_data(energy_levels, dflines, levelid_of_fileindex) -> pl.DataFrame:
     """Convert Lisbon lines to transitions referencing zero-based level ids.
 
     The lines name their levels by their file index, and read_levels_data() sorted the levels by
@@ -144,7 +169,7 @@ def read_lines_data(dflevels, dflines, levelid_of_fileindex) -> pl.DataFrame:
     dftransitions = resolve_transition_levelid_columns(
         dflines, "level_index_lower", "level_index_upper", levelid_of_fileindex, "the Lisbon transitions file"
     )
-    g_upper = dflevels["g"].gather(dftransitions["upperlevel"])
+    g_upper = pl.Series([level.g for level in energy_levels], dtype=pl.Float64).gather(dftransitions["upperlevel"])
     # Python ** calls pow() of the C library, and pow() can differ from the x * x of polars in the
     # last bit. So Python squares the wavelengths, as in the formula of the docstring.
     wavelength_squared = pl.Series([wavelength**2 for wavelength in dflines["wavelength"].to_list()], dtype=pl.Float64)
@@ -164,6 +189,16 @@ def read_lines_data(dflevels, dflines, levelid_of_fileindex) -> pl.DataFrame:
     return dftransitions.with_columns(A=A)
 
 
+class EnergyLevelTuple(t.NamedTuple):
+    """One Lisbon energy level."""
+
+    levelname: str
+    energyabovegsinpercm: float
+    g: float
+    parity: int | None  # None where the data set gives no parity
+    j: float  # the level's J, which is part of its name and the source of its g
+
+
 def read_levels_and_transitions(atomic_number, ion_stage, flog):
     """Read one ion from the Lisbon data set.
 
@@ -180,6 +215,10 @@ def read_levels_and_transitions(atomic_number, ion_stage, flog):
         msg = f"The Lisbon data set holds ion stages 2 and 3 only, not ion stage {ion_stage}"
         raise ValueError(msg)
 
+    print(f"Reading Lisbon data for Z={atomic_number} ion_stage {ion_stage} ({elsym} {ion_stage_roman})")
+
+    # the Lisbon CSVs are not part of this repository, so the location is configurable. This check
+    # comes first: polars would otherwise report only the missing file, not what to set
     lisbonpath = Path(os.environ.get("ARTISATOMIC_LISBON_PATH", PYDIR / ".." / "atomic-data-lisbon")).resolve()
     if not lisbonpath.is_dir():
         msg = (
@@ -195,15 +234,23 @@ def read_levels_and_transitions(atomic_number, ion_stage, flog):
     levelsfile = iondir / f"{elsym}{ion_stage_roman}_Levels.csv"
     log_comment(flog, ("adata",), f"The levels come from {path_for_log(levelsfile, relative_to=lisbonpath)}.")
     dfalllevels = read_levels_csv(levelsfile)
-    # A blank energy sorts before every number, so it would take level id 0 and shift every other id.
-    # A blank g gives no J and no statistical weight.
+    # not an assert: an empty frame would write an ion with no levels
+    if dfalllevels.is_empty():
+        msg = f"The Lisbon data has no levels for Z={atomic_number} ion_stage {ion_stage}"
+        raise ValueError(msg)
+
+    # not an assert: a blank energy sorts before every number in polars, so it would take level
+    # id 0 and shift every other id. float() on it, or on a blank g, then reports neither the file
+    # nor the row. This runs before the drop below, which keeps such a level but cannot see it
     check_no_nulls(dfalllevels.select("energy", g="j"), "The Lisbon levels file")
 
     dflevels, fileindices_above_ionization = split_levels_above_ionization(
         dfalllevels, "energy", "fileindex", ionization_energy_in_ev, atomic_number, ion_stage, flog
     )
 
-    dfsortedlevels, levelid_of_fileindex = read_levels_data(dflevels)
+    energy_levels, levelid_of_fileindex = read_levels_data(dflevels)
+
+    log_and_print(flog, f"The reader got {len(energy_levels):d} levels.")
 
     linesfile = iondir / f"{elsym}{ion_stage_roman}_Transitions.csv"
     log_comment(
@@ -220,6 +267,8 @@ def read_levels_and_transitions(atomic_number, ion_stage, flog):
         flog,
     )
 
-    transitions = read_lines_data(dfsortedlevels, dflines, levelid_of_fileindex)
+    transitions = read_lines_data(energy_levels, dflines, levelid_of_fileindex)
 
-    return ionization_energy_in_ev, dfsortedlevels, transitions
+    log_and_print(flog, f"The reader got {transitions.height:d} transitions.")
+
+    return ionization_energy_in_ev, energy_levels, transitions

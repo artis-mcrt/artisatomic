@@ -18,21 +18,25 @@ from artisatomic.base import add_handlers_if_not_set
 from artisatomic.base import elsymbols
 from artisatomic.base import sort_ion_handlers
 from artisatomic.base import TESTMODE
-from artisatomic.cli import defaulthandlersfilename
 from artisatomic.iondata import handlers
 
 # The file that holds a full ion selection, in the working directory. The option -ionhandlersfile
 # names a different file. main() rejects an ion limit that comes with such a file.
-inputhandlersfile = Path(defaulthandlersfilename)
+inputhandlersfile = Path("artisatomicionhandlers.json")
 
 
 def find_handlers_file(handlersfile: Path | None) -> Path | None:
     """Give the ion handlers file of the run, or None if the run uses the built-in ion selection.
 
-    handlersfile is the value of the option -ionhandlersfile. With None, the file is
-    inputhandlersfile, if it exists. The file can be a pipe, for example /dev/stdin, so this function
-    does not read it.
+    handlersfile is the value of the option -ionhandlersfile. That file must exist. With None, the
+    file is inputhandlersfile in the working directory, if it exists. The file can be a pipe, for
+    example /dev/stdin, because read_handlers_file() reads it one time only.
+
+    An empty regular file is an error. A shell redirect to the file, for example the output of
+    --listions, empties the file before the program starts. A folder and a link to no file at the
+    name inputhandlersfile are errors also, and do not give the built-in ion selection.
     """
+    isdefault = handlersfile is None
     if handlersfile is None:
         if not inputhandlersfile.exists() and not inputhandlersfile.is_symlink():
             return None
@@ -49,9 +53,16 @@ def find_handlers_file(handlersfile: Path | None) -> Path | None:
         msg = f"The ion handlers file {handlersfile} is a folder. Give the path of the JSON file in the folder."
         raise ValueError(msg)
     if handlersfile.is_file() and handlersfile.stat().st_size == 0:
+        # The file in the working directory controls each run with no option, so the remedy there is
+        # to remove it. A user who named the file needs a different file.
+        remedy = (
+            "Remove the file. As an alternative, write the output of --listions to a different file."
+            if isdefault
+            else "Give a file that holds an ion selection."
+        )
         msg = (
             f"The ion handlers file {handlersfile} is empty. A shell redirect to a file empties the file before"
-            " the program starts. Give a file that holds an ion selection, or remove the file."
+            f" the program starts. {remedy}"
         )
         raise ValueError(msg)
     return handlersfile
@@ -187,6 +198,12 @@ def parse_ion_handlers(
             raise ValueError(msg)
         ions: list[tuple[int, str]] = []
         for entry in listions:
+            if isinstance(entry, int):
+                msg = (
+                    f"Z={atomic_number} ion stage {entry} in {filename} names no handler."
+                    " Write every ion as [ion_stage, handler]."
+                )
+                raise TypeError(msg)
             try:
                 ion_stage, handler = entry
             except (TypeError, ValueError):

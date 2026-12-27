@@ -18,20 +18,41 @@ import typing as t
 from collections.abc import Generator
 from collections.abc import Iterable
 from contextlib import contextmanager
-from importlib.metadata import PackageNotFoundError
-from importlib.metadata import version
 from pathlib import Path
 
 import argcomplete
 
 # The functions import the modules of the package late, so "--help" and the tab completion do not wait for polars.
 
-# the ion handlers file that a run reads from the working directory
+# The name of the ion handlers file that a run reads from the working directory.
+# ionhandlers.inputhandlersfile holds the same name, and a test compares the two. The parser needs
+# the name for its help text, and an import of ionhandlers there would import polars.
 defaulthandlersfilename = "artisatomicionhandlers.json"
 # the record of the ions and the handlers of a run, in the output folder
 handlersrecordname = "artisatomicionhandlers_used.json"
 # the log of a run that failed, in the output folder. The log of the earlier run stays beside its output.
 failedlogname = "artisatomiclog_failed.txt"
+
+
+class VersionAction(argparse.Action):
+    """Print the version of the package and stop. The import of importlib.metadata waits until the user gives the option."""
+
+    def __init__(self, option_strings: list[str], dest: str, **kwargs: t.Any) -> None:
+        """Make an option that takes no value and puts no attribute into the namespace."""
+        super().__init__(option_strings, dest, nargs=0, default=argparse.SUPPRESS, **kwargs)
+
+    @t.override
+    def __call__(self, parser: argparse.ArgumentParser, *_args: object, **_kwargs: object) -> None:
+        """Print the version and stop the program with status 0."""
+        from importlib.metadata import PackageNotFoundError
+        from importlib.metadata import version
+
+        try:
+            packageversion = version("artisatomic")
+        except PackageNotFoundError:
+            packageversion = "has no version, because the environment holds no metadata of the package"
+        print(f"artisatomic {packageversion}")
+        parser.exit()
 
 
 class HelpFormatter(argparse.ArgumentDefaultsHelpFormatter):
@@ -63,11 +84,7 @@ def build_parser() -> argparse.ArgumentParser:
             " https://artisatomic.readthedocs.io"
         ),
     )
-    try:
-        packageversion = version("artisatomic")
-    except PackageNotFoundError:
-        packageversion = "has no version, because the environment holds no metadata of the package"
-    parser.add_argument("--version", "-version", action="version", version=f"artisatomic {packageversion}")
+    parser.add_argument("--version", "-version", action=VersionAction, help="Show the version of artisatomic and stop")
     parser.add_argument(
         "-output_folder", "--output-folder", action="store", default="artis_files", help="Folder for output files"
     )
@@ -431,7 +448,12 @@ def stop_signals_as_exit() -> Generator[None]:
     def raise_exit(signum: int, _frame: object) -> None:
         raise SystemExit(128 + signum)
 
-    previous = {signum: signal.signal(signum, raise_exit) for signum in signums}
+    try:
+        previous = {signum: signal.signal(signum, raise_exit) for signum in signums}
+    except ValueError:
+        # signal.signal() works only in the main thread
+        yield
+        return
     try:
         yield
     finally:
@@ -452,7 +474,12 @@ def signals_held() -> Generator[None]:
     def hold(signum: int, _frame: object) -> None:
         held.append(signum)
 
-    previous = {signum: signal.signal(signum, hold) for signum in signums}
+    try:
+        previous = {signum: signal.signal(signum, hold) for signum in signums}
+    except ValueError:
+        # signal.signal() works only in the main thread
+        yield
+        return
     try:
         yield
     finally:

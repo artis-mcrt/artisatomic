@@ -12,6 +12,7 @@ from artisatomic.base import add_handlers_if_not_set
 from artisatomic.base import elsymbols
 from artisatomic.base import empty_transitions_schema
 from artisatomic.base import gf_to_a_coefficient
+from artisatomic.base import log_and_print
 from artisatomic.base import log_comment
 from artisatomic.base import nist_ionization_energy_ev
 from artisatomic.base import path_in_data_folder
@@ -92,15 +93,11 @@ def extend_ion_list(ion_handlers):
         if levels_member(atomic_number, ion_stage) in membernames
     ]
 
-    return add_handlers_if_not_set(ion_handlers, monsions, "mons")
-
-
-def nearest_index(sortedvalues: np.ndarray, values: np.ndarray) -> np.ndarray:
-    """Give the index of the closest sorted value to each value. A tie goes to the lower index."""
-    right = np.searchsorted(sortedvalues, values).clip(1, len(sortedvalues) - 1)
-    left = right - 1
-    leftisnearer = np.abs(values - sortedvalues[left]) <= np.abs(values - sortedvalues[right])
-    return np.where(leftisnearer, left, right)
+    return add_handlers_if_not_set(
+        ion_handlers,
+        monsions,
+        "mons",
+    )
 
 
 def get_nearest_level_indices(sorted_energies: np.ndarray, energies: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -110,7 +107,13 @@ def get_nearest_level_indices(sorted_energies: np.ndarray, energies: np.ndarray)
     levels of a transition by their energy. A tie goes to the lower index. The search is binary, so the
     full data set (up to 45 million transitions per ion) needs no distance matrix.
     """
-    nearest = nearest_index(sorted_energies, energies)
+    if len(sorted_energies) < 2:
+        return np.zeros(len(energies), dtype=np.int64), np.zeros(len(energies), dtype=np.int64)
+
+    idx_right = np.searchsorted(sorted_energies, energies).clip(1, len(sorted_energies) - 1)
+    idx_left = idx_right - 1
+    leftisnearer = np.abs(energies - sorted_energies[idx_left]) <= np.abs(energies - sorted_energies[idx_right])
+    nearest = np.where(leftisnearer, idx_left, idx_right)
 
     # the second closest level is a neighbour of the closest level, and it can be on the same side of the energy
     below = (nearest - 1).clip(0)
@@ -147,7 +150,16 @@ def match_tagged_levels(
     """
     order = np.argsort(tagged1000percm, kind="stable")
     sorted_tagged = tagged1000percm[order]
-    levels = order[nearest_index(sorted_tagged, energies1000percm)]
+    if len(order) > 1:
+        right = np.searchsorted(sorted_tagged, energies1000percm).clip(1, len(order) - 1)
+        left = right - 1
+        leftisnearer = np.abs(energies1000percm - sorted_tagged[left]) <= np.abs(
+            energies1000percm - sorted_tagged[right]
+        )
+        levels = order[np.where(leftisnearer, left, right)]
+        del right, left, leftisnearer
+    else:
+        levels = np.zeros(len(energies1000percm), int)
     untagged = np.flatnonzero(np.abs(tagged1000percm[levels] - energies1000percm) > TAG_TOLERANCE_1000PERCM)
     closest, second = get_nearest_level_indices(sorted_energies_percm, energies1000percm[untagged] * 1000)
     levels[untagged] = closest
@@ -167,6 +179,7 @@ def read_levels_and_transitions(atomic_number: int, ion_stage: int, flog):
     levelspath = path_in_data_folder(datafilepath / levels_archive, monsfolder)
     log_comment(flog, ("adata",), f"The levels come from {levelspath}/{levels_member(atomic_number, ion_stage)}.")
     energy_levels1000percm, j_arr = read_csv_columns(levels_archive, levels_member(atomic_number, ion_stage), 2)
+    log_and_print(flog, f"The reader got {len(energy_levels1000percm)} levels.")
 
     sortorder = np.argsort(energy_levels1000percm, kind="stable")
     tagged_levels1000percm = tagged_level_energies(energy_levels1000percm, j_arr)[sortorder]
@@ -192,6 +205,7 @@ def read_levels_and_transitions(atomic_number: int, ion_stage: int, flog):
     transition_wavelength_A, energy_levels_lower_1000percm, weighted_oscillator_strength = read_csv_columns(
         transitions_archive, transitions_member(atomic_number, ion_stage), 3
     )
+    log_and_print(flog, f"The reader got {len(energy_levels_lower_1000percm)} transitions.")
 
     energy_levels_upper_1000percm = energy_levels_lower_1000percm + 1e5 / transition_wavelength_A
     energy_levels_lower_percm = energy_levels_lower_1000percm * 1000

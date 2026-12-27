@@ -201,6 +201,8 @@ def read_levels_and_transitions(atomic_number, ion_stage, flog):
     # before the correction, which must not hide a transition list with wrong file indices
     check_wavelengths_against_levels(dftransitions, dflevels, filename)
 
+    # a row that repeats the levels, the wavelength and g_u*A of an earlier row is the same line two
+    # times. ARTIS adds the A values of two rows of one level pair, so it would double the line.
     nrows = dftransitions.height
     dftransitions = dftransitions.unique(
         ["upperlevel", "lowerlevel", "wavelength_nm", "g_u_times_A"], keep="first", maintain_order=True
@@ -296,6 +298,8 @@ def correct_level_assignments(dftransitions: pl.DataFrame, dflevels: pl.DataFram
     The energy differences of the levels are larger than the wave numbers of the wavelengths by a
     constant factor, 1 + 5.5e-6 in Gd II and in Nd II.
     """
+    if dftransitions.is_empty():
+        return dftransitions
     levels = dflevels.sort("levelid")
     energy = levels["energyabovegsinpercm"].to_numpy()
     parity = levels["parity"].to_numpy()
@@ -328,13 +332,15 @@ def correct_level_assignments(dftransitions: pl.DataFrame, dflevels: pl.DataFram
             found.update(
                 int(level)
                 for level in order[start:stop]
-                if abs(energy[level] - energy[replaced]) <= replacement_level_limit_percm
+                if level != replaced
+                and abs(energy[level] - target) <= tol
+                and abs(energy[level] - energy[replaced]) <= replacement_level_limit_percm
                 and satisfies_e1_rules(parity[level], jvalues[level], parity[partner], jvalues[partner])
             )
         return sorted(found)
 
     pairkeys = np.minimum(first, second) * energy.size + np.maximum(first, second)
-    obeyingpairs = set(pairkeys[obeys].tolist())
+    obeyingpairs = np.unique(pairkeys[obeys])
 
     ncorrected = 0
     nambiguous = 0
@@ -356,7 +362,9 @@ def correct_level_assignments(dftransitions: pl.DataFrame, dflevels: pl.DataFram
             ]
         pairhasrow = False
         if len(newpairs) == 1:
-            pairhasrow = min(newpairs[0]) * energy.size + max(newpairs[0]) in obeyingpairs
+            key = min(newpairs[0]) * energy.size + max(newpairs[0])
+            position = int(np.searchsorted(obeyingpairs, key))
+            pairhasrow = position < obeyingpairs.size and obeyingpairs[position] == key
         if len(newpairs) != 1 or pairhasrow:
             if levelfirst == levelsecond:
                 nsamelevel += 1
@@ -422,9 +430,21 @@ def log_rule_breaks(dftransitions: pl.DataFrame, dflevels: pl.DataFrame, flog) -
 
     The count is of the rows that correct_level_assignments() leaves.
     """
-    parity, jvalues = dflevels["parity"].to_numpy(), dflevels["j"].to_numpy()
-    lower, upper = dftransitions["lowerlevel"].to_numpy(), dftransitions["upperlevel"].to_numpy()
-    nbreaks = (~satisfies_e1_rules(parity[lower], jvalues[lower], parity[upper], jvalues[upper])).sum()
+    if dftransitions.is_empty():
+        return
+    labels = dflevels.select("levelid", "parity", "j")
+    nbreaks = (
+        dftransitions.join(
+            labels.rename({"levelid": "lowerlevel", "parity": "lower_parity", "j": "lower_j"}), on="lowerlevel"
+        )
+        .join(labels.rename({"levelid": "upperlevel", "parity": "upper_parity", "j": "upper_j"}), on="upperlevel")
+        .filter(
+            (pl.col("lower_parity") == pl.col("upper_parity"))
+            | ((pl.col("upper_j") - pl.col("lower_j")).abs() > 1)
+            | ((pl.col("upper_j") == 0) & (pl.col("lower_j") == 0))
+        )
+        .height
+    )
     if nbreaks:
         log_comment(
             flog,
@@ -445,10 +465,14 @@ wavelength_misfit_limit_fraction = 0.01
 
 def count_wavelength_misfits(dftransitions: pl.DataFrame, dflevels: pl.DataFrame) -> int:
     """Count the transitions whose wavelength does not fit the energy difference of their two levels."""
-    energy_ev = dflevels["energyabovegsinpercm"] * hc_in_ev_cm
-    deltae = dftransitions.select(
-        deltae=(energy_ev.gather(dftransitions["upperlevel"]) - energy_ev.gather(dftransitions["lowerlevel"])).abs(),
-        photon=hc_in_ev_angstrom / (10.0 * pl.col("wavelength_nm")),
+    energies = dflevels.select("levelid", energy_ev=pl.col("energyabovegsinpercm") * hc_in_ev_cm)
+    deltae = (
+        dftransitions.join(energies.rename({"levelid": "upperlevel", "energy_ev": "e_upper"}), on="upperlevel")
+        .join(energies.rename({"levelid": "lowerlevel", "energy_ev": "e_lower"}), on="lowerlevel")
+        .select(
+            deltae=(pl.col("e_upper") - pl.col("e_lower")).abs(),
+            photon=hc_in_ev_angstrom / (10.0 * pl.col("wavelength_nm")),
+        )
     )
     difference = (pl.col("photon") - pl.col("deltae")).abs()
     return deltae.filter(
@@ -464,6 +488,8 @@ def check_wavelengths_against_levels(dftransitions: pl.DataFrame, dflevels: pl.D
     such a list: 825 of its 931 rows do not fit. Each other file of data_v2.1 has at most 0.01% of
     such rows, which are pairs of levels that are nearly at one energy.
     """
+    if dftransitions.is_empty():
+        return
     nmisfit = count_wavelength_misfits(dftransitions, dflevels)
     if nmisfit > wavelength_misfit_limit_fraction * dftransitions.height:
         msg = (

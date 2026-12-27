@@ -265,26 +265,42 @@ def add_level_ids_forbidden(dfenergylevels_ion: pl.DataFrame, dftransitions_ion:
     - Laporte: E1 changes the parity, so two levels of the same parity cannot be E1.
     - Delta J: E1 has |J_upper - J_lower| <= 1, and J = 0 -> J = 0 is forbidden outright.
 
-    Either rule is sufficient on its own. A rule needs its quantum number on both levels.
+    Either rule is sufficient on its own, so the function ORs the two. Neither rule can fire on a
+    level that does not carry the quantum number it needs. A data set that gives no J gets the
+    Laporte rule only.
 
     The delta J rule yields to a transition the source made strong enough to be E1, as
-    strength_asserts_e1() judges it. The forbidden collision approximation would be worse for such a
-    line than its wrong label. An example is CMFGEN's provisional F III set. It splits a term by a
-    nominal 0.8 cm-1 and shares the term's f over all the J pairs, so it lists delta J = 2 lines
-    with f as large as 0.116. Such a line of O II reaches f = 0.695. log_deltaj_contradictions() reports
-    those lines.
+    strength_asserts_e1() judges it. Some files disagree with their own J labels. CMFGEN's
+    provisional F III set splits a term by a nominal 0.8 cm-1 and then shares the term's f over
+    all the J pairs. It therefore lists delta J = 2 lines with f as large as 0.116, and O II
+    reaches 0.695.
+
+    To call such a line forbidden would give a strong line the forbidden collision approximation,
+    which is worse than the label it corrects. Instead, log_deltaj_contradictions() reports
+    those. A weak line proves nothing, so the J labels decide it.
 
     A null parity means the level has no definite parity. Either the level merges sub-levels of
     both parities (CMFGEN's '1___' and '2s2_13w_2W'), or the reader found no clear parity for it.
-    A null J or a null parity matches nothing, and turns off only its own rule.
+    Null is the whole of that convention. polars resolves null == anything to null
+    and not to true, so an absent parity cannot match another absent one. Readers need no
+    sentinel number to spell it.
+
+    A null J means the same. The casts below give null for a text value that a reader could not
+    parse as a number, and for a NaN J. polars orders NaN above each number, so a NaN J would break
+    the delta J rule. Each case disables only its own rule.
 
     A level that is an LS term has no J. A reader can give its L and its 2S + 1 in the columns
     lsterm_l and lsterm_twosplusone. Between two such levels, the rules of LS coupling apply in place
     of the delta J rule. These rules are |delta L| <= 1, no L = 0 -> 0, and delta S = 0. A strong
     line wins over them in the same way.
     """
-    # A left join can only add rows, so a missing name and a shared name cannot cancel in the row
-    # count. maintain_order keeps the row order of the reader.
+    if dftransitions_ion.is_empty():
+        return dftransitions_ion
+
+    # The name-keyed joins keep the row order of the reader (maintain_order). A left join keeps a
+    # transition whose name matches no level, and gives it a null id. The row count can then only
+    # increase, so a missing name and a shared name cannot cancel. Not an assert: this guards
+    # written output.
     for idcolumn, namecolumn in (("upperlevel", "nameto"), ("lowerlevel", "namefrom")):
         if idcolumn in dftransitions_ion.columns:
             continue
@@ -306,27 +322,46 @@ def add_level_ids_forbidden(dfenergylevels_ion: pl.DataFrame, dftransitions_ion:
             raise ValueError(msg)
 
     if "forbidden" not in dftransitions_ion.columns:
+        # The cast gives null for a text value, so a string column cannot raise in a comparison
+        # with numbers. fill_nan() makes a NaN J null, because polars orders NaN above each number.
+        knownparity = pl.col("parity").cast(pl.Int64, strict=False)
+        hasj = "j" in dfenergylevels_ion.columns
+        knownj = pl.col("j").cast(pl.Float64, strict=False).fill_nan(None) if hasj else pl.lit(None, dtype=pl.Float64)
         hasls = "lsterm_l" in dfenergylevels_ion.columns
-        # the casts are for a column of nulls only, which can have no number type
-        levelcolumns = {
-            "parity": pl.col("parity").cast(pl.Int64),
-            "j": (pl.col("j") if "j" in dfenergylevels_ion.columns else pl.lit(None)).cast(pl.Float64),
-        }
-        if hasls:
-            levelcolumns |= {"lsl": pl.col("lsterm_l").cast(pl.Float64), "lss": pl.col("lsterm_twosplusone")}
+
+        def lscolumns(side: str) -> list[pl.Expr]:
+            if not hasls:
+                return []
+            return [
+                pl.col("lsterm_l").cast(pl.Float64).alias(f"{side}_lsl"),
+                pl.col("lsterm_twosplusone").alias(f"{side}_lss"),
+            ]
+
         assertse1 = strength_asserts_e1(dftransitions_ion)
 
         height_before = dftransitions_ion.height
-        for side in ("lower", "upper"):
-            dftransitions_ion = dftransitions_ion.join(
-                dfenergylevels_ion.select(
-                    pl.col("levelid").alias(f"{side}level"),
-                    *(column.alias(f"{side}_{name}") for name, column in levelcolumns.items()),
-                ),
-                on=f"{side}level",
-                maintain_order="left",
-            )
-        # an inner join drops a transition whose id names no level, and gives no message
+        dftransitions_ion = dftransitions_ion.join(
+            dfenergylevels_ion.select(
+                pl.col("levelid").alias("lowerlevel"),
+                knownparity.alias("lower_parity"),
+                knownj.alias("lower_j"),
+                *lscolumns("lower"),
+            ),
+            on="lowerlevel",
+            maintain_order="left",
+        ).join(
+            dfenergylevels_ion.select(
+                pl.col("levelid").alias("upperlevel"),
+                knownparity.alias("upper_parity"),
+                knownj.alias("upper_j"),
+                *lscolumns("upper"),
+            ),
+            on="upperlevel",
+            maintain_order="left",
+        )
+        # An inner join drops a transition whose id names no level, and gives no message.
+        # adata.txt counts the transition anyway. An id-keyed reader that emits such an id has a
+        # bug, so this fails rather than warns. Not an assert: this guards written output.
         if dftransitions_ion.height != height_before:
             msg = (
                 f"{height_before - dftransitions_ion.height:d} transitions name a level id that is not one of the"
@@ -370,7 +405,7 @@ def log_deltaj_contradictions(flog, dftransitions_ion: pl.DataFrame, ionstr: str
     strengthcol = "f" if hasf else "A"
     minstrength = min_f_asserts_e1 if hasf else min_a_asserts_e1
     # the Laporte rule makes a transition between two levels of the same parity forbidden, whatever its strength
-    sameparity = pl.col("forbidden")
+    sameparity = pl.col("forbidden") if "forbidden" in dftransitions_ion.columns else pl.lit(value=False)
     for rulecolumn, rulename in (
         ("breaksdeltaj", "the delta J rule"),
         ("breakslsrule", "the delta L or delta S rule of LS coupling"),
@@ -405,6 +440,8 @@ def log_deltaj_contradictions(flog, dftransitions_ion: pl.DataFrame, ionstr: str
     if not hasf or "breaksdeltaj" not in dftransitions_ion.columns:
         return
     breaksnorule = pl.col("breaksdeltaj").not_()
+    if "breakslsrule" in dftransitions_ion.columns:
+        breaksnorule &= pl.col("breakslsrule").not_()
     rows = dftransitions_ion.filter(sameparity & breaksnorule & strength_asserts_e1(dftransitions_ion))
     if not rows.is_empty():
         log_comment(
@@ -450,7 +487,10 @@ def write_output_files(atomic_number: int, iondatalist: list[IonData], args: arg
     Call this function one time for each element. It adds its comment lines to the lists of each
     IonData, so a second call would write those lines two times.
 
-    Call iondata.resolve_photoion_targetfractions() first, or the ions lose their cross sections.
+    resolve_photoion_targetfractions() (in iondata) must already have filled in every non-top
+    ion's photoionization_targetfractions. This function does not call it. An ion that still
+    needs the resolve pass would lose its cross sections without a message, so this function
+    rejects it.
     """
     outdir = Path(args.output_folder)
 
@@ -495,8 +535,17 @@ def write_output_files(atomic_number: int, iondatalist: list[IonData], args: arg
                     pl.col("lowerlevel").cast(pl.Int64), pl.col("upperlevel").cast(pl.Int64)
                 )
                 log_deltaj_contradictions(flog, dftransitions_ion, ionstr)
-                dfupsilon_only_transitions = dfupsilon.join(
-                    dftransitions_ion, on=["lowerlevel", "upperlevel"], how="anti"
+                # an anti join, not set.difference() over iter_rows(): that built a Python tuple
+                # for each of the millions of transitions of a cmfgen ion
+                # 243 ions of a default run have no upsilon value, and the join then has nothing to find
+                dfupsilon_only_transitions = (
+                    dfupsilon
+                    if dfupsilon.is_empty()
+                    else dfupsilon.join(
+                        dftransitions_ion.select("lowerlevel", "upperlevel"),
+                        on=["lowerlevel", "upperlevel"],
+                        how="anti",
+                    )
                 )
 
             # a negative upsilon is a mark of the reader and not a collision strength (see resolve_coll_str())
@@ -525,8 +574,16 @@ def write_output_files(atomic_number: int, iondatalist: list[IonData], args: arg
                 dftransitions_ion = pl.concat([dftransitions_ion, dfupsilon_only_transitions], how="diagonal_relaxed")
 
             if not dftransitions_ion.is_empty():
-                dftransitions_ion = dftransitions_ion.join(
-                    dfupsilon, on=["lowerlevel", "upperlevel"], how="left", maintain_order="left"
+                # A left join and not a per-row map_elements(). This runs over every transition
+                # of the ion (2.6M of them for the cmfgen set). A Python callback for each row
+                # would cost more than the whole rest of the write. maintain_order keeps the
+                # frame in the order the reader produced it.
+                dftransitions_ion = (
+                    dftransitions_ion.with_columns(upsilon=pl.lit(None, dtype=pl.Float64))
+                    if dfupsilon.is_empty()
+                    else dftransitions_ion.join(
+                        dfupsilon, on=["lowerlevel", "upperlevel"], how="left", maintain_order="left"
+                    )
                 ).pipe(resolve_coll_str)
 
             # The counts come from the final frame. So they include the transitions with a collision strength
@@ -564,6 +621,16 @@ def write_output_files(atomic_number: int, iondatalist: list[IonData], args: arg
                 )
 
             if not iondata.is_top_ion and not args.nophixs:
+                # An ion with cross sections but no targets has not passed through
+                # resolve_photoion_targetfractions(). write_phixs_data() would drop every one of
+                # its tables without a message.
+                if len(iondata.photoionization_crosssections) > 0 and not iondata.photoionization_targetfractions:
+                    msg = (
+                        f"Z={atomic_number} ion_stage={ion_stage} has photoionisation cross sections but no target"
+                        " fractions: call resolve_photoion_targetfractions() before write_output_files()"
+                    )
+                    raise ValueError(msg)
+
                 with (outdir / "phixsdata_v2.txt").open("a", encoding="utf-8") as fphixs:
                     write_phixs_data(
                         fphixs,
@@ -571,14 +638,14 @@ def write_output_files(atomic_number: int, iondatalist: list[IonData], args: arg
                         ion_stage,
                         iondata.photoionization_crosssections,
                         iondata.photoionization_targetfractions,
-                        phixs_thresholds_ev(iondata, iondata_of_ion_stage[ion_stage + 1]),
+                        fill_missing_phixs_thresholds(iondata, iondata_of_ion_stage.get(ion_stage + 1), flog),
                         args,
                         flog,
                         titlelines,
                     )
 
 
-def write_comment_block(fout, table: str, titlelines: Iterable[str], flog: IonLog) -> None:
+def write_comment_block(fout, table: str, titlelines: Iterable[str], flog) -> None:
     """Write the comment block of one ion: the title lines, the source line, then the other recorded lines.
 
     titlelines name the ion and the handler. The other lines are the lines that the log holds for
@@ -592,6 +659,10 @@ def write_comment_block(fout, table: str, titlelines: Iterable[str], flog: IonLo
     lines, so a comment there would move every later line. A writer must therefore call this
     function directly before it writes such a data header line, and at no other position.
     """
+    if not isinstance(flog, IonLog):
+        fout.writelines(comment_lines(titlelines))
+        return
+
     recorded = flog.comments[table]
     sourcelines = [line for line in recorded if line.startswith("source:")]
     if len(sourcelines) != 1:
@@ -658,10 +729,18 @@ def write_adata(
     write_comment_block(fatommodels, "adata", titlelines, flog)
     fatommodels.write(f"{atomic_number:12d}{ion_stage:12d}{dfenergylevels.height:12d}{ionization_energy:15.7f}\n")
 
+    # the level name is the whole free text of the level line. A frame with no levelname column
+    # gets an empty text.
+    dfout = (
+        dfenergylevels if "levelname" in dfenergylevels.columns else dfenergylevels.with_columns(levelname=pl.lit(""))
+    )
+    # Level ids are zero-based in memory. The output format numbers them from one.
+    # writelines() with a generator, as in write_transition_data(). A write() call for each level
+    # costs more than the formatting.
     fatommodels.writelines(
         # + 0.0 turns a -0.0 ground-state energy into 0.0, so the file never shows a minus sign
         f"{levelid + 1:5d} {hc_in_ev_cm * float(energyabovegsinpercm) + 0.0:19.16f} {float(g):8.3f} {transition_counts[levelid]:4d} {levelname:}\n"
-        for levelid, energyabovegsinpercm, g, levelname in dfenergylevels.select(
+        for levelid, energyabovegsinpercm, g, levelname in dfout.select(
             "levelid", "energyabovegsinpercm", "g", "levelname"
         ).iter_rows(named=False)
     )
@@ -683,6 +762,7 @@ def log_degenerate_transitions(flog, dfenergylevels_ion: pl.DataFrame, dftransit
     if dftransitions_ion.is_empty() or "energyabovegsinpercm" not in dfenergylevels_ion.columns:
         return
 
+    # a gather by level id, and not two joins: the writer already checked that each id names a level
     levelids = dfenergylevels_ion["levelid"].to_numpy()
     energy_of_levelid = np.full(int(levelids.max()) + 1, np.nan)
     energy_of_levelid[levelids] = dfenergylevels_ion["energyabovegsinpercm"].to_numpy()
@@ -802,13 +882,21 @@ def write_transition_data(
             )
             raise ValueError(msg)
 
+    # sums, and not a filtered copy of the frame for each count: a Floers+25 ion has up to 21M rows
     num_forbidden_transitions, num_collision_strengths_applied = (
         (0, 0)
         if dftransitions_ion.is_empty()
         else dftransitions_ion.select(pl.col("forbidden").sum(), (pl.col("coll_str") > 0).sum()).row(0)
     )
 
-    # two counts of zero tell nothing about the data
+    log_and_print(
+        flog,
+        f"  output {dftransitions_ion.height:d} transitions of which {num_forbidden_transitions:d} are forbidden and"
+        f" {num_collision_strengths_applied:d} have collision strengths",
+    )
+    # The data header line gives the count of transitions, so the comment block gives the other
+    # two. Two counts of zero tell nothing about the data. log_comment() and not add_comment(),
+    # so a user finds each line of a comment block in the log file also.
     if num_forbidden_transitions or num_collision_strengths_applied:
         log_comment(
             flog,
@@ -842,24 +930,72 @@ def write_transition_data(
     ftransitiondata.write("\n")
 
 
-def phixs_thresholds_ev(iondata: IonData, upperiondata: IonData) -> list[float]:
-    """Work out the photoionisation threshold of each level with a target.
+def threshold_is_known(threshold_ev: float) -> bool:
+    """Whether a photoionisation threshold is a usable value: finite and positive.
 
-    This is the same quantity ARTIS derives in get_phixs_threshold(), where a level's
+    A reader marks a threshold it does not have as NaN. A non-positive value is not a
+    threshold either, so the filler and the writer both treat it as missing.
+    """
+    return bool(np.isfinite(threshold_ev)) and threshold_ev > 0.0
+
+
+def fill_missing_phixs_thresholds(iondata: IonData, upperiondata: IonData | None, flog) -> npt.NDArray[np.float64]:
+    """Work out a photoionisation threshold for the levels whose reader gave none.
+
+    Returns the ion's threshold array with its unreadable entries replaced, and the rest as they
+    were. This is the same quantity ARTIS derives in get_phixs_threshold(), where a level's
     epsilon carries the ionisation energies of every stage below it:
 
         threshold = ionisation energy of this ion + E(target level) - E(this level)
 
     with both level energies above their own ion's ground state. The target is the first one, as
-    ARTIS uses phixstargetindex 0 for a level's continuum edge (input.cc). The threshold is zero for
-    a level at or above the continuum, which a photoionisation edge cannot describe.
+    ARTIS uses phixstargetindex 0 for a level's continuum edge (input.cc).
+
+    A reader marks a threshold it does not have as NaN, which is the initial value of the arrays.
+    A non-positive value also counts as missing here, so the function fills a mis-computed
+    threshold and does not write it to the output.
+
+    The function does not change a threshold that does not come out positive. The level is then
+    at or above the continuum, which a photoionisation edge cannot describe.
     """
-    energies_ev = (hc_in_ev_cm * iondata.dfenergylevels["energyabovegsinpercm"]).to_list()
-    upper_energies_ev = (hc_in_ev_cm * upperiondata.dfenergylevels["energyabovegsinpercm"]).to_list()
-    return [
-        max(0.0, iondata.ionization_energy_ev + upper_energies_ev[targetlist[0][0]] - energy_ev) if targetlist else 0.0
-        for targetlist, energy_ev in zip(iondata.photoionization_targetfractions, energies_ev, strict=False)
-    ]
+    thresholds = iondata.photoionization_thresholds_ev.copy()
+    missing = [levelid for levelid, threshold in enumerate(thresholds.tolist()) if not threshold_is_known(threshold)]
+    if not missing or upperiondata is None:
+        return thresholds
+    if "energyabovegsinpercm" not in iondata.dfenergylevels.columns:
+        return thresholds
+    if "energyabovegsinpercm" not in upperiondata.dfenergylevels.columns:
+        return thresholds
+
+    # to_numpy() and not a Python loop over the Series. The ion can have 10^5 levels, and the
+    # loop below reads only the missing ones.
+    energy_ev = hc_in_ev_cm * iondata.dfenergylevels["energyabovegsinpercm"].to_numpy()
+    upper_energy_ev = hc_in_ev_cm * upperiondata.dfenergylevels["energyabovegsinpercm"].to_numpy()
+
+    filled = 0
+    for levelid in missing:
+        if levelid >= len(iondata.photoionization_targetfractions) or levelid >= len(energy_ev):
+            continue
+        targetlist = iondata.photoionization_targetfractions[levelid]
+        if not targetlist:
+            continue
+        targetlevelid = targetlist[0][0]
+        if targetlevelid >= len(upper_energy_ev):
+            continue
+
+        threshold_ev = float(iondata.ionization_energy_ev + upper_energy_ev[targetlevelid] - energy_ev[levelid])
+        if threshold_ev > 0.0:
+            thresholds[levelid] = threshold_ev
+            filled += 1
+
+    # the file comment defines the field, so the line is for the log file only
+    if filled:
+        log_and_print(
+            flog,
+            f"artisatomic computed the threshold energy of {filled} tables from the ionisation energy and the two"
+            " level energies.",
+        )
+    return thresholds
 
 
 def write_phixs_data(
@@ -868,28 +1004,37 @@ def write_phixs_data(
     ion_stage: int,
     photoionization_crosssections: npt.NDArray[np.float64],
     photoionization_targetfractions: list[list[tuple[int, float]]],
-    photoionization_thresholds_ev: list[float],
+    photoionization_thresholds_ev: npt.NDArray[np.float64],
     args,
     flog,
     titlelines: Iterable[str] = (),
 ) -> None:
     """Append one ion's photoionisation cross sections to phixsdata_v2.txt.
 
+    The comment block of the ion comes before the header line of its first table (see
+    write_comment_block()).
+
     The writer writes every level with targets. Level ids, of this ion and of the upper ion's
     targets, are zero-based in memory but numbered from one in the output.
 
-    ARTIS reads the threshold energy into a variable it does not use (input.cc). It always takes the
-    threshold from the difference of the level energies, in get_phixs_threshold(). A level with a
-    threshold of zero therefore still has a usable cross section table.
+    The threshold energy is for information only. ARTIS reads the column into a variable it does
+    not use (input.cc). It always takes the threshold from the difference of the level energies
+    instead, in get_phixs_threshold(). A level with an unknown threshold therefore has a usable
+    cross section table. To drop it would discard real data because of a number that the consumer
+    ignores. The writer writes such a level with a threshold of zero.
     """
-    # A reader that found no photoionisation data returns an empty cross section array, while the
-    # target list can have an entry for each level.
+    # The caller fills in the target fractions for each level. A reader that found no
+    # photoionisation data at all returns empty cross section and threshold arrays. Bound the ids
+    # by the length of those arrays, so the loop does not index past the end.
     levelids_to_write = [
         levelid
         for levelid, targetlist in enumerate(photoionization_targetfractions)
-        if targetlist and levelid < len(photoionization_crosssections)
+        if targetlist and levelid < len(photoionization_crosssections) and levelid < len(photoionization_thresholds_ev)
     ]
-    nothreshold = sum(photoionization_thresholds_ev[levelid] == 0.0 for levelid in levelids_to_write)
+    # the same test as fill_missing_phixs_thresholds(): a non-positive threshold is not one
+    nothreshold = sum(
+        1 for levelid in levelids_to_write if not threshold_is_known(photoionization_thresholds_ev[levelid])
+    )
 
     log_and_print(flog, f"artisatomic writes {len(levelids_to_write)} cross section tables to phixsdata_v2.txt.")
     if nothreshold:
@@ -903,9 +1048,12 @@ def write_phixs_data(
         f"nphixspoints={args.nphixspoints}, phixsnuincrement={args.phixsnuincrement}\n"
     )
 
-    # a level with no targets gets no table, and that is not an error
+    # Only for a ground state that the writer writes. The writer skips a level with no targets on
+    # purpose, and that is not an error. An example is match_hydrogenic_phixs, which does this
+    # for an excited level at or above the ionisation energy.
     if 0 in levelids_to_write and photoionization_crosssections[0][0] == 0.0:
         msg = f"Z={atomic_number} ion_stage={ion_stage} ground state has zero photoionisation cross section"
+        log_and_print(flog, f"ERROR: {msg}")
         raise ValueError(msg)
     # ARTIS stops when an ion has a table for an excited level and none for its ground level (input.cc)
     if levelids_to_write and 0 not in levelids_to_write:
@@ -914,6 +1062,7 @@ def write_phixs_data(
             f" levels but none for the ground level (the lowest level with a table is level id {levelids_to_write[0]})."
             " ARTIS stops for such an ion."
         )
+        log_and_print(flog, f"ERROR: {msg}")
         raise ValueError(msg)
 
     # ARTIS gives each entry of a target list its own target level and fraction (input.cc), so a
@@ -928,6 +1077,7 @@ def write_phixs_data(
                 f"Z={atomic_number} ion_stage={ion_stage} level id {lowerlevelid}: phixs target level ids"
                 f" {duplicates} occur more than one time ({targetlist})"
             )
+            log_and_print(flog, f"ERROR: {msg}")
             raise ValueError(msg)
         # the single-target form below implies a fraction of 1.0, so a single fraction must
         # be 1.0 as well
@@ -938,6 +1088,15 @@ def write_phixs_data(
                 f"Z={atomic_number} ion_stage={ion_stage} level id {lowerlevelid}: phixs target fractions"
                 f" sum to {probability_sum:.5f} != 1.0 ({targetlist})"
             )
+            log_and_print(flog, f"ERROR: {msg}")
+            raise ValueError(msg)
+        # ARTIS stops for a target fraction that is not above zero, and it reads the printed value
+        if len(targetlist) > 1 and any(float(f"{fraction:12f}") <= 0.0 for _, fraction in targetlist):
+            msg = (
+                f"Z={atomic_number} ion_stage={ion_stage} level id {lowerlevelid}: a phixs target fraction"
+                f" prints as zero or less ({targetlist})"
+            )
+            log_and_print(flog, f"ERROR: {msg}")
             raise ValueError(msg)
         # ARTIS cannot read "nan" or "inf"
         if not np.isfinite(photoionization_crosssections[lowerlevelid]).all():
@@ -945,15 +1104,21 @@ def write_phixs_data(
                 f"Z={atomic_number} ion_stage={ion_stage} level id {lowerlevelid}: a cross section is not a"
                 " finite number"
             )
+            log_and_print(flog, f"ERROR: {msg}")
             raise ValueError(msg)
 
     # An ion with no table gets no block. A block must come directly before a table header line.
     if levelids_to_write:
         write_comment_block(fphixs, "phixsdata", titlelines, flog)
 
+    # level ids (of this ion and of the upper ion's photoionisation targets) are zero-based in
+    # memory, but the output format numbers them from one
     for lowerlevelid in levelids_to_write:
         targetlist = photoionization_targetfractions[lowerlevelid]
+        # zero where the reader could not determine one; ARTIS derives it from the level energies
         threshold_ev = photoionization_thresholds_ev[lowerlevelid]
+        if not threshold_is_known(threshold_ev):
+            threshold_ev = 0.0
         # the check above makes a single fraction 1.0, so one target takes the short form
         if len(targetlist) == 1:
             upperionlevelid = targetlist[0][0]
