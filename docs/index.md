@@ -9,6 +9,4 @@ ionselection
 datasources
 outputfiles
 commands
-tests
-development
 ```
