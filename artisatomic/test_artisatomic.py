@@ -5857,7 +5857,7 @@ def test_type9_table_has_no_step_for_a_threshold_outside_the_grid():
     """A shell with its threshold at the threshold of the level is open in each row. One above the grid is closed."""
     table = type9_table_of_inner_shells(float(type9_grid_ev[0]), 1)
     assert len(table) == len(type9_grid_ev)
-    assert table[0, 1] == pytest.approx(float(type9_inner_shell_sigma(type9_grid_ev[0])))
+    assert table[0, 1] == pytest.approx(float(type9_inner_shell_sigma(np.array(type9_grid_ev[0]))))
     assert np.all(table[:, 1] > 0.0)
 
     table = type9_table_of_inner_shells(1.5 * float(type9_grid_ev[-1]), 1)
