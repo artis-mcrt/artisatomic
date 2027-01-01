@@ -58,7 +58,7 @@ jobs:
 
             - name: Run prek pre-commit checks
               if: always()
-              uses: j178/prek-action@v3.1.2
+              uses: j178/prek-action@v3.1.3
 
     docs:
         name: Build the documentation
