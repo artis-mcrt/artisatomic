@@ -7,8 +7,8 @@ The script writes one Parquet file for each table into the folder aoife. Run the
 you replace aoife.hdf5.
 
 The boyle handler reads He I, He II and He III from the Parquet files. He III is a bare nucleus. The
-levels_data table has one level for it, and the ionization_data table has no row for it. No built-in
-ion selection uses the handler. Name it in artisatomicionhandlers.json to use it.
+levels_data table has one level for it, and the ionization_data table has no row for it. The built-in
+ion selection does not use the handler. Name it in an ion handlers file to use it.
 
 The data set belongs to the helium work of Boyle, A., Sim, S. A., Hachinger, S., Kerzendorf, W.
 (2017), A&A, 599, A46, doi:10.1051/0004-6361/201629712.

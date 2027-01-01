@@ -13,11 +13,7 @@
 
 ARTIS reads the first four files.
 
-If a reader fails, the output folder keeps the files of the previous successful run. The log of the failed run is `artisatomiclog_failed.txt`.
-
-```{warning}
-A successful run removes the logs of an earlier release from the folder `atomic_data_logs` in the output folder.
-```
+If a run fails, the output folder keeps the files of the previous successful run. The log of the failed run is `artisatomiclog_failed.txt`.
 
 ## Comments in the output files
 

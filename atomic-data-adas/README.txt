@@ -6,7 +6,7 @@ The data has two origins:
 - The Ca III file 20_3.adf04.zst comes from OPEN-ADAS (https://open.adas.ac.uk). The file 20_3.txt
   gives its address.
 
-ARTIS members find the files that Git does not track in the Google Drive folder.
+ARTIS members get the files that Git does not track from the shared drive of the collaboration.
 
 The Sr I file 38_1.adf04.zst comes from Dougan, D. J., McElroy, N. E.,
 Ballance, C. P., Ramsbottom, C. A. (2025), MNRAS, 541, 367-383, doi:10.1093/mnras/staf1013.
