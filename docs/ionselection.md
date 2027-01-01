@@ -30,10 +30,13 @@ With no ion handlers file, the program selects each ion for which one of these h
 5. `tanakajplt`: each ion with a file in `atomic-data-tanaka-jplt/data_v2.1`.
 
 The options `-minionstage` (default 1), `-maxionstage` (default 5) and `-maxatomicnumber` (no limit) then remove ions from the selection.
+If the selection holds Sr IV and Sr VI, the program stops, because no handler in this list offers Sr V.
+For a `-maxionstage` above 5, also give `-maxatomicnumber 37`.
 
 The run stops if the CMFGEN data set or a necessary Kurucz file is missing.
 This selection always needs the Floers+25 data set, also with `--listions` or `-maxatomicnumber 30`.
-If the JPLT data set is missing, the program leaves out its ions and gives no warning.
+The program gives no warning if the data set of `tanakajplt` is missing, or if the Floers+25 folder `OutputFiles` is empty.
+It then leaves out each ion that no other handler offers.
 
 ## Edit the selection
 
@@ -52,4 +55,5 @@ A successful run writes its ion selection to `artisatomicionhandlers_used.json` 
 makeartisatomicfiles -ionhandlersfile artis_files/artisatomicionhandlers_used.json -output_folder artis_files_repeat
 ```
 
-The file does not hold the other options of the run, for example `-nphixspoints`. Give them again.
+Give the other options of the run again, for example `-nphixspoints`, but not `-minionstage`, `-maxionstage` or `-maxatomicnumber`.
+To get the same results, also use the same version of artisatomic and the same input data.

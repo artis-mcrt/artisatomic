@@ -23,7 +23,7 @@ Then extract it into zztar/:
     mkdir -p zztar && tar -xf zztar.tar -C zztar
 
 The built-in ion selection reads Sr II-III, Y I-II and Zr I-III with this handler. The zztar files
-hold no Sr III and no Zr III, so download gf3802.lines and gf4002.lines for them.
+hold no Sr III and no Zr III. Download gf3802.lines and gf4002.lines into extendedatoms/ for them.
 
 With ARTISATOMIC_TESTMODE=1 the reader uses test_sample/ instead. That folder holds O II, Sr I-II and
 Y I-II for the kurucz checksum set in tests/. The O II file is zztar/gf0801.all with no change.

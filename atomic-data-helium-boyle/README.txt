@@ -13,5 +13,5 @@ ion selection does not use the handler. Name it in an ion handlers file to use i
 The data set belongs to the helium work of Boyle, A., Sim, S. A., Hachinger, S., Kerzendorf, W.
 (2017), A&A, 599, A46, doi:10.1051/0004-6361/201629712.
 
-The repository does not hold the data set. The earlier download link gives the error 404, and no other
-public link is known. Ask the authors of the paper for the data set.
+The repository does not hold the data set, and no public link is known. ARTIS members get aoife.hdf5
+from the shared drive of the collaboration. Other users can ask the authors of the paper.

@@ -1,7 +1,7 @@
 # Data sources
 
-A handler reads the data of one ion from one data source. `makeartisatomicfiles --listhandlers` prints the reference of each data source, if the repository holds one.
-Run each command in the data folder of the handler.
+A handler reads the data of one ion from one data source. `makeartisatomicfiles --listhandlers` prints the data source of each handler.
+Run each command in the data folder of the handler, unless the step names a different folder.
 
 | handler | data source | data folder | how to get the data |
 |---|---|---|---|
@@ -10,7 +10,7 @@ Run each command in the data folder of the handler.
 | `cmfgen` | the CMFGEN atomic data compilation of Hillier | `atomic-data-hillier` | `./setup_cmfgen_data.sh` (363 MiB download, 5 GiB of free space for the setup) |
 | `cmfgen_qubphixs` | CMFGEN levels of Co II with the QUB cross sections | `atomic-data-hillier` and `atomic-data-adas` | Do the step of `cmfgen`, and get the Co files of `adas`. |
 | `dream` | the DREAM database | `atomic-data-dream` | `README.md` of the folder gives the steps. |
-| `fac` | FAC and cFAC output, an early version of the calibrated Floers+25 data | the folder that `ARTISATOMIC_FAC_PATH` names | Not public. The default folder is on the shared drive of the collaboration. The folder must hold `OptimizedFAC_lanthanides_calibrated`. For U II and U III, put the folder `Paper_Nd_U` beside the folder that `ARTISATOMIC_FAC_PATH` names. |
+| `fac` | FAC and cFAC output, an early version of the calibrated Floers+25 data | the folder that `ARTISATOMIC_FAC_PATH` names | Not public. The default folder is on the shared drive "Atomic Data Group". The folder must hold `OptimizedFAC_lanthanides_calibrated`. For U II and U III, put the folder `Paper_Nd_U` beside the folder that `ARTISATOMIC_FAC_PATH` names. |
 | `floers25calib`, `floers25uncalib` | the Floers+25 data set, calibrated or uncalibrated | `atomic-data-floers25` | `./setup_floers25_data.sh` (1.6 GiB download, 8 GiB of free space for the setup) |
 | `floers25calibwithforbidden` | a later version of the Floers+25 data set | `atomic-data-floers25` | Not public. `floers25uncalib` also reads this version if it exists. |
 | `gsnist` | the ground level of an ion, from the NIST Atomic Spectra Database | `atomic-data-groundstatesonlynist` | Git tracks the data. |
@@ -26,5 +26,12 @@ The download scripts run in bash. Install `curl`, `md5sum`, `unzip`, `xz` and `z
 The highest selected stage of each element gets no photoionisation table, because the selection has no target stage for it.
 
 If the handler has no cross section data for a lower stage, the program estimates hydrogenic cross sections for the lowest levels.
-The handlers `boyle`, `dream`, `gsnist`, `lisbon` and `mons` support no estimate, so their ions get no photoionisation table.
 The estimate needs the CMFGEN data set, even for a different handler. To disable it, set `-nlevels_hydrogenic_for_unknown_phixs 0`.
+
+These handlers support no estimate, so their ions get no photoionisation table:
+
+- `boyle`
+- `dream`
+- `gsnist`
+- `lisbon`
+- `mons`

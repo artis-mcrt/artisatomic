@@ -13,7 +13,8 @@
 
 ARTIS reads the first four files.
 
-If a run fails, the output folder keeps the files of the previous successful run. The log of the failed run is `artisatomiclog_failed.txt`.
+If a run fails, the output folder keeps the files of the previous successful run.
+If an error occurs after the program starts to read the ions, the log of the failed run is `artisatomiclog_failed.txt`.
 
 ## Comments in the output files
 
