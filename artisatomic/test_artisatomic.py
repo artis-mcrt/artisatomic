@@ -2055,14 +2055,17 @@ def test_hdf5_to_parquet_refuses_two_files_with_one_output_folder(tmp_path, monk
         assert "output folder" in capsys.readouterr().err
 
 
-def test_hdf5_to_parquet_gives_a_usage_error_for_an_absent_file(tmp_path, monkeypatch, capsys):
-    """The script names each absent file before it converts a file."""
+@pytest.mark.parametrize(
+    ("name", "message"), [("two.h5", "these files do not exist: {}"), ("two", "{} has no extension.")]
+)
+def test_hdf5_to_parquet_gives_a_usage_error_for_a_bad_path(tmp_path, monkeypatch, capsys, name, message):
+    """The script names an absent file, or a path with no extension, before it converts a file."""
     (tmp_path / "one.h5").touch()
-    monkeypatch.setattr("sys.argv", ["hdf5_to_parquet.py", str(tmp_path / "one.h5"), str(tmp_path / "two.h5")])
+    monkeypatch.setattr("sys.argv", ["hdf5_to_parquet.py", str(tmp_path / "one.h5"), str(tmp_path / name)])
     with pytest.raises(SystemExit) as exit_info:
         hdf5_to_parquet.main()
     assert exit_info.value.code == 2
-    assert f"these files do not exist: {tmp_path / 'two.h5'}" in capsys.readouterr().err
+    assert message.format(tmp_path / name) in capsys.readouterr().err
     assert not (tmp_path / "one").exists()
 
 

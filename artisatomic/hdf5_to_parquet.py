@@ -722,8 +722,12 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0] if __doc__ else None)
     parser.add_argument("paths", nargs="+", type=Path, help="the HDF5 files to convert")
     paths = parser.parse_args().paths
+    try:
+        outputfolders = [output_folder_of(path) for path in paths]
+    except ValueError as error:
+        parser.error(str(error))
     # two input files with one output folder: the second conversion would delete the tables of the first
-    keys = [filekey(str(output_folder_of(path).resolve())) for path in paths]
+    keys = [filekey(str(outputfolder.resolve())) for outputfolder in outputfolders]
     counts = Counter(keys)
     clashes = [str(path) for path, key in zip(paths, keys, strict=True) if counts[key] > 1]
     if clashes:
