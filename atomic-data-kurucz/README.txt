@@ -22,9 +22,8 @@ Then extract it into zztar/:
 
     mkdir -p zztar && tar -xf zztar.tar -C zztar
 
-Git does not track the downloaded files. .gitignore lists them.
+The built-in ion selection reads Sr II-III, Y I-II and Zr I-III with this handler. The zztar files
+hold no Sr III and no Zr III. Download gf3802.lines and gf4002.lines into extendedatoms/ for them.
 
-The built-in ion selection reads Sr II-III, Y I-II and Zr I-III with this handler. It reads Sr I
-with the adas handler when atomic-data-adas holds the Sr I file, and with this handler if not. With
-ARTISATOMIC_TESTMODE=1 the reader uses test_sample/ instead. That folder holds O II, Sr I-II and
+With ARTISATOMIC_TESTMODE=1 the reader uses test_sample/ instead. That folder holds O II, Sr I-II and
 Y I-II for the kurucz checksum set in tests/. The O II file is zztar/gf0801.all with no change.

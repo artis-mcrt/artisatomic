@@ -79,7 +79,7 @@ def build_parser() -> argparse.ArgumentParser:
             " compositiondata.txt, transitiondata.txt and phixsdata_v2.txt into the output folder."
         ),
         epilog=(
-            "The built-in ion selection needs the data sets of its handlers. --listions shows the selection, and"
+            "The built-in ion selection uses the data sets of its handlers. --listions shows the selection, and"
             " --listhandlers shows the data source of each handler. The documentation is at"
             " https://artisatomic.readthedocs.io"
         ),
@@ -130,7 +130,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--nophixs",
         "-nophixs",
         action="store_true",
-        help="Do not generate cross sections. Do not write phixsdata_v2.txt.",
+        help="Do not generate cross sections. Do not write phixsdata_v2.txt. Remove the file of an earlier run.",
     )
 
     parser.add_argument(

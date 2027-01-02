@@ -276,7 +276,7 @@ def check_data_folder() -> None:
     if not datafolder.is_dir():
         msg = (
             f"The CMFGEN data folder {datafolder} does not exist. To download the data set, run"
-            f" '. ./setup_cmfgen_data.sh' in {hillier_datadir}."
+            f" './setup_cmfgen_data.sh' in {hillier_datadir}."
         )
         raise FileNotFoundError(msg)
 
@@ -2638,7 +2638,7 @@ def open_coldata(filename: Path) -> Generator[t.IO[t.Any]]:
     except UnicodeDecodeError as error:
         msg = (
             f"{filename} is not utf-8. The setup script converts the CMFGEN files to utf-8. Run"
-            f" '. ./setup_cmfgen_data.sh' in {hillier_datadir}."
+            f" './setup_cmfgen_data.sh' in {hillier_datadir}."
         )
         raise ValueError(msg) from error
 

@@ -2,7 +2,7 @@
 [![Build and test](https://github.com/artis-mcrt/artisatomic/actions/workflows/test.yml/badge.svg)](https://github.com/artis-mcrt/artisatomic/actions/workflows/test.yml)
 [![Documentation](https://readthedocs.org/projects/artisatomic/badge/?version=latest)](https://artisatomic.readthedocs.io)
 
->The Python package converts atomic data from several sources (for example CMFGEN, Kurucz, JPLT, ADAS) into the ARTIS format.
+>This Python package converts atomic data from several sources (for example CMFGEN, Kurucz, JPLT, ADAS) into the ARTIS format.
 
 The documentation is on <https://artisatomic.readthedocs.io>:
 
@@ -45,7 +45,7 @@ In `artis_files_ca_iii`, `adata.txt` contains 86 levels and `transitiondata.txt`
 
 ### Several ion stages with CMFGEN
 
-This example also gives photoionisation cross sections. The CMFGEN data set is a download of 363 MiB and uses 2.6 GiB.
+This example also gives photoionisation cross sections. The CMFGEN data set is a download of 363 MiB, and its setup needs 5 GiB of free space.
 
 ```sh
 atomic-data-hillier/setup_cmfgen_data.sh

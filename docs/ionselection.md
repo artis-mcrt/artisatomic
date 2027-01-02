@@ -6,10 +6,6 @@ An ion handlers file selects the ions and the handler that reads each ion. The p
 2. `artisatomicionhandlers.json` in the working directory;
 3. no file, which gives the built-in ion selection.
 
-```{warning}
-A file with the name `artisatomicionhandlers.json` in the working directory controls every run in that directory that has no `-ionhandlersfile` option.
-```
-
 ## The ion handlers file
 
 The file is a JSON list with one entry for each element. An entry is the atomic number and a list of `[ion stage, handler]` pairs. Ion stage 1 is the neutral atom. This example selects O I–III and Ca III:
@@ -34,9 +30,13 @@ With no ion handlers file, the program selects each ion for which one of these h
 5. `tanakajplt`: each ion with a file in `atomic-data-tanaka-jplt/data_v2.1`.
 
 The options `-minionstage` (default 1), `-maxionstage` (default 5) and `-maxatomicnumber` (no limit) then remove ions from the selection.
+If the selection holds Sr IV and Sr VI, the program stops, because no handler in this list offers Sr V.
+For a `-maxionstage` above 5, also give `-maxatomicnumber 37`.
 
-The run stops if the CMFGEN data set, the Floers+25 data set or a necessary Kurucz file is missing.
-If the ADAS files or the JPLT files are missing, the program leaves out their ions and gives no warning.
+The run stops if the CMFGEN data set or a necessary Kurucz file is missing.
+This selection always needs the Floers+25 data set, also with `--listions` or `-maxatomicnumber 30`.
+The program gives no warning if the data set of `tanakajplt` is missing, or if the Floers+25 folder `OutputFiles` is empty.
+It then leaves out each ion that no other handler offers.
 
 ## Edit the selection
 
@@ -55,4 +55,5 @@ A successful run writes its ion selection to `artisatomicionhandlers_used.json` 
 makeartisatomicfiles -ionhandlersfile artis_files/artisatomicionhandlers_used.json -output_folder artis_files_repeat
 ```
 
-The file holds no other setting. To get the same results, also use the same version of artisatomic, the same input data and the same options.
+Give the other options of the run again, for example `-nphixspoints`, but not `-minionstage`, `-maxionstage` or `-maxatomicnumber`.
+To get the same results, also use the same version of artisatomic and the same input data.

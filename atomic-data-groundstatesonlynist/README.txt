@@ -4,8 +4,8 @@ Database, https://physics.nist.gov/asd, doi:10.18434/T4W30F.
 
 The "gsnist" handler in groundstatesonlynist.py reads groundstates.dat. It gives each ion one
 level, the ground level, and no transitions. Use it for the top ion stage of an element when no
-other source has data for that ion stage. No built-in ion selection uses the handler. Name it in
-artisatomicionhandlers.json to use it. The jplt checksum set in tests/ uses it for Se V.
+other source has data for that ion stage. The built-in ion selection does not use the handler. Name
+it in an ion handlers file to use it.
 
 groundstates.dat is a table with a header line. A tab character separates the columns:
 

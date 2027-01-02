@@ -17,8 +17,9 @@ Icon?
 tests/*/output/
 # an ion handlers file in the root, which controls each run there with no -ionhandlersfile, and its sync copies
 /artisatomicionhandlers*.json
-# the default folder of the Lisbon data, which can also be a symbolic link
+# the folders of the Lisbon data and the Nahar data, which can also be symbolic links
 /atomic-data-lisbon
+/atomic-data-nahar
 _version.py
 build
 .venv
