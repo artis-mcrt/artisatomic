@@ -535,9 +535,8 @@ def write_output_files(atomic_number: int, iondatalist: list[IonData], args: arg
                     pl.col("lowerlevel").cast(pl.Int64), pl.col("upperlevel").cast(pl.Int64)
                 )
                 log_deltaj_contradictions(flog, dftransitions_ion, ionstr)
-                # an anti join, not set.difference() over iter_rows(): that built a Python tuple
-                # for each of the millions of transitions of a cmfgen ion
-                # 243 ions of a default run have no upsilon value, and the join then has nothing to find
+                # an anti join and not a Python set of pairs, because an ion can have millions of transitions.
+                # Many ions have no upsilon value, and the join then has nothing to find.
                 dfupsilon_only_transitions = (
                     dfupsilon
                     if dfupsilon.is_empty()

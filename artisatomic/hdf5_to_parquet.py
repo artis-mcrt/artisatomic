@@ -1,6 +1,7 @@
 #!/usr/bin/env -S uv run --script
 # /// script
-# requires-python = ">=3.13"
+# # h5py has no wheel for Python 3.15
+# requires-python = ">=3.13,<3.15"
 # dependencies = ["h5py>=3.10.0", "numpy>=2.2.6", "polars>=2.0.0"]
 # ///
 """Convert each table of an HDF5 file to a Parquet file.
@@ -722,8 +723,12 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0] if __doc__ else None)
     parser.add_argument("paths", nargs="+", type=Path, help="the HDF5 files to convert")
     paths = parser.parse_args().paths
+    try:
+        outputfolders = [output_folder_of(path) for path in paths]
+    except ValueError as error:
+        parser.error(str(error))
     # two input files with one output folder: the second conversion would delete the tables of the first
-    keys = [filekey(str(output_folder_of(path).resolve())) for path in paths]
+    keys = [filekey(str(outputfolder.resolve())) for outputfolder in outputfolders]
     counts = Counter(keys)
     clashes = [str(path) for path, key in zip(paths, keys, strict=True) if counts[key] > 1]
     if clashes:
@@ -737,8 +742,18 @@ def main() -> None:
     ]
     if inside:
         parser.error(f"these files are in the output folder of another file: {', '.join(inside)}")
+    # a path that the script cannot read stops the run before the first conversion
     for path in paths:
-        convert_file(path)
+        try:
+            path.open("rb").close()
+        except OSError as error:
+            parser.error(str(error))
+    for path in paths:
+        try:
+            convert_file(path)
+        except OSError as error:
+            # the error of h5py for a file that is not HDF5 does not name the file
+            parser.error(f"{path}: {error}")
 
 
 if __name__ == "__main__":

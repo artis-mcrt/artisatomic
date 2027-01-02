@@ -3,7 +3,7 @@ name: Test
 permissions:
     contents: read
 on:
-    # branches only: a push of a tag ran every job on old code
+    # a filter with branches and no tags: the push of a tag starts no run
     push:
         branches: ['**']
     merge_group:
@@ -19,6 +19,7 @@ jobs:
     lint:
         name: Format, lint, and type check
         runs-on: ubuntu-26.04-arm
+        timeout-minutes: 15
         steps:
             # setuptools_scm needs the full history and the tags to give the correct version
             - name: Checkout Code
@@ -63,6 +64,7 @@ jobs:
     docs:
         name: Build the documentation
         runs-on: ubuntu-26.04-arm
+        timeout-minutes: 15
         steps:
             - name: Checkout Code
               uses: actions/checkout@v7
@@ -79,6 +81,7 @@ jobs:
 
     pytest:
         runs-on: ubuntu-26.04-arm
+        timeout-minutes: 45
         steps:
             - name: Checkout Code
               uses: actions/checkout@v7
@@ -132,6 +135,7 @@ jobs:
         needs: [pytest, tests, chargetransfer]
         if: ${{ !cancelled() && needs.pytest.result == 'success' }}
         runs-on: ubuntu-26.04-arm
+        timeout-minutes: 15
         permissions:
             contents: read
             code-quality: write

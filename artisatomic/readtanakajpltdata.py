@@ -261,8 +261,8 @@ wavelength_unit_nm = 0.001
 min_rows_for_wavelength_scale = 100
 # A level can replace a named level only if it is this near to it [cm^-1]. Each new level in the
 # 14 files is less than 0.36 cm^-1 from the named level. A level farther away fits the wavelength
-# only by chance, for example a level on the other side of the partner level. Without the limit, 3107 rows
-# that now get a new level have more than one candidate, and 3 rows get such a level.
+# only by chance, for example a level on the other side of the partner level. Without the limit, 3107 of the
+# rows that get a new level have more than one candidate, and 3 rows get such a level.
 replacement_level_limit_percm = 1.0
 
 

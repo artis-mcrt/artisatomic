@@ -46,12 +46,43 @@ def stop_at_request(*_args: object, **_kwargs: object):
     raise NetworkRequestError
 
 
-def test_tab_completion_stops_before_the_download(monkeypatch):
+def test_tab_completion_stops_before_the_download(monkeypatch, tmp_path):
     """The shell starts the command with no argument to complete an option."""
     monkeypatch.setattr("sys.argv", ["makeartisgammaspecfiles"])
+    monkeypatch.setattr(gamma, "PYDIR", tmp_path / "artisatomic")
     monkeypatch.setattr(gamma.argcomplete, "autocomplete", sys.exit)
     monkeypatch.setattr(gamma.requests, "Session", stop_at_request)
     with pytest.raises(SystemExit):
+        gamma.main()
+
+
+@pytest.mark.parametrize("absent", ["betaminusdecays.txt", "alphadecays.txt"])
+def test_an_absent_decay_file_gives_a_usage_error(monkeypatch, tmp_path, capsys, absent):
+    """The command names the absent file and the option, and it makes no output folder."""
+    write_decay_tables(tmp_path, "alphadecays.txt")
+    (tmp_path / absent).unlink()
+    monkeypatch.setattr("sys.argv", ["makeartisgammaspecfiles", "-decaydatafolder", str(tmp_path)])
+    monkeypatch.setattr(gamma, "PYDIR", tmp_path / "artisatomic")
+    monkeypatch.setattr(gamma.requests, "Session", stop_at_request)
+    with pytest.raises(SystemExit) as error:
+        gamma.main()
+    assert error.value.code == 2
+    message = capsys.readouterr().err
+    assert f"No such file or directory: '{tmp_path / absent}'" in message
+    assert "-decaydatafolder" in message.splitlines()[-1]
+    assert not (tmp_path / "artis_files").exists()
+
+
+def test_the_decay_folder_can_start_with_a_tilde_and_hold_brackets(monkeypatch, tmp_path):
+    """The shell does not expand the ~ in -decaydatafolder=~/decay, and [1] in a folder name is not a pattern."""
+    decaydatafolder = tmp_path / "decay[1]"
+    decaydatafolder.mkdir()
+    write_decay_tables(decaydatafolder, "alphadecays.txt")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr("sys.argv", ["makeartisgammaspecfiles", "-decaydatafolder=~/decay[1]"])
+    monkeypatch.setattr(gamma, "PYDIR", tmp_path / "artisatomic")
+    monkeypatch.setattr(gamma.requests, "Session", stop_at_request)
+    with pytest.raises(NetworkRequestError):
         gamma.main()
 
 
@@ -194,6 +225,15 @@ def test_a_line_of_an_unknown_parent_level_stays_out_of_the_ground_level_spectru
     spectrumpath = run_with_responses(monkeypatch, tmp_path, nudat_response(rows))
     gamma.main()
     assert spectrumpath.read_text(encoding="utf-8") == "2\n1.157  0.9990\n1.499  0.0091\n"
+
+
+def test_the_command_prints_the_parent_levels_in_the_order_of_the_table(monkeypatch, tmp_path, capsys):
+    """The output of two runs is the same, so the order is not the order of a hash table."""
+    levels = ["271.24", "0", "146.2", "500.1", "68.1", "1052.0", "350.9"]
+    run_with_responses(monkeypatch, tmp_path, nudat_response([nudat_row(x, "G", "1157.020", "99.9") for x in levels]))
+    gamma.main()
+    lines = [line.split() for line in capsys.readouterr().out.splitlines()]
+    assert [line[1] for line in lines if line[:1] == ["parent_Elevel:"]] == levels
 
 
 def test_a_line_of_a_different_radiation_with_no_value_does_not_stop_the_nuclide(monkeypatch, tmp_path):

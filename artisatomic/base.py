@@ -1110,8 +1110,7 @@ def get_process_pool() -> ProcessPoolExecutor:
     for each ion and for each photoionisation file. A new pool for each call would spend most of
     its time in startup. The peak memory does not change (the same workers, alive for longer).
     """
-    # an explicit spawn context rather than mp.set_start_method(force=True), which reached
-    # outside this function to change the default for the whole process
+    # a context of its own, because mp.set_start_method() changes the default of the whole process
     pool = ProcessPoolExecutor(mp_context=mp.get_context("spawn"))
     atexit.register(pool.shutdown, wait=False, cancel_futures=True)
     return pool

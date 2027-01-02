@@ -149,6 +149,13 @@ def main():
     argcomplete.autocomplete(parser)
     args = parser.parse_args()
     decaydatafolder = args.decaydatafolder if args.decaydatafolder is not None else at.get_path("datadir")
+    # the shell does not expand the ~ in -decaydatafolder=~/artis/data
+    decaydatafolder = decaydatafolder.expanduser()
+    for filename in ("betaminusdecays.txt", "alphadecays.txt"):
+        try:
+            (decaydatafolder / filename).open("rb").close()
+        except OSError as error:
+            parser.error(f"{error}. Give the folder of the decay files with -decaydatafolder.")
     print(f"The nuclides are scandium-44 and those of betaminusdecays.txt and alphadecays.txt in {decaydatafolder}")
     outfolder = PYDIR.parent / "artis_files" / "data"
     outfolder.mkdir(parents=True, exist_ok=True)
@@ -156,6 +163,8 @@ def main():
     dfbetaminus = (
         pl.read_csv(
             decaydatafolder / "betaminusdecays.txt",
+            # the folder name can hold the characters of a pattern, for example [1]
+            glob=False,
             separator=" ",
             comment_prefix="#",
             has_header=False,
@@ -172,6 +181,7 @@ def main():
     dfalpha = (
         pl.read_csv(
             decaydatafolder / "alphadecays.txt",
+            glob=False,
             separator=" ",
             comment_prefix="#",
             has_header=False,
@@ -231,7 +241,7 @@ def main():
                     print(f"  {unknownlevelrows} rows have an unknown parent level, which is not the ground level")
 
                 found_groundlevel = False
-                for (parelevel,), dfdecay in dfnuclide.group_by("parent_elevel"):
+                for (parelevel,), dfdecay in dfnuclide.group_by("parent_elevel", maintain_order=True):
                     # normalise_parent_elevel() gave every spelling of the ground level this one
                     # value. A blank level (null) or a non-numeric one is not the ground level.
                     is_groundlevel = parelevel == "0"
