@@ -285,6 +285,25 @@ def test_read_source_reads_the_compressed_file(tmp_path, monkeypatch):
         makechargetransferfile.read_source("absent.dat", tmp_path)
 
 
+def test_chargetransfer_gives_a_usage_error_for_a_bad_folder(tmp_path, monkeypatch, capsys):
+    """An absent source file and an output folder that is a file each stop the command with one line."""
+    filepath = tmp_path / "afile"
+    filepath.write_text("text\n", encoding="utf-8")
+    for option, folder, message in (
+        ("-sourcedir", tmp_path, "The folder of -sourcedir must hold each source file."),
+        ("-output_folder", filepath, "File exists"),
+    ):
+        monkeypatch.setattr(
+            sys, "argv", ["makeartischargetransferfile", "-output_folder", str(tmp_path / "out"), option, str(folder)]
+        )
+        with pytest.raises(SystemExit) as exit_info:
+            makechargetransferfile.main()
+        assert exit_info.value.code == 2
+        assert message in capsys.readouterr().err.splitlines()[-1]
+    assert filepath.read_text(encoding="utf-8") == "text\n"
+    assert not (tmp_path / "out").exists()
+
+
 def test_chargetransfer_output_matches_the_checksum(tmp_path, monkeypatch):
     """main() writes the file that tests/chargetransfer/checksums.txt records, byte for byte.
 

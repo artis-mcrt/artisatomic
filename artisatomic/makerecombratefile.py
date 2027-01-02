@@ -326,7 +326,14 @@ def main():
             f" {max_chianti_atomic_number} or less takes its rates from CHIANTI, if CHIANTI has them."
         )
 
-    dfcomposition = get_composition_data(artis_files_path / "compositiondata.txt")
+    compositionpath = artis_files_path / "compositiondata.txt"
+    try:
+        dfcomposition = get_composition_data(compositionpath)
+    except FileNotFoundError:
+        parser.error(
+            f"{compositionpath} does not exist. Run makeartisatomicfiles first, or give its output folder with"
+            " -output_folder."
+        )
 
     # the source of every ion comes first, so the program imports ChiantiPy only if an ion needs it
     naharsources: list[tuple[int, int, Path | None]] = []

@@ -149,6 +149,11 @@ def main():
     argcomplete.autocomplete(parser)
     args = parser.parse_args()
     decaydatafolder = args.decaydatafolder if args.decaydatafolder is not None else at.get_path("datadir")
+    for filename in ("betaminusdecays.txt", "alphadecays.txt"):
+        if not (decaydatafolder / filename).is_file():
+            parser.error(
+                f"{decaydatafolder / filename} does not exist. Give the folder of the file with -decaydatafolder."
+            )
     print(f"The nuclides are scandium-44 and those of betaminusdecays.txt and alphadecays.txt in {decaydatafolder}")
     outfolder = PYDIR.parent / "artis_files" / "data"
     outfolder.mkdir(parents=True, exist_ok=True)
@@ -231,7 +236,7 @@ def main():
                     print(f"  {unknownlevelrows} rows have an unknown parent level, which is not the ground level")
 
                 found_groundlevel = False
-                for (parelevel,), dfdecay in dfnuclide.group_by("parent_elevel"):
+                for (parelevel,), dfdecay in dfnuclide.group_by("parent_elevel", maintain_order=True):
                     # normalise_parent_elevel() gave every spelling of the ground level this one
                     # value. A blank level (null) or a non-numeric one is not the ground level.
                     is_groundlevel = parelevel == "0"

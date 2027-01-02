@@ -55,6 +55,23 @@ def test_tab_completion_stops_before_the_download(monkeypatch):
         gamma.main()
 
 
+@pytest.mark.parametrize("absent", ["betaminusdecays.txt", "alphadecays.txt"])
+def test_an_absent_decay_file_gives_a_usage_error(monkeypatch, tmp_path, capsys, absent):
+    """The command names the absent file and the option, and it makes no output folder."""
+    write_decay_tables(tmp_path, "alphadecays.txt")
+    (tmp_path / absent).unlink()
+    monkeypatch.setattr("sys.argv", ["makeartisgammaspecfiles", "-decaydatafolder", str(tmp_path)])
+    monkeypatch.setattr(gamma, "PYDIR", tmp_path / "artisatomic")
+    monkeypatch.setattr(gamma.requests, "Session", stop_at_request)
+    with pytest.raises(SystemExit) as error:
+        gamma.main()
+    assert error.value.code == 2
+    message = capsys.readouterr().err
+    assert f"{tmp_path / absent} does not exist." in message
+    assert "-decaydatafolder" in message.splitlines()[-1]
+    assert not (tmp_path / "artis_files").exists()
+
+
 def test_a_nuclide_with_two_beta_minus_rows_stops_the_command(monkeypatch, tmp_path):
     """A beta-minus table with two rows for one nuclide stops the command before a network request."""
     write_decay_tables(tmp_path, "betaminusdecays.txt")

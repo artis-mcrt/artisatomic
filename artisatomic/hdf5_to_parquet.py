@@ -1,4 +1,4 @@
-#!/usr/bin/env -S uv run --script
+#!/usr/bin/env -S uv run --python 3.14 --script
 # /// script
 # requires-python = ">=3.13"
 # dependencies = ["h5py>=3.10.0", "numpy>=2.2.6", "polars>=2.0.0"]
@@ -737,6 +737,9 @@ def main() -> None:
     ]
     if inside:
         parser.error(f"these files are in the output folder of another file: {', '.join(inside)}")
+    absent = [str(path) for path in paths if not path.is_file()]
+    if absent:
+        parser.error(f"these files do not exist: {', '.join(absent)}")
     for path in paths:
         convert_file(path)
 

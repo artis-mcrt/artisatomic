@@ -2044,7 +2044,7 @@ def test_hdf5_to_parquet_refuses_a_file_at_the_output_folder_path(tmp_path):
     assert (outputfolder / "table.parquet").is_symlink()
 
 
-def test_hdf5_to_parquet_refuses_two_files_with_one_output_folder(tmp_path, monkeypatch):
+def test_hdf5_to_parquet_refuses_two_files_with_one_output_folder(tmp_path, monkeypatch, capsys):
     """The second conversion would delete the tables of the first, so the script converts neither file."""
     # macOS gives one folder to a composed and a decomposed e with an acute accent
     # a file in the output folder of another file: the first conversion would delete it
@@ -2052,6 +2052,18 @@ def test_hdf5_to_parquet_refuses_two_files_with_one_output_folder(tmp_path, monk
         monkeypatch.setattr("sys.argv", ["hdf5_to_parquet.py", *(str(tmp_path / name) for name in names)])
         with pytest.raises(SystemExit):
             hdf5_to_parquet.main()
+        assert "output folder" in capsys.readouterr().err
+
+
+def test_hdf5_to_parquet_gives_a_usage_error_for_an_absent_file(tmp_path, monkeypatch, capsys):
+    """The script names each absent file before it converts a file."""
+    (tmp_path / "one.h5").touch()
+    monkeypatch.setattr("sys.argv", ["hdf5_to_parquet.py", str(tmp_path / "one.h5"), str(tmp_path / "two.h5")])
+    with pytest.raises(SystemExit) as exit_info:
+        hdf5_to_parquet.main()
+    assert exit_info.value.code == 2
+    assert f"these files do not exist: {tmp_path / 'two.h5'}" in capsys.readouterr().err
+    assert not (tmp_path / "one").exists()
 
 
 def test_hdf5_to_parquet_writes_an_empty_folder_for_a_file_with_no_table(tmp_path):
@@ -7223,6 +7235,18 @@ def test_makerecombratefile_stops_with_one_line_if_xuvtop_is_not_set(tmp_path, m
     assert "The environment variable XUVTOP is not set." in capsys.readouterr().err.splitlines()[-1]
     monkeypatch.setenv("XUVTOP", str(tmp_path))
     assert makerecombratefile.import_chianti_core("Z=2 He ion stage 2") is chianti_core
+
+
+def test_makerecombratefile_gives_a_usage_error_with_no_compositiondata(tmp_path, monkeypatch, capsys):
+    """The command reads the ions of an earlier run of makeartisatomicfiles, so its error names that command."""
+    monkeypatch.setattr("sys.argv", ["makeartisrecombratefile", "-output_folder", str(tmp_path)])
+    with pytest.raises(SystemExit) as exit_info:
+        makerecombratefile.main()
+    assert exit_info.value.code == 2
+    assert (
+        f"{tmp_path / 'compositiondata.txt'} does not exist. Run makeartisatomicfiles first" in capsys.readouterr().err
+    )
+    assert not list(tmp_path.iterdir())
 
 
 def test_makerecombratefile_gives_a_warning_for_each_ion_with_an_absent_rate(tmp_path, monkeypatch, capsys):
