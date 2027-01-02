@@ -302,6 +302,10 @@ def read_source(filekey: str, sourcedir: Path) -> str:
         )
         msg = f"{err} {advice}"
         raise FileNotFoundError(msg) from err
+    # the readers skip each blank line, so an empty file would give no reaction and no error
+    if not text.strip():
+        msg = f"{sourcedir / filekey} is empty"
+        raise ValueError(msg)
     print(f"  read {filekey} from {sourcedir}")
     return text
 
@@ -661,10 +665,6 @@ def main() -> None:
         he_entries = get_he_entries(args.sourcedir)
         print("n-capture elements with hydrogen (SS11):")
         ss11_entries, ss11_report = get_ss11_entries(args.sourcedir)
-    except FileNotFoundError as error:
-        parser.error(str(error))
-    try:
-        args.output_folder.mkdir(parents=True, exist_ok=True)
     except OSError as error:
         parser.error(str(error))
 
@@ -677,7 +677,11 @@ def main() -> None:
     print()
 
     entries = set_autoreverse_flags(kf96_entries + he_entries + ss11_entries)
-    write_chargetransfer_file(entries, args.output_folder)
+    try:
+        args.output_folder.mkdir(parents=True, exist_ok=True)
+        write_chargetransfer_file(entries, args.output_folder)
+    except OSError as error:
+        parser.error(str(error))
 
 
 if __name__ == "__main__":

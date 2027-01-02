@@ -198,17 +198,17 @@ def import_chianti_core(firstion: str) -> t.Any:
     absent. ChiantiPy imports matplotlib and scipy, so err.name can name one of them.
 
     ChiantiPy imports without XUVTOP, and ch.ion() then fails with a KeyError. The function therefore
-    raises ValueError if XUVTOP is not set.
+    raises ValueError if XUVTOP is not set or is not the path of a folder.
     """
     reason = (
         f"The program found no Nahar file and no CHIANTI .trparams file for {firstion}, so the rates come from"
         " ChiantiPy."
     )
-    xuvtop_advice = (
-        ""
-        if os.environ.get("XUVTOP", "")
-        else " The environment variable XUVTOP is not set. Set it to the folder of the CHIANTI database."
-    )
+    xuvtop = os.environ.get("XUVTOP", "")
+    xuvtop_advice = ""
+    if not xuvtop or not Path(xuvtop).is_dir():
+        problem = f"gives no folder: {xuvtop}" if xuvtop else "is not set"
+        xuvtop_advice = f" The environment variable XUVTOP {problem}. Set it to the folder of the CHIANTI database."
     try:
         chianti_core = importlib.import_module("ChiantiPy.core")
     except ModuleNotFoundError as err:
@@ -326,13 +326,13 @@ def main():
             f" {max_chianti_atomic_number} or less takes its rates from CHIANTI, if CHIANTI has them."
         )
 
-    compositionpath = artis_files_path / "compositiondata.txt"
     try:
-        dfcomposition = get_composition_data(compositionpath)
-    except FileNotFoundError:
+        # absolute(): artistools reads a relative path such as run:1/compositiondata.txt from the host "run"
+        dfcomposition = get_composition_data((artis_files_path / "compositiondata.txt").absolute())
+    except OSError as error:
         parser.error(
-            f"{compositionpath} does not exist. Run makeartisatomicfiles first, or give its output folder with"
-            " -output_folder."
+            f"{error}. Run makeartisatomicfiles first. As an alternative, give the folder of compositiondata.txt"
+            " with -output_folder."
         )
 
     # the source of every ion comes first, so the program imports ChiantiPy only if an ion needs it

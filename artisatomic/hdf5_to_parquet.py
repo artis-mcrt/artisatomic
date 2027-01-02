@@ -1,6 +1,7 @@
-#!/usr/bin/env -S uv run --python 3.14 --script
+#!/usr/bin/env -S uv run --script
 # /// script
-# requires-python = ">=3.13"
+# # h5py has no wheel for Python 3.15
+# requires-python = ">=3.13,<3.15"
 # dependencies = ["h5py>=3.10.0", "numpy>=2.2.6", "polars>=2.0.0"]
 # ///
 """Convert each table of an HDF5 file to a Parquet file.
@@ -741,11 +742,18 @@ def main() -> None:
     ]
     if inside:
         parser.error(f"these files are in the output folder of another file: {', '.join(inside)}")
-    absent = [str(path) for path in paths if not path.is_file()]
-    if absent:
-        parser.error(f"these files do not exist: {', '.join(absent)}")
+    # a path that the script cannot read stops the run before the first conversion
     for path in paths:
-        convert_file(path)
+        try:
+            path.open("rb").close()
+        except OSError as error:
+            parser.error(str(error))
+    for path in paths:
+        try:
+            convert_file(path)
+        except OSError as error:
+            # the error of h5py for a file that is not HDF5 does not name the file
+            parser.error(f"{path}: {error}")
 
 
 if __name__ == "__main__":

@@ -1,11 +1,12 @@
 """Tests of makechargetransferfile, the generator of the charge transfer file for ARTIS.
 
-Most tests build small source tables in memory and patch read_source(). Two tests read the
+Most tests build small source tables in memory and patch read_source(). The other tests read the
 committed files in atomic-data-chargetransfer, so a change of their format fails here.
 """
 
 import hashlib
 import math
+import shutil
 import sys
 import typing as t
 from collections.abc import Callable
@@ -284,14 +285,25 @@ def test_read_source_reads_the_compressed_file(tmp_path, monkeypatch):
     with pytest.raises(FileNotFoundError, match=r"setup_chargetransfer_data\.sh"):
         makechargetransferfile.read_source("absent.dat", tmp_path)
 
+    (tmp_path / "empty.dat").write_text("\n", encoding="utf-8")
+    with pytest.raises(ValueError, match=r"empty\.dat is empty"):
+        makechargetransferfile.read_source("empty.dat", tmp_path)
+
 
 def test_chargetransfer_gives_a_usage_error_for_a_bad_folder(tmp_path, monkeypatch, capsys):
-    """An absent source file and an output folder that is a file each stop the command with one line."""
+    """The command stops if a source file is absent, and if it cannot write into the output folder."""
     filepath = tmp_path / "afile"
     filepath.write_text("text\n", encoding="utf-8")
+    sourcedir = tmp_path / "source"
+    sourcedir.mkdir()
+    for filename in ("ctrecombdata.dat", "ctiondata.dat"):
+        shutil.copy(makechargetransferfile.defaultsourcedir / filename, sourcedir)
+    (tmp_path / "run" / "chargetransfer.txt").mkdir(parents=True)
     for option, folder, message in (
-        ("-sourcedir", tmp_path, "The folder of -sourcedir must hold each source file."),
+        ("-sourcedir", sourcedir, "ar85_ct2.dat.xz. The folder of -sourcedir must hold each source file."),
         ("-output_folder", filepath, "File exists"),
+        ("-output_folder", filepath / "out", "Not a directory"),
+        ("-output_folder", tmp_path / "run", "Is a directory"),
     ):
         monkeypatch.setattr(
             sys, "argv", ["makeartischargetransferfile", "-output_folder", str(tmp_path / "out"), option, str(folder)]

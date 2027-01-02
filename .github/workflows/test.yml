@@ -3,7 +3,7 @@ name: Test
 permissions:
     contents: read
 on:
-    # branches only: the commit of a tag is on a branch, so the push of a tag needs no second run
+    # a filter with branches and no tags: the push of a tag starts no run
     push:
         branches: ['**']
     merge_group:

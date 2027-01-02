@@ -2056,17 +2056,35 @@ def test_hdf5_to_parquet_refuses_two_files_with_one_output_folder(tmp_path, monk
 
 
 @pytest.mark.parametrize(
-    ("name", "message"), [("two.h5", "these files do not exist: {}"), ("two", "{} has no extension.")]
+    ("name", "message"),
+    [
+        ("two.h5", "No such file or directory: '{}'"),
+        ("folder.h5", "Is a directory: '{}'"),
+        ("two", "{} has no extension."),
+    ],
 )
 def test_hdf5_to_parquet_gives_a_usage_error_for_a_bad_path(tmp_path, monkeypatch, capsys, name, message):
-    """The script names an absent file, or a path with no extension, before it converts a file."""
+    """The script names an absent file, a folder, or a path with no extension before it converts a file."""
     (tmp_path / "one.h5").touch()
+    (tmp_path / "folder.h5").mkdir()
     monkeypatch.setattr("sys.argv", ["hdf5_to_parquet.py", str(tmp_path / "one.h5"), str(tmp_path / name)])
     with pytest.raises(SystemExit) as exit_info:
         hdf5_to_parquet.main()
     assert exit_info.value.code == 2
     assert message.format(tmp_path / name) in capsys.readouterr().err
     assert not (tmp_path / "one").exists()
+
+
+def test_hdf5_to_parquet_names_a_file_that_is_not_hdf5(tmp_path, monkeypatch, capsys):
+    """The error of h5py for such a file does not name the file."""
+    pytest.importorskip("h5py")
+    path = tmp_path / "page.h5"
+    path.write_text("<html></html>\n", encoding="utf-8")
+    monkeypatch.setattr("sys.argv", ["hdf5_to_parquet.py", str(path)])
+    with pytest.raises(SystemExit) as exit_info:
+        hdf5_to_parquet.main()
+    assert exit_info.value.code == 2
+    assert f"error: {path}: " in capsys.readouterr().err
 
 
 def test_hdf5_to_parquet_writes_an_empty_folder_for_a_file_with_no_table(tmp_path):
@@ -7220,8 +7238,8 @@ def test_chianti_total_rates_gives_the_reason_for_each_absent_rate():
     )
 
 
-def test_makerecombratefile_stops_with_one_line_if_xuvtop_is_not_set(tmp_path, monkeypatch, capsys):
-    """ChiantiPy imports without XUVTOP and then fails with a KeyError, so the command gives the advice first."""
+def test_makerecombratefile_stops_with_one_line_if_xuvtop_gives_no_folder(tmp_path, monkeypatch, capsys):
+    """ChiantiPy imports without the CHIANTI database and then fails, so the command gives the advice first."""
     chianti_core = object()
     monkeypatch.setitem(sys.modules, "ChiantiPy.core", chianti_core)
     monkeypatch.setattr(
@@ -7236,20 +7254,28 @@ def test_makerecombratefile_stops_with_one_line_if_xuvtop_is_not_set(tmp_path, m
         makerecombratefile.main()
     assert exit_info.value.code == 2
     assert "The environment variable XUVTOP is not set." in capsys.readouterr().err.splitlines()[-1]
+    monkeypatch.setenv("XUVTOP", str(tmp_path / "absent"))
+    with pytest.raises(ValueError, match=f"XUVTOP gives no folder: {re.escape(str(tmp_path / 'absent'))}"):
+        makerecombratefile.import_chianti_core("Z=2 He ion stage 2")
     monkeypatch.setenv("XUVTOP", str(tmp_path))
     assert makerecombratefile.import_chianti_core("Z=2 He ion stage 2") is chianti_core
 
 
-def test_makerecombratefile_gives_a_usage_error_with_no_compositiondata(tmp_path, monkeypatch, capsys):
-    """The command reads the ions of an earlier run of makeartisatomicfiles, so its error names that command."""
-    monkeypatch.setattr("sys.argv", ["makeartisrecombratefile", "-output_folder", str(tmp_path)])
+@pytest.mark.parametrize(("folder", "message"), [("run:1", "No such file or directory"), ("afile", "Not a directory")])
+def test_makerecombratefile_gives_a_usage_error_with_no_compositiondata(tmp_path, monkeypatch, capsys, folder, message):
+    """The command reads the ions of an earlier run of makeartisatomicfiles, so its error names that command.
+
+    The colon in the folder name must not make artistools connect to the host "run".
+    """
+    (tmp_path / "afile").touch()
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("sys.argv", ["makeartisrecombratefile", "-output_folder", folder])
     with pytest.raises(SystemExit) as exit_info:
         makerecombratefile.main()
     assert exit_info.value.code == 2
-    assert (
-        f"{tmp_path / 'compositiondata.txt'} does not exist. Run makeartisatomicfiles first" in capsys.readouterr().err
-    )
-    assert not list(tmp_path.iterdir())
+    compositionpath = tmp_path.resolve() / folder / "compositiondata.txt"
+    assert f"{message}: '{compositionpath}'. Run makeartisatomicfiles first." in capsys.readouterr().err
+    assert [path.name for path in tmp_path.iterdir()] == ["afile"]
 
 
 def test_makerecombratefile_gives_a_warning_for_each_ion_with_an_absent_rate(tmp_path, monkeypatch, capsys):
